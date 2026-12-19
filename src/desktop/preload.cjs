@@ -57,6 +57,8 @@ contextBridge.exposeInMainWorld('bridge', {
   openFolder: key => invoke('bridge:open-folder', key),
   confirmClearDebugLogs: () => invoke('bridge:debug-logs-confirm-clear'),
   clearDebugLogs: () => invoke('bridge:debug-logs-clear'),
+  getGoogleSystemPrompt: () => invoke('bridge:google-system-prompt-get'),
+  saveGoogleSystemPrompt: input => invoke('bridge:google-system-prompt-save', input),
   openSystemPromptFile: () => invoke('bridge:open-system-prompt-file'),
   openDocs: () => invoke('bridge:open-docs'),
 });

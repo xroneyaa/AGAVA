@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.2.0 — 2026-12-19 · AGAVA
+
+### Added
+
+- **Google system prompt override** for built-in Google models in Antigravity (unified Google section, off by default): supports top-level `systemInstruction` / `system_instruction` and nested `request.systemInstruction`, 7 presets + Custom, append/replace, XML-aware IDE base preservation, gzip/deflate/br passthrough, built-in Claude and service request bypass, fail-open on malformed JSON, and `last-system-prompt.txt` capture.
+- **Unslop UI redesign**: neutral graphite/ink surfaces with one restrained theme accent (Purple / Green / Blue), 4px spacing grid, local 16px line SVG icons, sentence-case copy, mono typography for URLs/IDs/logs, and calm micro-interactions with `prefers-reduced-motion` support.
+- Minimal bilingual README (EN / RU) and clean release notes.
+
+## 1.1.1 — 2026-12-19 · AGAVA
+
+**AGAVA — Antigravity Gateway for API Virtualization & Access**
+([xroneyaa/AGAVA](https://github.com/xroneyaa/AGAVA)). Release assets:
+`AGAVA-1.1.1-windows-x64.exe` and `SHA256SUMS.txt`.
+
+### Fixed
+
+- **Parallel tool calls history ordering (HTTP 400 / `ETOOLHISTORY`)**: in OpenAI Chat,
+  all tool responses of a batch stay strictly contiguous immediately after
+  `assistant(tool_calls)` before any user image/text attachments, including when
+  `functionResponse` entries arrive in separate `contents` items.
+- **Explicit tool-history validation** for OpenAI Responses (`function_call` /
+  `function_call_output`) and Anthropic Messages (`tool_use` / `tool_result`):
+  orphan or missing tool results now fail explicitly with `ETOOLHISTORY` instead of
+  producing an invalid provider payload.
+
 ## 1.1.0 — 2026-12-19 · AGAVA
 
 **AGAVA — Antigravity Gateway for API Virtualization & Access**

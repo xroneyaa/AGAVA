@@ -167,6 +167,7 @@ function toAnthropicRequest(chat, model = {}) {
     messages.push({ role, content: [...blocks] });
   };
 
+  const pendingToolUses = new Set();
   for (const message of chat.messages || []) {
     if (!message || typeof message !== 'object') continue;
     if (message.role === 'system' || message.role === 'developer') {
@@ -175,6 +176,10 @@ function toAnthropicRequest(chat, model = {}) {
       continue;
     }
     if (message.role === 'tool') {
+      if (!pendingToolUses.has(message.tool_call_id)) {
+        throw protocolError('ETOOLHISTORY', 'Tool result does not match a preceding tool call. Start a new conversation after switching providers.');
+      }
+      pendingToolUses.delete(message.tool_call_id);
       let toolContent;
       if (typeof message.content === 'string') {
         toolContent = message.content;
@@ -193,6 +198,9 @@ function toAnthropicRequest(chat, model = {}) {
       continue;
     }
     if (message.role === 'assistant') {
+      if (pendingToolUses.size > 0) {
+        throw protocolError('ETOOLHISTORY', 'Incomplete tool call history: missing tool result for a preceding tool call. Start a new conversation after switching providers.');
+      }
       const blocks = toAnthropicBlocks(message.content, 'assistant');
       for (const call of message.tool_calls || []) {
         const fn = call?.function || call || {};
@@ -202,6 +210,10 @@ function toAnthropicRequest(chat, model = {}) {
         if (typeof fn.name !== 'string' || !fn.name.trim()) {
           throw protocolError('EINVALIDTOOLARGUMENTS', 'Tool call is missing a name.');
         }
+        if (pendingToolUses.has(call.id)) {
+          throw protocolError('ETOOLHISTORY', 'Duplicate tool call ID in conversation history.');
+        }
+        pendingToolUses.add(call.id);
         blocks.push({
           type: 'tool_use',
           id: call.id,
@@ -213,8 +225,26 @@ function toAnthropicRequest(chat, model = {}) {
       continue;
     }
     if (message.role === 'user') {
-      pushBlocks('user', toAnthropicBlocks(message.content, 'user'));
+      const userBlocks = toAnthropicBlocks(message.content, 'user');
+      const results = userBlocks.filter(block => block.type === 'tool_result');
+      if (results.length) {
+        for (const block of results) {
+          if (!pendingToolUses.has(block.tool_use_id)) {
+            throw protocolError('ETOOLHISTORY', 'Tool result does not match a preceding tool call. Start a new conversation after switching providers.');
+          }
+          pendingToolUses.delete(block.tool_use_id);
+        }
+      } else if (pendingToolUses.size > 0) {
+        const lastAssistant = messages.at(-1)?.role === 'assistant';
+        if (lastAssistant) {
+          throw protocolError('ETOOLHISTORY', 'Incomplete tool call history: missing tool result for a preceding tool call. Start a new conversation after switching providers.');
+        }
+      }
+      pushBlocks('user', userBlocks);
     }
+  }
+  if (pendingToolUses.size > 0) {
+    throw protocolError('ETOOLHISTORY', 'Incomplete tool call history: missing tool result for a preceding tool call. Start a new conversation after switching providers.');
   }
 
   const request = {

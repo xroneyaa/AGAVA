@@ -118,6 +118,20 @@ test('toAnthropicRequest orders parallel tool_results before attachments across 
   assert.equal(request.messages[2].content[2].source.data, 'CCCC');
 });
 
+test('toAnthropicRequest rejects orphan, incomplete and duplicate tool_use/tool_result history with ETOOLHISTORY', () => {
+  assert.throws(() => toAnthropicRequest({ model: 'claude-test', messages: [
+    { role: 'assistant', content: null, tool_calls: [{ id: 'a', type: 'function', function: { name: 'read_file', arguments: '{}' } }] },
+    { role: 'user', content: 'interrupt' },
+    { role: 'tool', tool_call_id: 'a', content: 'late' },
+  ] }, model), error => error.code === 'ETOOLHISTORY');
+  assert.throws(() => toAnthropicRequest({ model: 'claude-test', messages: [
+    { role: 'tool', tool_call_id: 'orphan', content: 'no call' },
+  ] }, model), error => error.code === 'ETOOLHISTORY');
+  assert.throws(() => toAnthropicRequest({ model: 'claude-test', messages: [
+    { role: 'assistant', content: null, tool_calls: [{ id: 'a', type: 'function', function: { name: 'read_file', arguments: '{}' } }] },
+  ] }, model), error => error.code === 'ETOOLHISTORY');
+});
+
 test('toAnthropicRequest validates tool arguments and missing required fields', () => {
   assert.throws(() => toAnthropicRequest(null), { code: 'EPROVIDERFORMAT' });
   assert.throws(() => toAnthropicRequest({

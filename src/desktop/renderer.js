@@ -13,6 +13,7 @@
     prepared: false, preparedDir: '', plan: null, inspection: null, cautionConfirmed: false, cautionKey: '',
     report: null, relays: null, compatibility: null, login: null, smart: null, notice: null, formError: null,
     integrationAutoUpdate: false, watchdogEvent: null, debug: false, debugLogsPath: '',
+    googlePrompt: { enabled: false, mode: 'replace', preset: 'opencode', text: '', preserveIdeBase: true, captureSystemPrompt: false },
   };
   const t = (key, values) => I.t(state.language, key, values);
   const available = name => typeof window.bridge?.[name] === 'function';
@@ -257,6 +258,56 @@
       }
     });
   }
+  function syncGooglePromptOptions() {
+    const enabled = $('#google-prompt-enabled').checked;
+    const options = $('#google-prompt-options');
+    if (options) options.hidden = !enabled;
+    const mode = $('#google-prompt-mode').value;
+    const preset = $('#google-prompt-preset').value;
+    for (const id of ['google-prompt-mode', 'google-prompt-preset', 'google-prompt-text', 'google-prompt-capture']) {
+      const node = $(`#${id}`); if (node) node.disabled = !enabled;
+    }
+    const applyPreset = $('#google-prompt-apply-preset');
+    if (applyPreset) applyPreset.disabled = !enabled || preset === 'custom';
+    const preserve = $('#google-prompt-preserve');
+    if (preserve) {
+      if (preset !== 'custom') preserve.checked = true;
+      preserve.disabled = !enabled || preset !== 'custom' || mode !== 'replace';
+    }
+    const preserveRow = $('#google-prompt-preserve-row');
+    if (preserveRow) preserveRow.hidden = preset !== 'custom' || mode !== 'replace';
+    for (const [id, method] of [['google-open-prompt-file', 'openSystemPromptFile'], ['google-open-prompt-folder', 'openFolder']]) {
+      const node = $(`#${id}`); if (node) node.disabled = !available(method);
+    }
+  }
+  function renderGooglePrompt() {
+    const prompt = state.googlePrompt || {};
+    const enabled = $('#google-prompt-enabled');
+    if (!enabled) return;
+    enabled.checked = prompt.enabled === true;
+    $('#google-prompt-mode').value = prompt.mode === 'append' ? 'append' : 'replace';
+    $('#google-prompt-preset').value = prompt.preset || 'opencode';
+    $('#google-prompt-text').value = prompt.text || '';
+    $('#google-prompt-preserve').checked = prompt.preserveIdeBase !== false;
+    $('#google-prompt-capture').checked = prompt.captureSystemPrompt === true;
+    syncGooglePromptOptions();
+  }
+  function readGooglePrompt() {
+    return {
+      enabled: $('#google-prompt-enabled').checked,
+      mode: $('#google-prompt-mode').value,
+      preset: $('#google-prompt-preset').value,
+      text: $('#google-prompt-text').value,
+      preserveIdeBase: $('#google-prompt-preserve').checked,
+      captureSystemPrompt: $('#google-prompt-capture').checked,
+    };
+  }
+  async function saveGooglePrompt() {
+    if (!available('saveGoogleSystemPrompt')) return;
+    try {
+      state.googlePrompt = await call('saveGoogleSystemPrompt', readGooglePrompt());
+    } catch { /* Saving Google settings must not break the window. */ }
+  }
   function renderLanguage() {
     document.documentElement.lang = state.language;
     translate();
@@ -441,6 +492,7 @@
     $('#system-prompt-preserve-ide').checked = prompt.preserveIdeBase;
     $('#system-prompt-capture').checked = prompt.captureSystemPrompt;
     syncSystemPromptOptions();
+    syncGooglePromptOptions();
     $('#model-fields').replaceChildren();
     (profile.models?.length ? profile.models : [{}]).forEach((model, index) => addModel({ ...H.modelInput(model),
       id: preserveIds ? ids[index] || undefined : model.id }, Boolean(preserveIds ? ids[index] : model.id)));
@@ -861,6 +913,7 @@
       const node = $(`#${id}`); if (!node) continue; node.disabled = !available(method); node.title = available(method) ? '' : t('unavailable');
     }
     syncSystemPromptOptions();
+    syncGooglePromptOptions();
     for (const id of ['theme', 'editor-theme']) {
       const node = $(`#${id}`);
       node.disabled = !available('setTheme');
@@ -926,6 +979,31 @@
   });
   $('#open-system-prompt-file').addEventListener('click', () => void action(() => call('openSystemPromptFile'), true));
   $('#open-system-prompt-folder').addEventListener('click', () => void action(() => call('openFolder', 'config'), true));
+  $('#google-prompt-enabled').addEventListener('change', () => { syncGooglePromptOptions(); void saveGooglePrompt(); });
+  $('#google-prompt-mode').addEventListener('change', () => { syncGooglePromptOptions(); void saveGooglePrompt(); });
+  $('#google-prompt-preset').addEventListener('change', event => {
+    const preset = event.target.value;
+    if (preset !== 'custom') {
+      $('#google-prompt-text').value = H.systemPromptPresetText(preset);
+      $('#google-prompt-preserve').checked = true;
+    }
+    syncGooglePromptOptions();
+    void saveGooglePrompt();
+  });
+  $('#google-prompt-apply-preset').addEventListener('click', () => {
+    const preset = $('#google-prompt-preset').value;
+    if (preset === 'custom') { notify('systemPromptPresetCustomError', undefined, true); return; }
+    $('#google-prompt-text').value = H.systemPromptPresetText(preset);
+    syncGooglePromptOptions();
+    void saveGooglePrompt();
+    notify('systemPromptPresetApplied');
+  });
+  $('#google-prompt-text').addEventListener('input', () => { /* saved on blur/change */ });
+  $('#google-prompt-text').addEventListener('change', () => void saveGooglePrompt());
+  $('#google-prompt-preserve').addEventListener('change', () => void saveGooglePrompt());
+  $('#google-prompt-capture').addEventListener('change', () => void saveGooglePrompt());
+  $('#google-open-prompt-file').addEventListener('click', () => void action(() => call('openSystemPromptFile')));
+  $('#google-open-prompt-folder').addEventListener('click', () => void action(() => call('openFolder', 'config')));
   $('#caution-confirm').addEventListener('change', event => {
     state.cautionConfirmed = event.target.checked === true;
     refreshControls();
@@ -1128,6 +1206,10 @@
       document.title = `AGAVA · ${state.version} [DEBUG]`;
       $('#debug-badge').hidden = false;
     }
+    state.googlePrompt = initial.googleSystemPrompt && typeof initial.googleSystemPrompt === 'object'
+      ? initial.googleSystemPrompt
+      : { enabled: false, mode: 'replace', preset: 'opencode', text: '', preserveIdeBase: true, captureSystemPrompt: false };
+    renderGooglePrompt();
     state.secureStorage = initial.secureStorage !== false;
     state.integrationAutoUpdate = initial.integrationAutoUpdate === true;
     $('#install-dir').value = initial.installDir || '';

@@ -1,294 +1,75 @@
-<p align="center"><img src="src/desktop/assets/icon.png" width="112" height="112" alt="AGAVA logo"></p>
-
 # AGAVA
 
-**Antigravity Gateway for API Virtualization & Access**
+**Antigravity Gateway for API Virtualization & Access** — локальный шлюз для подключения OpenAI-совместимых и Anthropic-совместимых API, а также настройки системных промптов в Antigravity.
 
-OpenAI-совместимые API и локальные модели в **родном списке моделей Antigravity**.
-Беседы, проекты и выполнение инструментов остаются в Antigravity; отдельный
-Electron-менеджер управляет провайдерами, диагностикой и установкой интеграции.
+[English](#english) · [Русский](#русский)
 
-[GitHub](https://github.com/xroneyaa/AGAVA) ·
-[Скачать](https://github.com/xroneyaa/AGAVA/releases/latest) ·
-[Руководство](docs/usage.md) · [История изменений](CHANGELOG.md) · [MIT](LICENSE)
+---
 
-**Версия 1.1.0 · Windows x64 · Русский / English.** Неофициальный экспериментальный
-community-форк [xroneyaa/antigravity-openai-bridge](https://github.com/xroneyaa/antigravity-openai-bridge),
-не продукт Google и не официальная BYOK-интеграция. Исходная MIT-атрибуция сохранена.
-Проверенные версии **Antigravity App: 2.39.0 и 2.41.1**. Другие версии Antigravity App
-с совместимой структурой модулей доступны с предупреждением **CAUTION** и явным
-подтверждением пользователя (оригинальный бэкап создаётся автоматически); если нужные
-якоря модулей не найдены, установка корректно блокируется с пояснением причины.
-Fixtures-тесты не доказывают совместимость с конкретным живым API или успешный
-перезапуск приложения.
+## English
 
-Pet-проект для личного и разрешённого использования: не обходит региональные
-ограничения, права доступа, квоты, OAuth, TLS или проверки идентичности. Используйте
-только разрешённые вам API, клиенты и подключения.
+AGAVA is a local Electron manager and loopback gateway that brings OpenAI Chat Completions, OpenAI Responses, and Anthropic Messages providers into Antigravity's native model picker and lets you override system prompts for custom and built-in Google models.
 
-## Скачать и запустить
+### Features
 
-На [странице релиза](https://github.com/xroneyaa/AGAVA/releases/latest) доступны:
+- **OpenAI Chat Completions & Responses** and **Anthropic Messages** (`/v1/messages`) support.
+- **System prompt override**: 7 built-in presets (`uncensored`, `opencode`, `minimal`, `surgical-debugger`, `reverse-debug`, `autonomous`, `architect`) plus editable **Custom**, append or replace mode, XML-aware IDE base preservation, and `last-system-prompt.txt` capture.
+- **Google models system prompt override**: unified setting for all built-in Google models in Antigravity (built-in Claude models and service requests stay untouched).
+- **3 color themes**: Purple, Green, Blue; full RU/EN localization.
+- **Diagnostics & local relay**: model checks, relay status, compatibility and sign-in reports.
 
-| Файл | Назначение |
-| --- | --- |
-| [AGAVA-1.1.0-windows-x64.exe](https://github.com/xroneyaa/AGAVA/releases/download/v1.1.0/AGAVA-1.1.0-windows-x64.exe) | Portable-менеджер для Windows x64; Node.js пользователю не нужен |
-| [AGAVA-1.1.0-source.zip](https://github.com/xroneyaa/AGAVA/releases/download/v1.1.0/AGAVA-1.1.0-source.zip) | Исходники по разрешающему списку, без пользовательских данных и Google binaries |
-| [SHA256SUMS.txt](https://github.com/xroneyaa/AGAVA/releases/download/v1.1.0/SHA256SUMS.txt) | SHA-256 исполняемого файла и исходного архива |
+### Quick start
 
-EXE **не подписан цифровой подписью**: Windows может показать предупреждение о
-неизвестном издателе. Логотип и сведения о версии не являются подписью. Проверяйте
-источник и SHA-256; совпадение хеша подтверждает байты, а не доверие к автору.
-Не отключайте защиту Windows или проверки подписи/прав ради запуска.
+1. Download the Windows x64 `.exe` from [Releases](https://github.com/xroneyaa/AGAVA/releases/latest).
+2. Open AGAVA, add a provider profile, and save.
+3. Close Antigravity, go to **Integration**, click **Prepare integration**, then **Install prepared integration**.
+4. Restart Antigravity; enabled custom models appear in its model picker.
 
-## Возможности 1.1.0
+Supported Antigravity App versions: `2.39.0` and `2.41.1` (other compatible builds can be prepared and installed after explicit confirmation).
 
-- **Material You-inspired** интерфейс: фиолетовая (по умолчанию), зелёная и синяя
-  тёмные палитры, RU/EN, поиск провайдеров и моделей, фильтр включённых моделей,
-  вкладки редактора.
-- **Подмена системного промпта в локальном реле** (главный переключатель
-  `systemPromptEnabled`, режимы `append` / `replace` с обратной совместимостью
-  старого `off`) для OpenAI Chat, OpenAI Responses и Anthropic Messages.
-- **7 готовых пресетов + Custom**: **Uncensored / Raw**, **OpenCode Style**,
-  **Minimal / Zero-Fluff**, **Surgical Debugger**, **Reverse Engineering / Deep
-  Debug**, **Autonomous Runner**, **Architect / Safe Refactor** и полностью
-  редактируемый **Custom**; выбор пресета подставляет текст в поле и применяется
-  кнопкой «Применить пресет».
-- **XML-обработка системного промпта Antigravity** (`preserveIdeBase`, единый
-  чекбокс): в режиме `replace` аккуратно вырезаются только теги `<identity>`,
-  `<guidelines>` и `<communication_style>` (регистронезависимо, multiline), а в
-  начало подставляется текст пресета с кратким блоком форматирования Antigravity
-  (кликабельные ссылки `[file.ext](file:///path)` и KaTeX только для формул).
-  Остальные XML-блоки (`<artifacts>`, `<conversation_transcript>`, `<slash_commands>`,
-  `<messaging>`, `<subagents>`, `<skills>`, `<featured_plugins>`,
-  `<user_information>`, `<workspace>`, `<rules>`, `<environment>`, `<memories>` и
-  другие) сохраняются без изменений. Для промптов без XML-тегов текст пресета
-  безопасно добавляется в начало, не затирая исходный промпт. Снятие чекбокса
-  включает Raw-режим (только для `Custom`) — полная замена `system`/`instructions`
-  строго текстом пользователя. Старые поля `preserveIdeContext` /
-  `preserveIdeToolsPrompt` маппятся на `preserveIdeBase` (по умолчанию `true`).
-  Опционально сохраняется последний входящий системный промпт в
-  `last-system-prompt.txt`.
-- **Anthropic Messages API (`/v1/messages`)**: третий режим протокола в том же
-  селекторе (`Chat` / `Responses` / `Anthropic`), заголовки `x-api-key` и
-  `anthropic-version: 2023-06-01`, трансляция запросов (`system`, `max_tokens`,
-  текст, изображения, `tool_use`/`tool_result`, `tools`), SSE-событий, tool calls,
-  usage и ошибок с сохранением статуса; поддержка в диагностике и пресетах.
-- Исправлен порядок сообщений Chat Completions для параллельных `tool_calls` с
-  вложениями-картинками (все `tool`-результаты идут подряд до `user(image)`).
-- Chat Completions, Responses и Anthropic Messages; пресеты OpenAI, Anthropic
-  (Claude), DeepSeek, OpenRouter, Ollama, LM Studio и общего OpenAI-compatible API;
-  собственные пресеты без секретов.
-- Режимы **Provider default / Fast / Balanced / Deep**, необязательные параметры
-  модели и локальный **Smart setup preview** с подтверждением, без сетевого поиска.
-- Экспериментальное раннее сжатие контекста: отдельная галка и бюджет **50–95%**
-  для каждой модели; по умолчанию выключено, исходный процент — **70%**.
-- Встроенный per-profile loopback-релей внутри runtime Antigravity: менеджер
-  не требуется держать открытым, отдельный процесс или задача входа не нужны.
-- DeepSeek-совместимые текстовые потоки, история reasoning и согласование tool
-  calls; пустой, неполный или reasoning-only итог не выдаётся за успешный ответ.
-- Безопасный импорт/экспорт, оплачиваемая диагностика с подтверждением,
-  локальная диагностика входа, проверенные бэкапы и опциональный watchdog.
-
-Тему выбирают в шапке менеджера. По умолчанию используется **Фиолетовая / Purple**;
-**Зелёная / Green** и **Синяя / Blue** меняют весь интерфейс менеджера. Выбор хранится
-в [файле предпочтений менеджера](docs/usage.md#внешний-вид-и-сохранённые-данные)
-`manager-preferences.json`, не в профилях. Смена темы не переписывает ключи,
-параметры моделей, маршруты или интеграцию Antigravity.
-
-## Два независимых бюджета
-
-| Выбранная модель | Куда идёт запрос | Авторизация и оплата |
-| --- | --- | --- |
-| Встроенная Google/partner-модель | Исходный сервис Google | Штатный вход и доступный план Antigravity |
-| Модель из профиля AGAVA | Настроенный API провайдера | Собственный API-ключ и баланс провайдера |
-
-Подписка Google не оплачивает сторонние API; подписка ChatGPT не равна OpenAI
-API billing. AGAVA не объединяет квоты, не переключает Google-аккаунты и не меняет
-Google credentials, cookie, регион, тариф или доступность моделей.
-
-## Быстрый старт
-
-1. Запустите AGAVA и нажмите **Добавить провайдера / Add provider**.
-2. Выберите пресет или задайте **Upstream Base URL**, **API mode**
-   (**Chat Completions**, **Responses** или **Anthropic Messages**) и API-ключ. Для
-   локального сервера ключ может не требоваться. Base URL включает API-префикс;
-   конечный путь (`/chat/completions`, `/responses` или `/messages`) AGAVA добавляет
-   сам. HTTPS обязателен, кроме HTTP на localhost.
-3. Добавьте **точный model ID**. Сверьте контекст, максимальный вывод, изображения,
-   tools и reasoning с документацией провайдера: пресет не доказывает возможности.
-4. Сохраните профиль. Необязательный тест в **Диагностика / Diagnostics** выполняет
-   реальные API-запросы и может оплачиваться; сначала требуется подтверждение.
-5. Откройте **Интеграция / Integration → Установка / Installation**, проверьте
-   выбранную установку и нажмите **Подготовить интеграцию / Prepare**. Создаются
-   отдельный архив и план; запущенное приложение не заменяется.
-6. Дождитесь завершения задач и **самостоятельно полностью закройте Antigravity,
-   включая трей**. AGAVA не завершает процессы за вас.
-7. Нажмите **Проверить / Check**, затем **Установить подготовленную интеграцию /
-   Install prepared integration** и проверьте каталог в подтверждении.
-8. Откройте Antigravity обычным способом и выберите свою модель в списке беседы.
-   Для плана Google выбирайте встроенную модель.
-
-После изменения моделей или релея **перезапустите Antigravity**; для новых лимитов
-начните новую беседу. После обновления Antigravity старый подготовленный архив
-не устанавливайте: проверьте поддерживаемую версию и подготовьте интеграцию заново.
-
-## Модели и параметры
-
-Пустые Temperature / Top P / Reasoning effort означают default провайдера, не ноль.
-**Auto** может опустить неподдерживаемые sampling-параметры при reasoning;
-**Manual** отправляет выбранные значения, но не делает их допустимыми для API.
-Произвольный request JSON не добавляется. Maximum output tokens — не более
-половины заданного контекста; реальный лимит API проверяйте отдельно.
-
-**Smart setup preview** только предлагает недостающие настройки, не меняет URL,
-не делает сетевых запросов и не сохраняет профиль. Базовые предложения 32 768
-токенов контекста / 4 096 вывода — рабочие бюджеты, не обнаруженные лимиты.
-Режимы Fast / Balanced / Deep и Autofill применяются только явно; неизвестным
-моделям не приписываются image/reasoning capabilities.
-
-### Раннее сжатие контекста — экспериментально
-
-В **Модели → Параметры модели и бюджеты токенов** включите галку только у нужной
-модели. Слайдер — **50–95%**, шаг 1%, default **70%**; при выключенной галке
-недоступен и не влияет на работу. Режимы, Autofill и Smart setup сами галку не включают.
-
-Настройка просит **штатный checkpointer Antigravity** использовать выбранную долю
-Context window (округление вниз, минимум 4096), уменьшенные резервы и локальную
-оценку токенов вместо `usage` шлюза. Эффективный бюджет обязан быть **строго больше
-Maximum output tokens**; некорректное сочетание отклоняется без подмены значений.
-Контекст и лимит вывода профиля, reasoning, URL и обычный payload не переписываются.
-
-Нужна **интеграция AGAVA 1.1.0**, а не только новый менеджер: подготовьте её,
-полностью закройте Antigravity, установите, сохраните галку, перезапустите приложение
-и начните новую беседу. Момент срабатывания и локальная оценка приблизительны;
-сжатие может стоить API-токены, занимать время и терять детали. Это **не доказанное
-исправление Omni** или любого `Agent execution terminated due to error`;
-реальная сессия Omni для этой функции не проверена. Завышенный контекст, большой
-результат инструмента, unsupported reasoning или обрыв потока всё ещё могут вызвать
-ошибку. Автоматического Continue, replay генерации или UI-вызова `/compact` нет.
-[Подробности расчёта и ограничения](docs/usage.md#раннее-сжатие-контекста-экспериментально).
-
-## Встроенный релей
-
-Релей **выключен по умолчанию**. Для разрешённого подключения:
-
-1. В профиле оставьте **настоящий upstream Base URL**, API mode, ключ и модели.
-2. Во вкладке **Relay** включите **Use the bridge runtime relay**.
-3. Выберите **Direct** (по умолчанию), **System** (существующий системный/env-прокси)
-   или **Custom loopback proxy** — HTTP(S) localhost без credentials/пути/query.
-4. При известной необходимости отдельно включите **Force upstream streaming**
-   или **Filter recognized placeholder text**. Обе опции по умолчанию выключены;
-   фильтр удаляет только известные `sub2api_placeholder` / `msg_subfirst_`.
-5. Сохраните профиль и **перезапустите Antigravity**. Runtime поднимет релей при
-   первом запросе; открытый менеджер не нужен. Tokenized loopback URL существует
-   только в памяти: не копируйте его в профиль, пресет или отчёт.
-
-**Integration → Runtime & relay → Start / Stop / Refresh** управляет только
-диагностическими релеями текущего окна менеджера, не релеем внутри Antigravity.
-Кнопки управления сами не отправляют запросов провайдеру. Релей слушает только
-`127.0.0.1`, привязан к одному upstream, отклоняет браузерные запросы и не следует
-redirect. Это не открытый forward proxy, VPN или внешний прокси-сервис.
-[Полное руководство по релею, CONNECT-прокси и DNS](docs/usage.md#встроенный-релей-и-сеть).
-
-## Обновление и совместимость данных
-
-Переименование **не требует переноса данных**. Каталог
-`~/.antigravity-openai-bridge` и внутренние `antigravity-openai-bridge` /
-`openai-bridge` ID сохранены для совместимости: существующие профили и
-зашифрованные ключи остаются на месте. Не переименовывайте их вручную.
-Новый менеджер не обновляет установленный runtime автоматически; используйте
-Prepare → закрытие Antigravity → Check → Install. Прямое обновление доступно
-только для распознанного runtime и совпадающего проверенного оригинального бэкапа.
-
-Старые Python-релеи, адреса на порту 17890 и задачи Windows не мигрируются и не
-удаляются. Для разрешённого подключения явно укажите реальный upstream, включите
-встроенный релей, сохраните и перезапустите Antigravity. Опциональный watchdog
-выключен по умолчанию, ждёт закрытия приложения и никогда не завершает его сам.
-[Установка, SHA-256-бэкапы и восстановление](docs/usage.md#интеграция-цепочка-бэкапов-и-watchdog).
-
-## Безопасность и диагностика
-
-- Ключи и custom headers защищены **Windows CurrentUser DPAPI**: нужен тот же
-  пользователь Windows. Локальная конфигурация всё равно приватна; не публикуйте её.
-- Для обмена используйте **Export**, а не копирование конфигурации. Экспорт и
-  пресеты исключают ключи, headers, credentials, key hints и локальные ID; импорт
-  создаёт новые профили с пустыми ключами, не перезаписывая существующие.
-- API diagnostics: Text / Tools — по одному запросу; Sequence — до **3 оплачиваемых
-  запросов** за запуск. Тестовый инструмент — числовое echo, без shell/файлов/сети.
-  При первой ошибке тест останавливается, retry и protocol/route failover нет.
-- Sign-in diagnostics только читает локальные признаки и извлекает проверенный
-  Google HTTPS verification URL для самостоятельного входа; токены/cookie не меняет.
-- OpenCode compatibility profile выключен по умолчанию; `User-Agent: opencode/2.5.1`
-  допустим **только если провайдер явно разрешает такой клиент**, не для обхода отказа.
-  Локальная нормализация 400/403 не меняет региональную доступность.
-- Electron renderer изолирован: `contextIsolation`, sandbox, строгий CSP и
-  проверка IPC sender/frame. Не отключайте TLS, права или проверки целостности.
-
-[Полные границы безопасности и диагностики](docs/usage.md#диагностика-и-безопасность).
-В issue приложите версии AGAVA/Antigravity, API mode и синтетический пример;
-удалите ключи, приватные URL, заголовки, запросы и личные пути.
-
-## Разработка и сборка
-
-Требования: **Node.js 24**, npm; Windows для portable EXE, source ZIP и нативной
-установки. Протокольные/архивные fixture-тесты также запускаются на Linux.
+### Build from source
 
 ```powershell
 npm ci
 npm run check
 npm test
-npm start
+$env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
+npm run build:win
 ```
 
-Нативный smoke использует настоящий Electron/main/preload/IPC и одноразовые
-синтетические данные без запросов провайдеру; проверяйте source и packed отдельно:
+Debug diagnostics build with local JSONL logging: [debug branch](https://github.com/xroneyaa/AGAVA/tree/debug).
+
+---
+
+## Русский
+
+AGAVA — локальный Electron-менеджер и loopback-шлюз, который подключает провайдеров OpenAI Chat Completions, OpenAI Responses и Anthropic Messages в родной список моделей Antigravity и позволяет подменять системные промпты для пользовательских и встроенных моделей Google.
+
+### Возможности
+
+- Поддержка **OpenAI Chat Completions & Responses** и **Anthropic Messages** (`/v1/messages`).
+- **Подмена системного промпта**: 7 встроенных пресетов (`uncensored`, `opencode`, `minimal`, `surgical-debugger`, `reverse-debug`, `autonomous`, `architect`) + редактируемый **Custom**, режимы append/replace, XML-сохранение базы IDE и дамп в `last-system-prompt.txt`.
+- **Подмена системного промпта для встроенных моделей Google**: единая настройка для всех моделей Google в Antigravity (встроенные модели Claude и служебные запросы не затрагиваются).
+- **3 цветовые темы**: Purple, Green, Blue; полная локализация RU/EN.
+- **Диагностика и локальное реле**: проверки моделей, статус реле, отчёты совместимости и входа.
+
+### Быстрый старт
+
+1. Скачайте Windows x64 `.exe` из [Releases](https://github.com/xroneyaa/AGAVA/releases/latest).
+2. Откройте AGAVA, добавьте профиль провайдера и сохраните.
+3. Закройте Antigravity, перейдите в **Интеграция**, нажмите **Подготовить интеграцию**, затем **Установить подготовленную интеграцию**.
+4. Перезапустите Antigravity — включённые пользовательские модели появятся в списке моделей.
+
+Поддерживаемые версии Antigravity App: `2.39.0` и `2.41.1` (другие совместимые сборки можно подготовить и установить после явного подтверждения).
+
+### Сборка из исходников
 
 ```powershell
-node scripts/ui-smoke.cjs
+npm ci
+npm run check
+npm test
+$env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
 npm run build:win
-node scripts/ui-smoke.cjs --app-root release/win-unpacked/resources/app.asar
-npm run source:zip
-npm run checksums
 ```
 
-Результаты сборки — в локальном каталоге `release/`. Эти команды **ничего не
-публикуют** в GitHub Releases. Source ZIP собирается по allowlist без профилей,
-секретов, Google ASAR, исполняемых сборок и скачанных toolchains. Перед PR выполните
-`npm run check` и `npm test`; fixture/native smoke не заменяют ручную установку,
-перезапуск и авторизованную live-сессию, которые нужно отмечать отдельно.
-
-## English essentials
-
-**AGAVA 1.1.0** is an unofficial, experimental MIT fork of xroneyaa's bridge for
-**Antigravity App (verified: 2.39.0 / 2.41.1 on Windows x64; other versions with
-compatible module anchors require explicit CAUTION confirmation)**, not a Google
-product. It adds authorized OpenAI-compatible providers and local models to the native
-picker; Google plans and third-party API billing remain separate. The RU/EN manager
-has Purple (default), Green and Blue Material You-inspired themes; theme changes
-only update manager preferences, never provider profiles or credentials. The optional
-relay includes an enable toggle for system prompt override (`append` / `replace`;
-legacy `off` remains compatible) across Chat, Responses and Anthropic Messages,
-seven built-in presets (Uncensored / Raw, OpenCode Style, Minimal / Zero-Fluff,
-Surgical Debugger, Reverse Engineering / Deep Debug, Autonomous Runner, Architect /
-Safe Refactor) plus editable Custom, XML-aware IDE base preservation (`preserveIdeBase`;
-replaces only `<identity>`, `<guidelines>` and `<communication_style>` while keeping
-`<artifacts>`, `<user_information>`, `<skills>` and other IDE blocks, plus a short
-Antigravity formatting block with clickable `file://` links and KaTeX for formulas;
-non-XML prompts fall back to prepending safely; Raw mode is available for Custom),
-and last-prompt capture to `last-system-prompt.txt`. Anthropic Messages (`/v1/messages`)
-is available as a third API mode alongside Chat Completions and Responses.
-
-Prepare integration, **close Antigravity yourself**, check, install, then restart.
-Provider/relay changes need a restart. Early compaction is opt-in (50–95%, default
-70%), uses approximate native estimates and is not a proven Omni fix. No access,
-region, quota, OAuth or TLS checks are bypassed; 401/403/429 stop without retries or
-failover. Windows builds are unsigned. Existing data paths/IDs are intentionally
-unchanged; keys stay in place. See the [detailed guide](docs/usage.md).
-
-## Лицензия и благодарности
-
-[MIT](LICENSE), **Copyright (c) 2026 xroneyaa**; изменения форка — **seidk3k**.
-[NOTICE](NOTICE.md) содержит происхождение и независимые interoperability references.
-Google, Antigravity, OpenAI и другие названия принадлежат своим правообладателям.
-AGAVA не одобрена Google, владельцами упомянутых продуктов или автором upstream.
+Отладочная сборка с локальным JSONL-логированием: [ветка debug](https://github.com/xroneyaa/AGAVA/tree/debug).

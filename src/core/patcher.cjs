@@ -18,7 +18,7 @@ function logPatcher(event, data = {}, level = 'info') {
 const SUPPORTED_VERSIONS = ['2.39.0', '2.41.1'];
 const VERIFIED_VERSIONS = SUPPORTED_VERSIONS;
 const LEGACY_VERSIONS = ['0.1.0', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.1.7', '0.1.8', '0.2.0', '0.2.2', '0.2.3', '1.0.0'];
-const RUNTIME_VERSION = '1.1.0';
+const RUNTIME_VERSION = '1.2.0';
 const MARKER = `/* antigravity-openai-bridge:${RUNTIME_VERSION} */`;
 const runtimeVersion = source => /\/\* antigravity-openai-bridge:(\d+\.\d+\.\d+) \*\//.exec(source)?.[1] ?? null;
 const START_ANCHOR = 'async function startLanguageServer(port, csrf, options = {}) {';

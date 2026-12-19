@@ -11,6 +11,102 @@ const { compressResponsesInput } = require('./turn-guard.cjs');
 const { normalizeCompatFlags, normalizeProviderError } = require('./compat-errors.cjs');
 const { matchesModel, allocateCatalogSlots, mergeCatalog, toChatRequest, toResponsesRequest, fromChatResponse, fromResponsesResponse, StreamTranslator } = require('./protocol.cjs');
 const { anthropicHeaders, toAnthropicRequest, fromAnthropicResponse, AnthropicStreamTranslator } = require('./anthropic-protocol.cjs');
+const { normalizeGoogleSystemPromptSettings, applyGoogleSystemPrompt, extractGoogleSystemPromptText, captureSystemPrompt } = require('./system-prompt.cjs');
+const { CONFIG_DIR } = require('./config.cjs');
+const fs = require('node:fs');
+const path = require('node:path');
+const { createDebugLogger } = require('./debug-logger.cjs');
+
+const debugLogger = createDebugLogger();
+function logGoogleDebug(event, data = {}, level = 'info') {
+  try { debugLogger.write({ module: 'google-passthrough', level, event, ...data }); } catch { /* Logging is best-effort. */ }
+}
+
+const GOOGLE_PROMPT_FILE = 'google-system-prompt.json';
+
+function readGoogleSystemPromptSettings(directory = CONFIG_DIR) {
+  try {
+    const file = path.join(directory, GOOGLE_PROMPT_FILE);
+    if (!fs.existsSync(file)) return normalizeGoogleSystemPromptSettings({ directory });
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+    return normalizeGoogleSystemPromptSettings({ ...parsed, directory });
+  } catch {
+    return normalizeGoogleSystemPromptSettings({ directory });
+  }
+}
+
+function writeGoogleSystemPromptSettings(directory = CONFIG_DIR, input = {}) {
+  const normalized = normalizeGoogleSystemPromptSettings(input);
+  const file = path.join(directory, GOOGLE_PROMPT_FILE);
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const temp = `${file}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  const data = JSON.stringify({
+    enabled: normalized.enabled, mode: normalized.mode, preset: normalized.preset,
+    text: normalized.text, preserveIdeBase: normalized.preserveIdeBase,
+    captureSystemPrompt: normalized.capture,
+  }, null, 2) + '\n';
+  try {
+    fs.writeFileSync(temp, data, { mode: 0o600, flag: 'wx' });
+    fs.renameSync(temp, file);
+  } finally {
+    if (fs.existsSync(temp)) fs.unlinkSync(temp);
+  }
+  return normalizeGoogleSystemPromptSettings({ ...normalized, directory });
+}
+
+function isGoogleGenerationRequest(method, route) {
+  if (method !== 'POST') return false;
+  const clean = String(route || '').split('?', 1)[0];
+  return /\/(?:v1internal:)?(?:streamGenerateContent|generateContent)$/i.test(clean);
+}
+
+function isBuiltInClaudeModel(id) {
+  return /claude/i.test(String(id || ''));
+}
+
+function rewriteGooglePassthroughBuffer(raw, headers, settings, route) {
+  if (!settings || (settings.enabled !== true && settings.capture !== true)) return raw;
+  if (!isGoogleGenerationRequest('POST', route)) return raw;
+  try {
+    const encoding = String(headers['content-encoding'] || '').trim().toLowerCase();
+    const unpacked = encoding && encoding !== 'identity' ? decodeResponse(raw, encoding) : raw;
+    const data = JSON.parse(unpacked.toString('utf8'));
+    const id = data?.model || data?.modelId || data?.model_id || data?.request?.model || '';
+    if (isBuiltInClaudeModel(id)) {
+      logGoogleDebug('google_prompt_bypassed_claude', { route, model: id });
+      return raw;
+    }
+    const hasGoogleShape = data && typeof data === 'object' &&
+      (Object.prototype.hasOwnProperty.call(data, 'systemInstruction') ||
+       Object.prototype.hasOwnProperty.call(data, 'system_instruction') ||
+       (data.request && typeof data.request === 'object' &&
+        (Object.prototype.hasOwnProperty.call(data.request, 'systemInstruction') ||
+         Object.prototype.hasOwnProperty.call(data.request, 'system_instruction'))));
+    if (!hasGoogleShape && !Array.isArray(data?.contents) && !Array.isArray(data?.request?.contents)) return raw;
+    const incoming = extractGoogleSystemPromptText(data);
+    if (settings.capture && incoming) {
+      try { captureSystemPrompt(incoming, settings.directory, settings.captureFile); } catch { /* Optional capture. */ }
+      try { debugLogger.dump('last-system-prompt.txt', incoming); } catch { /* Optional debug dump. */ }
+    }
+    if (settings.enabled !== true) return raw;
+    const updated = applyGoogleSystemPrompt(data, settings, { format: 'google-gemini' });
+    if (updated === data) return raw;
+    const effective = extractGoogleSystemPromptText(updated);
+    if (effective) {
+      try { debugLogger.dump('last-effective-system-prompt.txt', effective); } catch { /* Optional debug dump. */ }
+    }
+    logGoogleDebug('google_prompt_applied', { route, model: id, preset: settings.preset, mode: settings.mode,
+      preserveIdeBase: settings.preserveIdeBase, systemPrompt: effective || incoming });
+    const serialized = Buffer.from(JSON.stringify(updated), 'utf8');
+    if (encoding === 'gzip') return zlib.gzipSync(serialized);
+    if (encoding === 'deflate') return zlib.deflateSync(serialized);
+    if (encoding === 'br') return zlib.brotliCompressSync(serialized);
+    return serialized;
+  } catch (error) {
+    logGoogleDebug('google_prompt_fail_open', { route, error }, 'warn');
+    return raw;
+  }
+}
 
 const GOOGLE_CLOUD = 'https://daily-cloudcode-pa.googleapis.com';
 const GOOGLE_GENAI = 'https://generativelanguage.googleapis.com';
@@ -206,11 +302,12 @@ async function googleRequest(target, options, proxy, fallbackDirect) {
   throw error;
 }
 
-async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOUD, genaiOrigin = GOOGLE_GENAI, onDiagnostic = () => {} }) {
+async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOUD, genaiOrigin = GOOGLE_GENAI, onDiagnostic = () => {}, googlePromptConfig = null }) {
   const token = crypto.randomBytes(32).toString('hex');
   const prefix = `/bridge/${token}`;
   const catalogSlots = new Map();
   const googleProxy = process.env.AG_BRIDGE_NO_GOOGLE_PROXY === '1' ? '' : systemProxy();
+  const googlePrompt = () => googlePromptConfig ? normalizeGoogleSystemPromptSettings(googlePromptConfig()) : readGoogleSystemPromptSettings();
   let base;
   const server = http.createServer(async (req, res) => {
     const controller = new AbortController();
@@ -256,12 +353,20 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
       target.pathname = queryIndex < 0 ? route : route.slice(0, queryIndex);
       target.search = queryIndex < 0 ? '' : route.slice(queryIndex);
       const headers = transportHeaders(req.headers);
-      headers['content-length'] = String(raw.length);
       headers['accept-encoding'] = 'identity';
       const metadata = lane === 'cloud' && !generation;
       googleMetadata = !generation;
+      let upstreamBody = raw;
+      if (isGoogleGenerationRequest(req.method, route)) {
+        const promptSettings = googlePrompt();
+        if (promptSettings.enabled || promptSettings.capture) {
+          upstreamBody = rewriteGooglePassthroughBuffer(raw, req.headers, promptSettings, route);
+        }
+      }
+      headers['content-length'] = String(upstreamBody.length);
+      if (upstreamBody !== raw) delete headers['transfer-encoding'];
       const proxy = googleHost(target.hostname) ? googleProxy : '';
-      const upstream = await googleRequest(target, { method: req.method, body: raw, headers, signal: controller.signal,
+      const upstream = await googleRequest(target, { method: req.method, body: upstreamBody, headers, signal: controller.signal,
         timeoutMs: 180000 }, proxy, metadata);
       if (metadata && upstream.statusCode === 200 && String(upstream.headers['content-type']).includes('json')) {
         let bytes = decodeResponse(await readLimited(upstream), upstream.headers['content-encoding']);
@@ -330,4 +435,5 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
   };
 }
 
-module.exports = { startRouter, providerRequest, providerHeaders, providerFailure, googleRequest, GOOGLE_CLOUD, GOOGLE_GENAI };
+module.exports = { startRouter, providerRequest, providerHeaders, providerFailure, googleRequest, GOOGLE_CLOUD, GOOGLE_GENAI,
+  readGoogleSystemPromptSettings, writeGoogleSystemPromptSettings, rewriteGooglePassthroughBuffer, isGoogleGenerationRequest };

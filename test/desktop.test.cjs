@@ -378,7 +378,7 @@ test('reports and presets preserve node text isolation for hostile-looking label
   assert.equal(called(api, 'testModel').length, 1); assert.equal(called(api, 'testRelay').length, 0);
 });
 
-test('Material tonal palette normal foreground/primary text contrast exceeds AA', () => {
+test('Unslop neutral palette foreground, muted, accent and placeholder contrast exceeds AA', () => {
   const contrast = (a, b) => {
     const luminance = hex => {
       const rgb = hex.match(/\w\w/g).map(value => parseInt(value, 16) / 255).map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
@@ -386,7 +386,7 @@ test('Material tonal palette normal foreground/primary text contrast exceeds AA'
     };
     const values = [luminance(a), luminance(b)].sort((x, y) => y - x); return (values[0] + 0.05) / (values[1] + 0.05);
   };
-  for (const pair of [['e9e3f1', '1d1b24'], ['b9b2c5', '1d1b24'], ['302151', 'cbbaff'], ['e5d9ff', '342b46'], ['aca2ba', '15131c']]) {
+  for (const pair of [['eef0f5', '151921'], ['9aa1b0', '151921'], ['101a3a', 'a8b8ff'], ['e3e8ff', '232a37'], ['7f8796', '0b0d11'], ['c6ccd9', '151921'], ['101a3a', '86c5ff'], ['0c2416', '8fd3a8']]) {
     assert.ok(contrast(...pair) >= 4.5, pair.join('/'));
   }
 });
