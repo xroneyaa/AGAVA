@@ -1,6 +1,7 @@
 'use strict';
 
 const { execFileSync } = require('node:child_process');
+const { normalizeProxyUrlSafe } = require('./net-proxy.cjs');
 
 // Antigravity and the bridge run in the same process, but Node does not read
 // the Windows system proxy. Antigravity's own HTTP client does. Keep Google
@@ -59,4 +60,23 @@ function systemProxy(environment = process.env) {
   return normalizeProxy(environment.AG_LS_PROXY);
 }
 
-module.exports = { normalizeProxy, parseProxyServer, systemProxy };
+// Resolves the dedicated Antigravity proxy section. When the dedicated proxy is
+// enabled with a custom URL it takes priority over the Windows system proxy and
+// environment variables. When it is disabled, the standard system/environment
+// routing is preserved.
+function resolveGoogleRouting(bypass, environment = process.env) {
+  const source = bypass && typeof bypass === 'object' && !Array.isArray(bypass) ? bypass : {};
+  if (source.proxyEnabled === true) {
+    const mode = ['custom', 'system', 'direct'].includes(source.proxyMode) ? source.proxyMode : 'custom';
+    if (mode === 'direct') return { proxy: '', strict: false, mode: 'direct' };
+    if (mode === 'system') {
+      return { proxy: systemProxy(environment), strict: false, mode: 'system' };
+    }
+    const proxy = normalizeProxyUrlSafe(source.proxyUrl);
+    return { proxy, strict: source.strictProxyNoFallback !== false, mode: 'custom' };
+  }
+  const proxy = environment && environment.AG_BRIDGE_NO_GOOGLE_PROXY === '1' ? '' : systemProxy(environment);
+  return { proxy, strict: false, mode: proxy ? 'system' : 'direct' };
+}
+
+module.exports = { normalizeProxy, parseProxyServer, systemProxy, resolveGoogleRouting };

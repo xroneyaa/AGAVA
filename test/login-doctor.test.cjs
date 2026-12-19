@@ -20,6 +20,19 @@ test('HTTP 400/403 location restriction payloads are classified distinctly and n
     assert.ok(r.checks.some(c=>c.message.includes('No route, DNS, or client-profile changes')));
   }
 });
+test('personal account location eligibility denials are recognized with explicit rules',()=>{
+  for (const log of [
+    'Your current account is not eligible for Gemini Code Assist for individuals',
+    'Account is not currently available in your location',
+  ]) {
+    const r = signInReport({ log });
+    assert.equal(r.ok, false);
+    const finding = r.checks.find(c => c.name === 'account_location');
+    assert.ok(finding, log);
+    assert.match(finding.message, /account\/region restriction/i);
+    assert.ok(r.checks.some(c => c.name === 'account_location' && c.messageRu.includes('аккаунта/региона')));
+  }
+});
 test('network callback certificate and expired-session failures have safe fixed advice',()=>{
   for(const [source,expected] of [['ECONNREFUSED','connection'],['EADDRINUSE','callback'],['SELF_SIGNED_CERT','certificate'],['invalid_grant','expired_session']]){
     const r=classifySignInLog(source);assert.ok(r.findings.some(x=>x.id===expected));

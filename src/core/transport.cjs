@@ -4,6 +4,11 @@ const http = require('node:http');
 const https = require('node:https');
 const zlib = require('node:zlib');
 const { StringDecoder } = require('node:string_decoder');
+const { parseProxyUrl, isSocksProxy, createProxyAgents } = require('./net-proxy.cjs');
+
+// Explicit per-request proxies must not leak ambient loopback exclusions while the
+// ambient agents continue to keep loopback capability URLs direct.
+const EXPLICIT_NO_PROXY = '';
 
 // Node's native proxyEnv support preserves a user's existing HTTP(S)_PROXY
 // routing without introducing another proxy implementation or changing globals.
@@ -12,6 +17,7 @@ const agents = {
   'https:': new https.Agent({ keepAlive: true, proxyEnv: process.env }),
 };
 const proxyAgents = new Map();
+const socksAgents = new Map();
 // Bridge-to-relay and local provider hops never traverse ambient proxies. This
 // keeps capability path tokens and API credentials on the loopback interface.
 const directAgents = {
@@ -21,9 +27,19 @@ const directAgents = {
 
 function agentFor(protocol, proxy) {
   if (!proxy) return agents[protocol];
+  let parsed = null;
+  try { parsed = parseProxyUrl(proxy); } catch { parsed = null; }
+  if (parsed && isSocksProxy(parsed)) {
+    if (!socksAgents.has(parsed.url)) {
+      // Explicit proxy routing must not inherit ambient loopback exclusions.
+      socksAgents.set(parsed.url, createProxyAgents(parsed.url,
+        { noProxy: '', keepAlive: false }));
+    }
+    return socksAgents.get(parsed.url)[protocol];
+  }
   const key = `${protocol}|${proxy}`;
   if (!proxyAgents.has(key)) {
-    const proxyEnv = { HTTP_PROXY: proxy, HTTPS_PROXY: proxy, NO_PROXY: '127.0.0.1,localhost,::1' };
+    const proxyEnv = { HTTP_PROXY: proxy, HTTPS_PROXY: proxy, NO_PROXY: EXPLICIT_NO_PROXY };
     proxyAgents.set(key, protocol === 'https:'
       ? new https.Agent({ keepAlive: true, proxyEnv })
       : new http.Agent({ keepAlive: true, proxyEnv }));
@@ -36,7 +52,8 @@ function request(url, options = {}) {
     const target = new URL(url);
     const client = target.protocol === 'https:' ? https : http;
     const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname);
-    const agent = loopback && !options.proxy ? directAgents[target.protocol] : agentFor(target.protocol, options.proxy);
+    const agent = options.direct ? directAgents[target.protocol]
+      : loopback && !options.proxy ? directAgents[target.protocol] : agentFor(target.protocol, options.proxy);
     const req = client.request(target, { method: options.method || 'POST', headers: options.headers,
       agent, signal: options.signal }, response => {
       // Node does not follow redirects: credentials never migrate to another origin.

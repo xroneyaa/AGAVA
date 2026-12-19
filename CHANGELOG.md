@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.2.1 — 2026-12-19 · AGAVA
+
+### Added
+
+- **Bypass tab** (RU: «Обходы»): global dedicated proxy for Antigravity with enabled toggle, mode (Custom / Windows system / Direct), proxy URL check with latency, child-process proxy injection (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` + `NO_PROXY=127.0.0.1,localhost,::1`), strict no-Direct fallback, active route line, and OAuth / sign-in diagnostics moved into the tab.
+- **Dedicated Antigravity proxy in runtime**: `bypass` section in `config.json`; Google/cloud/genai/metadata passthrough uses the custom proxy with priority over the Windows system proxy; strict mode returns a clear `EPROXYUNAVAILABLE` error instead of leaking direct traffic.
+- **Per-profile proxy**: Direct / System Windows / Global (as in Bypass) / Custom proxy URL; custom proxy accepts `http://`, `https://`, `socks5://`, `socks5h://`, remote hosts and optional `user:pass` credentials with masking in statuses, exports and errors.
+- **Shared net-proxy module** (`src/core/net-proxy.cjs`) with HTTP CONNECT and SOCKS5 agent support and TLS SNI handling that omits SNI for IPv4/IPv6 targets.
+
+### Fixed
+
+- Google generation matcher accepts both slash and colon endpoints (`/generateContent`, `:generateContent`, `:streamGenerateContent`) in cloud and genai lanes.
+- OAuth validation URL extraction picks the newest `VALIDATION_REQUIRED` URL, ignores `VALIDATION_REQUIRED_SOON`, and login doctor recognizes personal-account location eligibility denials.
+- UI: strict validation URL check, error notice on Google prompt save failure, current version in `document.title`.
+- Removed dead local proxy / DNS / legacy upstream-proxy fields and files from the UI, runtime package and config saves; old configs remain readable.
+
 ## 1.2.0 — 2026-12-19 · AGAVA
 
 ### Added

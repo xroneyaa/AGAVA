@@ -158,6 +158,7 @@ function readValueAt(text, start) {
 }
 
 function findInWindow(window) {
+  let found = null;
   for (const variant of [window, window.replace(/\\+"/g, '"')]) {
     KEY_PATTERN.lastIndex = 0;
     let match;
@@ -165,22 +166,38 @@ function findInWindow(window) {
       const value = readValueAt(variant, match.index + match[0].length);
       if (!value) continue;
       const url = decodeValidationValue(value);
-      if (url) return url;
+      if (url) found = url;
     }
   }
-  return null;
+  return found;
 }
 
+function isWordChar(ch) {
+  return /[A-Za-z0-9_]/.test(ch);
+}
+
+// Returns the most recent VALIDATION_REQUIRED verification URL in the log.
+// Markers are matched on word boundaries (so VALIDATION_REQUIRED_SOON is not
+// treated as the real reason code) and the newest valid URL wins.
 function extractValidationUrl(log) {
   if (typeof log !== 'string' || !log) return null;
   const lower = log.toLowerCase();
   const marker = MARKER.toLowerCase();
   const buffer = Buffer.from(log, 'utf8');
+  const indexes = [];
   let from = 0;
   while (from < lower.length) {
     const index = lower.indexOf(marker, from);
     if (index === -1) break;
     from = index + marker.length;
+    const before = index === 0 ? '' : lower[index - 1];
+    const after = lower[index + marker.length] || '';
+    if (before && isWordChar(before)) continue;
+    if (after && isWordChar(after)) continue;
+    indexes.push(index);
+  }
+  for (let cursor = indexes.length - 1; cursor >= 0; cursor--) {
+    const index = indexes[cursor];
     const byteStart = Buffer.byteLength(log.slice(0, index), 'utf8');
     const byteEnd = byteStart + Buffer.byteLength(log.slice(index, index + MARKER.length), 'utf8');
     const window = buffer.subarray(Math.max(0, byteStart - WINDOW_BYTES), Math.min(buffer.length, byteEnd + WINDOW_BYTES)).toString('utf8');

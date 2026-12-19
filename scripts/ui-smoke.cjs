@@ -135,10 +135,10 @@ async function nativeSmoke() {
       check(typeof require === 'undefined' && typeof process === 'undefined', 'Node leaked to renderer');
       check(!$('#empty').hidden && $$('.profile-card').length === 0, 'Expected empty initial state');
       check(document.documentElement.lang === 'ru', 'Russian must be default');
-      check($('#app-version').textContent === 'v1.2.0', 'Expected real release version');
+      check($('#app-version').textContent === 'v1.2.1', 'Expected real release version');
       return await bridge.initial();`);
     assert.deepEqual(initial.profiles, []); assert.deepEqual(initial.customPresets, []); assert.equal(initial.installDir, '');
-    assert.equal(initial.version, '1.2.0'); assert.equal(initial.secureStorage, true);
+    assert.equal(initial.version, '1.2.1'); assert.equal(initial.secureStorage, true);
     assert.equal(fs.existsSync(CONFIG_DIR), false);
     pass('Native preload and authenticated main-frame IPC load an empty fixture without config writes or Node exposure');
     const screenshot = async (name, selector) => {

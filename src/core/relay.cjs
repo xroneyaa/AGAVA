@@ -12,6 +12,7 @@ const { readLimited, parseSSE } = require('./transport.cjs');
 const { OPENCODE_USER_AGENT } = require('./config.cjs');
 const { systemProxy } = require('./system-proxy.cjs');
 const { applySystemPrompt, normalizeSystemPromptSettings } = require('./system-prompt.cjs');
+const { createProxyAgents, parseProxyUrl, redactProxyUrl } = require('./net-proxy.cjs');
 
 const BODY_LIMIT = 16 * 1024 * 1024;
 const STREAM_LIMIT = 32 * 1024 * 1024;
@@ -65,33 +66,41 @@ function normalizeUpstream(value) {
 
 function normalizeProxyUrl(value) {
   try {
-    if (typeof value !== 'string' || !value.trim() || value.length > 2048 || /[\x00-\x20\x7f]/.test(value.trim())) throw new Error();
-    const url = new URL(value.trim());
-    if (!['http:', 'https:'].includes(url.protocol) || !LOOPBACK.has(url.hostname) ||
-        url.username || url.password || url.search || url.hash || url.pathname !== '/') throw new Error();
-    return url.toString().replace(/\/$/, '');
+    const parsed = parseProxyUrl(value);
+    if (!parsed) throw new Error();
+    return parsed.url;
   } catch { throw new RelayError('configuration', 400); }
 }
 
 function normalizeRelaySettings(input = {}) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new RelayError('configuration', 400);
   const proxyMode = input.proxyMode ?? 'direct';
-  if (!['direct', 'system', 'custom'].includes(proxyMode)) throw new RelayError('configuration', 400);
+  if (!['direct', 'system', 'global', 'custom'].includes(proxyMode)) throw new RelayError('configuration', 400);
   for (const key of ['enabled', 'forceStream', 'filterPlaceholders']) {
     if (input[key] !== undefined && typeof input[key] !== 'boolean') throw new RelayError('configuration', 400);
   }
   const timeoutMs = input.timeoutMs ?? 180000;
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 600000) throw new RelayError('configuration', 400);
-  // Validate a saved proxy even when it is not selected. Never accept credentials,
-  // remote proxies, URL paths, or PAC files through the custom-proxy setting.
+  // Custom profile proxy accepts http(s)/socks5 URLs, remote hosts and optional credentials.
+  // Diagnostics and statuses only expose redacted URLs.
   const proxyUrl = input.proxyUrl ? normalizeProxyUrl(input.proxyUrl) : '';
   if (proxyMode === 'custom' && !proxyUrl) throw new RelayError('configuration', 400);
   return { enabled: input.enabled === true, proxyMode, proxyUrl,
     forceStream: input.forceStream === true, filterPlaceholders: input.filterPlaceholders === true, timeoutMs };
 }
 
-function proxyEnvironment(mode, custom) {
+function proxyEnvironment(mode, custom, globalBypass) {
   if (mode === 'direct') return {}; // An explicit empty environment also overrides NODE_USE_ENV_PROXY.
+  if (mode === 'global') {
+    const bypass = globalBypass && typeof globalBypass === 'object' ? globalBypass : {};
+    if (bypass.proxyEnabled !== true || bypass.proxyMode === 'direct') return {};
+    if (bypass.proxyMode === 'system') return proxyEnvironment('system', '', null);
+    let url = '';
+    try { url = parseProxyUrl(bypass.proxyUrl)?.url || ''; } catch { url = ''; }
+    if (!url) return {};
+    return { HTTP_PROXY: url, HTTPS_PROXY: url, ALL_PROXY: url, NO_PROXY: '',
+      http_proxy: url, https_proxy: url, all_proxy: url, no_proxy: '' };
+  }
   if (mode === 'custom') return { HTTP_PROXY: custom, HTTPS_PROXY: custom, NO_PROXY: '',
     http_proxy: custom, https_proxy: custom, no_proxy: '' };
   const environment = {};
@@ -463,18 +472,32 @@ async function logUpstreamError(diagnostics, response, route, model, saved) {
 }
 
 async function startRelay({ upstreamBaseUrl, credentials = () => ({}), settings = {}, port = 0, diagnostics,
-  systemPrompt = {}, apiMode = 'chat', token = crypto.randomBytes(32).toString('hex') } = {}) {
+  systemPrompt = {}, apiMode = 'chat', token = crypto.randomBytes(32).toString('hex'), globalProxy = null } = {}) {
   const upstream = normalizeUpstream(upstreamBaseUrl);
   const options = normalizeRelaySettings(settings);
   const promptOptions = normalizeSystemPromptSettings(systemPrompt);
   const profileMode = apiMode === 'anthropic' ? 'anthropic' : apiMode === 'responses' ? 'responses' : 'chat';
   if (typeof credentials !== 'function' || !Number.isSafeInteger(port) || port < 0 || port > 65535 ||
       typeof token !== 'string' || !/^[A-Za-z0-9_-]{16,256}$/.test(token)) throw new RelayError('configuration', 400);
-  const environment = proxyEnvironment(options.proxyMode, options.proxyUrl);
+  const environment = proxyEnvironment(options.proxyMode, options.proxyUrl, globalProxy);
   let agents;
   try {
-    agents = { 'http:': new http.Agent({ keepAlive: true, proxyEnv: environment }),
-      'https:': new https.Agent({ keepAlive: true, proxyEnv: environment }) };
+    // Use the shared net-proxy agent factory for explicit proxies (custom/global)
+    // so http(s), socks5, remote hosts and user:pass credentials all work.
+    if (options.proxyMode === 'custom') {
+      agents = createProxyAgents(options.proxyUrl, { noProxy: '', keepAlive: true });
+    } else if (options.proxyMode === 'global') {
+      const bypass = globalProxy && typeof globalProxy === 'object' ? globalProxy : {};
+      if (bypass.proxyEnabled === true && bypass.proxyMode === 'custom' && bypass.proxyUrl) {
+        agents = createProxyAgents(bypass.proxyUrl, { noProxy: '', keepAlive: true });
+      } else {
+        agents = { 'http:': new http.Agent({ keepAlive: true, proxyEnv: environment }),
+          'https:': new https.Agent({ keepAlive: true, proxyEnv: environment }) };
+      }
+    } else {
+      agents = { 'http:': new http.Agent({ keepAlive: true, proxyEnv: environment }),
+        'https:': new https.Agent({ keepAlive: true, proxyEnv: environment }) };
+    }
   } catch { throw new RelayError('configuration', 400); }
   const counters = { requests: 0, streamed: 0, buffered: 0, failures: 0, denied: 0, filtered: 0 };
   const active = new Set();
@@ -654,6 +677,7 @@ async function startRelay({ upstreamBaseUrl, credentials = () => ({}), settings 
   address = `127.0.0.1:${server.address().port}`;
   return { url: `http://${address}${prefix}`, port: server.address().port,
     status: () => ({ running, port: Number(address.split(':')[1]), proxyMode: options.proxyMode,
+      proxyUrl: redactProxyUrl(options.proxyUrl),
       forceStream: options.forceStream, filterPlaceholders: options.filterPlaceholders, ...counters,
       ...(counters.lastFailure ? { lastFailure: { ...counters.lastFailure } } : {}) }),
     close: () => {

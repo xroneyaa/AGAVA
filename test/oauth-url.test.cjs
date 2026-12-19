@@ -36,6 +36,27 @@ test('VALIDATION_REQUIRED keys are case-insensitive and limited to the ~4096 byt
   assert.equal(extractValidationUrl(null), null);
 });
 
+test('newest VALIDATION_REQUIRED URL wins and VALIDATION_REQUIRED_SOON is ignored', () => {
+  const older = 'https://accounts.google.com/o/oauth2/v2/auth?state=older';
+  const newer = 'https://accounts.google.com/o/oauth2/v2/auth?state=newer';
+  const log = [
+    `E0925 11:10:00.000000 1 x.go:1] {"reason":"VALIDATION_REQUIRED","validation_url":${JSON.stringify(older)}}`,
+    'E0925 11:20:00.000000 1 x.go:1] some other traffic',
+    `E0925 11:50:00.000000 1 x.go:1] {"reasonCode":"VALIDATION_REQUIRED","validationUrl":${JSON.stringify(newer)}}`,
+  ].join('\n');
+  assert.equal(extractValidationUrl(log), newer);
+  const soonOnly = `E0925 11:55:00.000000 1 x.go:1] {"reason":"VALIDATION_REQUIRED_SOON","validation_url":${JSON.stringify(newer)}}`;
+  assert.equal(extractValidationUrl(soonOnly), null);
+  // A later VALIDATION_REQUIRED_SOON does not override the real newest marker.
+  assert.equal(extractValidationUrl(`${log}\n${soonOnly}`), newer);
+  // Latest real marker with an invalid URL falls back to the newest valid URL.
+  const invalidLatest = `E0925 12:00:00.000000 1 x.go:1] {"reason":"VALIDATION_REQUIRED","validation_url":"https://evil.example/x"}`;
+  assert.equal(extractValidationUrl(`${log}\n${invalidLatest}`), newer);
+  // Word boundary: marker embedded in a longer identifier is ignored.
+  assert.equal(extractValidationUrl(`MY_VALIDATION_REQUIRED validation_url=${JSON.stringify(newer)}`), null);
+  assert.equal(extractValidationUrl(`VALIDATION_REQUIRED2 validation_url=${JSON.stringify(newer)}`), null);
+});
+
 test('validation URL must be strict Google HTTPS without userinfo, port, backslash, whitespace or control characters', () => {
   for (const valid of [URL_FIXTURE, 'https://google.com/o/oauth2', 'https://a.b.accounts.google.com/x?y=1#z']) {
     assert.equal(validateValidationUrl(valid), valid);

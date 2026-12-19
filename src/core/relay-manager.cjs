@@ -3,6 +3,7 @@
 const path = require('node:path');
 const { startRelay, RelayError, normalizeRelaySettings, normalizeUpstream } = require('./relay.cjs');
 const { normalizeSystemPromptSettings } = require('./system-prompt.cjs');
+const { readBypassConfig } = require('./config.cjs');
 
 function profileId(profile) {
   const id = profile?.profileId || profile?.id;
@@ -14,7 +15,7 @@ function profileId(profile) {
 // holds local upstream error diagnostics, never route tokens, credentials,
 // PIDs, startup tasks, or discovery files. Another process owns its own relays.
 class RelayManager {
-  constructor({ directory, loadProfiles, loadCredentials, settings = {} } = {}) {
+  constructor({ directory, loadProfiles, loadCredentials, settings = {}, bypassConfig } = {}) {
     if ((loadProfiles !== undefined && typeof loadProfiles !== 'function') ||
         typeof loadCredentials !== 'function' || !settings || typeof settings !== 'object' || Array.isArray(settings)) {
       throw new RelayError('configuration', 400);
@@ -23,10 +24,20 @@ class RelayManager {
     this.loadProfiles = loadProfiles;
     this.loadCredentials = loadCredentials;
     this.settings = { ...settings };
+    this.bypassConfig = typeof bypassConfig === 'function' ? bypassConfig : null;
     this.relays = new Map();
     this.pending = new Map();
     this.errors = new Map();
     this.closed = false;
+  }
+
+  globalBypass() {
+    try {
+      if (this.bypassConfig) return this.bypassConfig();
+      return this.directory ? readBypassConfig(this.directory) : null;
+    } catch {
+      return null;
+    }
   }
 
   serial(id, work) {
@@ -69,10 +80,12 @@ class RelayManager {
 
   signature(profile) {
     const apiMode = profile?.apiMode === 'anthropic' ? 'anthropic' : profile?.apiMode === 'responses' ? 'responses' : 'chat';
+    const route = this.routeSettings(profile);
     return JSON.stringify({
       upstream: normalizeUpstream(profile.baseUrl),
       apiMode,
-      settings: this.routeSettings(profile),
+      settings: route,
+      globalProxy: route.proxyMode === 'global' ? this.globalBypass() : null,
       systemPrompt: this.systemPromptSettings(profile),
     });
   }
@@ -100,6 +113,7 @@ class RelayManager {
         const apiMode = profile?.apiMode === 'anthropic' ? 'anthropic' : profile?.apiMode === 'responses' ? 'responses' : 'chat';
         relay = await startRelay({ upstreamBaseUrl: profile.baseUrl, apiMode, settings: options,
           systemPrompt: this.systemPromptSettings(profile),
+          globalProxy: options.proxyMode === 'global' ? this.globalBypass() : null,
           diagnostics: this.directory ? { directory: path.join(this.directory, 'diagnostics'), profileId: id } : undefined,
           credentials: async () => {
           if (this.closed) throw new RelayError('closed', 503);

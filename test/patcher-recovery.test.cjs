@@ -306,8 +306,11 @@ test('prepare stages all runtime core modules and their relative dependencies', 
   const f = await fixture(t);
   const plan = patcher.prepare(f.install, { stageRoot: f.stageRoot, lockRetry: FAST_RETRY });
   const staged = parseArchive(path.join(plan.directory, 'app.asar'));
-  for (const required of ['compat-errors.cjs', 'upstream-proxy.cjs', 'dns-router.cjs', 'local-proxy.cjs', 'oauth-url.cjs']) {
+  for (const required of ['compat-errors.cjs', 'net-proxy.cjs', 'system-proxy.cjs', 'router.cjs', 'relay.cjs', 'relay-manager.cjs', 'transport.cjs']) {
     assert.equal(patcher.RUNTIME_CORE_FILES.includes(required), true);
+  }
+  for (const dead of ['local-proxy.cjs', 'dns-router.cjs', 'upstream-proxy.cjs', 'presets.cjs', 'session-key.cjs', 'oauth-url.cjs']) {
+    assert.equal(patcher.RUNTIME_CORE_FILES.includes(dead), false, dead);
   }
   for (const name of patcher.RUNTIME_CORE_FILES) {
     const content = readEntry(staged, `dist/openai-bridge/core/${name}`);

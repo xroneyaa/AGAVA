@@ -173,7 +173,7 @@ async function ensureResponsesAdapter(directory = CONFIG_DIR) {
   // can close without deleting files needed by its detached helper.
   const runtimeDir = path.join(directory, 'responses-adapter-runtime');
   fs.mkdirSync(runtimeDir, { recursive: true });
-  for (const name of ['turn-guard.cjs', 'session-key.cjs', 'config.cjs', 'credentials.cjs', 'transport.cjs', 'system-proxy.cjs', 'system-prompt.cjs', 'upstream-proxy.cjs', 'dns-router.cjs', 'relay.cjs', 'responses-adapter.cjs']) {
+  for (const name of ['turn-guard.cjs', 'session-key.cjs', 'config.cjs', 'credentials.cjs', 'transport.cjs', 'system-proxy.cjs', 'net-proxy.cjs', 'system-prompt.cjs', 'relay.cjs', 'responses-adapter.cjs']) {
     fs.copyFileSync(path.join(__dirname, name), path.join(runtimeDir, name));
   }
   const child = spawn(process.execPath, [path.join(runtimeDir, 'responses-adapter.cjs'), directory], {

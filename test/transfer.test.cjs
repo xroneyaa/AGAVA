@@ -123,7 +123,7 @@ test('import rejects a malformed later profile without creating or changing any 
   store.save(profile({ name: 'Keep me' }));
   const before = fs.readFileSync(store.file);
   for (const profiles of [bad, [profile(), profile({ baseUrl: 'http://insecure.example/v1' })],
-    [profile(), profile({ relay: { proxyMode: 'custom', proxyUrl: 'http://remote.example' } })]]) {
+    [profile(), profile({ relay: { proxyMode: 'custom', proxyUrl: 'ftp://127.0.0.1:21' } })]]) {
     assert.throws(() => store.importSafe(document(profiles)));
     assert.deepEqual(fs.readFileSync(store.file), before);
   }
@@ -193,10 +193,10 @@ test('import preflights its result so malformed existing metadata cannot cause a
   const store = fixture(t);
   store.save(profile({ name: 'Legacy fixture' }));
   const legacy = store.read();
-  legacy.profiles[0].relay = { proxyMode: 'custom', proxyUrl: 'https://invalid-remote-proxy.example' };
+  legacy.profiles[0].relay = { proxyMode: 'custom', proxyUrl: 'ftp://127.0.0.1:21' };
   fs.writeFileSync(store.file, JSON.stringify(legacy));
   const before = fs.readFileSync(store.file);
-  assert.throws(() => store.importSafe(document([profile()])), /loopback proxy/);
+  assert.throws(() => store.importSafe(document([profile()])), /Invalid relay proxy URL/);
   assert.deepEqual(fs.readFileSync(store.file), before);
 });
 

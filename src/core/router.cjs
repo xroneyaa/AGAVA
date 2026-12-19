@@ -6,7 +6,7 @@ const zlib = require('node:zlib');
 const { once } = require('node:events');
 const { endpoint, OPENCODE_USER_AGENT } = require('./config.cjs');
 const { request, decodeStream, readLimited, parseSSE } = require('./transport.cjs');
-const { systemProxy } = require('./system-proxy.cjs');
+const { systemProxy, resolveGoogleRouting } = require('./system-proxy.cjs');
 const { compressResponsesInput } = require('./turn-guard.cjs');
 const { normalizeCompatFlags, normalizeProviderError } = require('./compat-errors.cjs');
 const { matchesModel, allocateCatalogSlots, mergeCatalog, toChatRequest, toResponsesRequest, fromChatResponse, fromResponsesResponse, StreamTranslator } = require('./protocol.cjs');
@@ -51,7 +51,19 @@ function writeGoogleSystemPromptSettings(directory = CONFIG_DIR, input = {}) {
 function isGoogleGenerationRequest(method, route) {
   if (method !== 'POST') return false;
   const clean = String(route || '').split('?', 1)[0];
-  return /\/(?:v1internal:)?(?:streamGenerateContent|generateContent)$/i.test(clean);
+  return /(?:^|\/|:)(?:streamGenerateContent|generateContent)$/i.test(clean);
+}
+
+function isGoogleGenerationRoute(route) {
+  const clean = String(route || '').split('?', 1)[0];
+  return /(?:^|\/|:)(?:streamGenerateContent|generateContent)$/i.test(clean);
+}
+
+function proxyUnavailableError(cause) {
+  const error = new Error('Dedicated proxy is unavailable. Start the proxy client (for example FlClashX on 127.0.0.1:7890) or disable the dedicated proxy in Bypass.');
+  error.code = 'EPROXYUNAVAILABLE';
+  if (cause) error.cause = cause;
+  return error;
 }
 
 function isBuiltInClaudeModel(id) {
@@ -255,9 +267,17 @@ function googleHost(hostname) {
   return /(^|\.)googleapis\.com$/i.test(hostname) || /(^|\.)google\.com$/i.test(hostname);
 }
 
-async function googleRequest(target, options, proxy, fallbackDirect) {
+async function googleRequest(target, options, proxy, fallbackDirect, strictProxy = false) {
   if (!proxy) return request(target, options);
-  if (!fallbackDirect) return request(target, { ...options, proxy });
+  if (strictProxy || !fallbackDirect) {
+    try {
+      return await request(target, { ...options, proxy });
+    } catch (error) {
+      if (error.name === 'AbortError' || options.signal?.aborted) throw error;
+      if (strictProxy) throw proxyUnavailableError(error);
+      throw error;
+    }
+  }
   let proxyFailure = '';
   try {
     const upstream = await request(target, { ...options, proxy });
@@ -285,11 +305,20 @@ async function googleRequest(target, options, proxy, fallbackDirect) {
   throw error;
 }
 
-async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOUD, genaiOrigin = GOOGLE_GENAI, onDiagnostic = () => {}, googlePromptConfig = null }) {
+async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOUD, genaiOrigin = GOOGLE_GENAI, onDiagnostic = () => {}, googlePromptConfig = null, bypass = null, bypassConfig = null, environment = process.env }) {
   const token = crypto.randomBytes(32).toString('hex');
   const prefix = `/bridge/${token}`;
   const catalogSlots = new Map();
-  const googleProxy = process.env.AG_BRIDGE_NO_GOOGLE_PROXY === '1' ? '' : systemProxy();
+  const readBypass = () => {
+    if (typeof bypassConfig === 'function') {
+      try { return bypassConfig(); } catch { return null; }
+    }
+    return bypass;
+  };
+  const googleRouting = () => {
+    try { return resolveGoogleRouting(readBypass(), environment); }
+    catch { return resolveGoogleRouting(null, environment); }
+  };
   const googlePrompt = () => googlePromptConfig ? normalizeGoogleSystemPromptSettings(googlePromptConfig()) : readGoogleSystemPromptSettings();
   let base;
   const server = http.createServer(async (req, res) => {
@@ -311,7 +340,7 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
       const route = tail.slice(lane.length + 1);
       const raw = await readLimited(req, 32 * 1024 * 1024);
       const models = loadModels().map(m => ({ ...m, slot: catalogSlots.get(m.id) ?? m.slot }));
-      const generation = /\/v1internal:(streamGenerateContent|generateContent)(?:\?|$)/.test(route);
+      const generation = isGoogleGenerationRoute(route);
       if (generation && req.method === 'POST') {
         const unpacked = decodeResponse(raw, req.headers['content-encoding']);
         const data = JSON.parse(unpacked.toString('utf8'));
@@ -348,9 +377,11 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
       }
       headers['content-length'] = String(upstreamBody.length);
       if (upstreamBody !== raw) delete headers['transfer-encoding'];
-      const proxy = googleHost(target.hostname) ? googleProxy : '';
+      const routing = googleRouting();
+      const proxy = routing.proxy;
+      const strictProxy = routing.strict === true;
       const upstream = await googleRequest(target, { method: req.method, body: upstreamBody, headers, signal: controller.signal,
-        timeoutMs: 180000 }, proxy, metadata);
+        timeoutMs: 180000 }, proxy, metadata && !strictProxy, strictProxy);
       if (metadata && upstream.statusCode === 200 && String(upstream.headers['content-type']).includes('json')) {
         let bytes = decodeResponse(await readLimited(upstream), upstream.headers['content-encoding']);
         try {
@@ -384,7 +415,11 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
       }
     } catch (error) {
       const canceled = error.name === 'AbortError';
-      if (googleMetadata) {
+      if (error.code === 'EPROXYUNAVAILABLE') {
+        onDiagnostic('Dedicated proxy is unavailable. Start the proxy client or disable the dedicated proxy in Bypass.');
+        json(res, 502, { error: { code: 'EPROXYUNAVAILABLE', reason: 'EPROXYUNAVAILABLE',
+          message: error.message, messageRu: 'Отдельный прокси недоступен. Запустите прокси-клиент или отключите отдельный прокси во вкладке «Обходы».' } });
+      } else if (googleMetadata) {
         const code = NETWORK_CODES.has(error.code) || TLS_CODES.has(error.code) || ['ETIMEDOUT', 'ESOCKETTIMEDOUT', 'ERR_HTTP_REQUEST_TIMEOUT'].includes(error.code) ? ` (${error.code})` : '';
         onDiagnostic(canceled ? 'Google account request was canceled or timed out.'
           : `Google account request failed${code}. Check the proxy or VPN connection and retry sign-in.`);
@@ -419,4 +454,4 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
 }
 
 module.exports = { startRouter, providerRequest, providerHeaders, providerFailure, googleRequest, GOOGLE_CLOUD, GOOGLE_GENAI,
-  readGoogleSystemPromptSettings, writeGoogleSystemPromptSettings, rewriteGooglePassthroughBuffer, isGoogleGenerationRequest };
+  readGoogleSystemPromptSettings, writeGoogleSystemPromptSettings, rewriteGooglePassthroughBuffer, isGoogleGenerationRequest, isGoogleGenerationRoute };

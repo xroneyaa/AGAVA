@@ -75,15 +75,18 @@ function sparseEvents() {
   ];
 }
 
-test('relay configuration validates upstreams and loopback-only credential-free proxies', async () => {
+test('relay configuration validates upstreams and accepts http(s)/socks5 remote proxies with credentials', async () => {
   assert.deepEqual(normalizeRelaySettings(), { enabled: false, proxyMode: 'direct', proxyUrl: '', forceStream: false, filterPlaceholders: false, timeoutMs: 180000 });
   assert.equal(normalizeUpstream('https://provider.invalid/v1/responses/'), 'https://provider.invalid/v1');
   assert.equal(normalizeUpstream('http://[::1]:9999/v1/'), 'http://[::1]:9999/v1');
   assert.equal(normalizeProxyUrl('https://localhost:7890/'), 'https://localhost:7890');
+  assert.equal(normalizeProxyUrl('socks5://127.0.0.1:1080'), 'socks5://127.0.0.1:1080');
+  assert.equal(normalizeProxyUrl('socks5h://user:pass@proxy.invalid:1080'), 'socks5h://user:pass@proxy.invalid:1080');
+  assert.equal(normalizeProxyUrl('http://user:pass@192.0.2.1:7890'), 'http://user:pass@192.0.2.1:7890');
   for (const upstream of ['http://remote.invalid/v1', 'https://key@provider.invalid/v1', 'https://provider.invalid/v1?key=x', 'https://provider.invalid/v1#x', 'file:///secret', 'https://provider.invalid/\nkey']) {
     assert.throws(() => normalizeUpstream(upstream), { category: 'configuration' });
   }
-  for (const proxyUrl of ['http://192.0.2.1:7890', 'http://user:pass@127.0.0.1:7890', 'http://127.0.0.1:7890?x=y', 'http://127.0.0.1:7890/#x', 'http://127.0.0.1:7890/proxy', 'socks5://127.0.0.1:1080']) {
+  for (const proxyUrl of ['http://127.0.0.1:7890?x=y', 'http://127.0.0.1:7890/#x', 'http://127.0.0.1:7890/proxy', 'ftp://127.0.0.1:21', 'http://127.0.0.1:99999', 'http://127.0.0.1:7890\r\nX: 1']) {
     assert.throws(() => normalizeRelaySettings({ proxyMode: 'custom', proxyUrl }), { category: 'configuration' });
   }
   for (const settings of [{ proxyMode: 'fallback' }, { forceStream: 'yes' }, { timeoutMs: -1 }, { timeoutMs: 600001 }, { proxyMode: 'custom' }]) {
@@ -447,6 +450,100 @@ test('direct mode ignores ambient proxies, custom mode uses only its loopback pr
   assert.equal((await raw(bypass.url + '/models')).status, 200);
   assert.equal(proxyCalls.length, 2);
   assert.equal(directCalls, 2);
+});
+
+test('relay per-profile proxy works independently: Direct/System/Global/Custom with socks5 and credentials', { concurrency: false }, async t => {
+  const net = require('node:net');
+  // SOCKS5 proxy with user:pass auth forwarding to the actual target.
+  const socksCalls = [];
+  const socks = net.createServer(socket => {
+    let buffer = Buffer.alloc(0);
+    let stage = 'greeting';
+    socket.on('error', () => {});
+    socket.on('data', function onData(chunk) {
+      buffer = Buffer.concat([buffer, chunk]);
+      if (stage === 'greeting') {
+        if (buffer.length < 2 || buffer.length < 2 + buffer[1]) return;
+        buffer = buffer.subarray(2 + buffer[1]);
+        stage = 'auth';
+        socket.write(Buffer.from([0x05, 0x02]));
+      }
+      if (stage === 'auth') {
+        if (buffer.length < 2) return;
+        const ulen = buffer[1];
+        if (buffer.length < 2 + ulen + 1) return;
+        const user = buffer.subarray(2, 2 + ulen).toString();
+        const plen = buffer[2 + ulen];
+        if (buffer.length < 3 + ulen + plen) return;
+        const pass = buffer.subarray(3 + ulen, 3 + ulen + plen).toString();
+        buffer = buffer.subarray(3 + ulen + plen);
+        if (user !== 'relay-user' || pass !== 'relay-pass') { socket.end(Buffer.from([0x01, 0x01])); return; }
+        stage = 'connect';
+        socket.write(Buffer.from([0x01, 0x00]));
+      }
+      if (stage === 'connect') {
+        if (buffer.length < 10) return;
+        const atyp = buffer[3];
+        if (atyp !== 1) { socket.destroy(); return; }
+        const host = `${buffer[4]}.${buffer[5]}.${buffer[6]}.${buffer[7]}`;
+        const port = buffer.readUInt16BE(8);
+        const rest = buffer.subarray(10);
+        socksCalls.push({ host, port });
+        socket.removeListener('data', onData);
+        const upstream = net.connect({ host, port }, () => {
+          socket.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0]));
+          if (rest.length) upstream.write(rest);
+          socket.pipe(upstream); upstream.pipe(socket);
+        });
+        upstream.on('error', () => socket.destroy());
+        socket.on('close', () => upstream.destroy());
+      }
+    });
+  });
+  socks.listen(0, '127.0.0.1');
+  await once(socks, 'listening');
+  t.after(() => new Promise(resolve => socks.close(resolve)));
+
+  let directCalls = 0;
+  const upstream = await fixture(t, (req, res) => { directCalls++; req.resume(); res.end('{"data":[{"id":"upstream"}]}'); });
+  const settings = { proxyMode: 'custom', proxyUrl: `socks5://relay-user:relay-pass@127.0.0.1:${socks.address().port}` };
+  const relay = await relayFixture(t, upstream.url, { settings, credentials: () => ({ apiKey: 'fixture-key' }) });
+  assert.equal(relay.status().proxyMode, 'custom');
+  assert.equal(relay.status().proxyUrl, `socks5://***@127.0.0.1:${socks.address().port}`);
+  assert.match(relay.url, /^http:\/\/127\.0\.0\.1:/);
+  const response = await raw(relay.url + '/models', { headers: { authorization: 'Bearer fixture-key' } });
+  assert.equal(response.status, 200);
+  assert.equal(response.text, '{"data":[{"id":"upstream"}]}');
+  assert.equal(directCalls, 1);
+  assert.equal(socksCalls.length, 1);
+  assert.equal(socksCalls[0].port, upstream.server.address().port);
+  assert.doesNotMatch(JSON.stringify(relay.status()), /relay-user|relay-pass/);
+
+  // Global bypass proxy is used only by a profile set to Global; a Direct profile ignores it.
+  const globalProxyCalls = [];
+  const globalProxy = await fixture(t, (req, res) => {
+    globalProxyCalls.push(req.url);
+    req.resume();
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('{"via":"global-proxy"}');
+  });
+  const globalBypass = { proxyEnabled: true, proxyMode: 'custom', proxyUrl: globalProxy.origin, injectChildProxyEnv: true, strictProxyNoFallback: true };
+  const globalRelay = await relayFixture(t, upstream.url, {
+    settings: { proxyMode: 'global' },
+    globalProxy: globalBypass,
+    credentials: () => ({ apiKey: 'fixture-key' }),
+  });
+  const viaGlobal = await raw(globalRelay.url + '/models', { headers: { authorization: 'Bearer fixture-key' } });
+  assert.equal(viaGlobal.status, 200);
+  assert.equal(viaGlobal.text, '{"via":"global-proxy"}');
+  assert.equal(globalProxyCalls.length, 1);
+  assert.equal(directCalls, 1);
+
+  const directRelay = await relayFixture(t, upstream.url, { settings: { proxyMode: 'direct' } });
+  const viaDirect = await raw(directRelay.url + '/models');
+  assert.equal(viaDirect.status, 200);
+  assert.equal(directCalls, 2);
+  assert.equal(globalProxyCalls.length, 1);
 });
 
 test('custom proxy failure is surfaced with no direct fallback or repeated generation', async t => {

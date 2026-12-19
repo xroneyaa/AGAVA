@@ -1,7 +1,7 @@
 'use strict';
 
-const { normalizeBaseUrl, validateModel, validateRelay, validateUpstreamDns, validateConnectTarget } = require('./config.cjs');
-const { redactUpstreamProxy } = require('./upstream-proxy.cjs');
+const { normalizeBaseUrl, validateModel, validateRelay } = require('./config.cjs');
+const { redactProxyUrl } = require('./net-proxy.cjs');
 const { normalizeSystemPromptSettings, isKnownSystemPromptPreset, normalizeSystemPromptPreset } = require('./system-prompt.cjs');
 
 const FORMAT = 'antigravity-bridge-profiles';
@@ -111,10 +111,6 @@ function projectProfile(input) {
     enabled: safeBoolean(input.enabled, true, 'Profile enabled'),
     spoofOpenCode: safeBoolean(input.spoofOpenCode, false, 'OpenCode compatibility profile'),
     normalizeCompatState: safeBoolean(input.normalizeCompatState, false, 'Client state compatibility normalization'),
-    localProxyEnabled: safeBoolean(input.localProxyEnabled, false, 'Local proxy bridge'),
-    upstreamProxy: (() => { try { return redactUpstreamProxy(input.upstreamProxy); } catch { return ''; } })(),
-    upstreamDns: validateUpstreamDns(input.upstreamDns),
-    connectTarget: validateConnectTarget(input.connectTarget),
     timeoutMs: safeTimeout(input.timeoutMs),
     systemPromptEnabled: prompt.enabled,
     systemPromptMode: prompt.mode,
@@ -123,9 +119,17 @@ function projectProfile(input) {
     preserveIdeBase: prompt.preserveIdeBase,
     preserveIdeContext: prompt.preserveIdeBase,
     captureSystemPrompt: prompt.capture,
-    // validateRelay has a strict output whitelist and only accepts loopback
-    // proxy URLs without credentials, path identifiers, query or fragment.
-    relay: validateRelay(input.relay),
+    // validateRelay accepts http(s)/socks5 proxy URLs; profiles are exported with
+    // masked proxy credentials so passwords never leave the machine. Already
+    // masked preset exports are validated with a placeholder username.
+    relay: (() => {
+      const rawRelay = input.relay && typeof input.relay === 'object' && !Array.isArray(input.relay) ? input.relay : {};
+      const rawUrl = typeof rawRelay.proxyUrl === 'string' ? rawRelay.proxyUrl.trim() : '';
+      const masked = /^[a-z][a-z0-9+.-]*:\/\/\*\*\*@/i.test(rawUrl);
+      const candidate = masked ? rawUrl.replace(/^(\s*[a-z][a-z0-9+.-]*:\/\/)\*\*\*@/i, '$1mask@') : rawUrl;
+      const relay = validateRelay({ ...rawRelay, proxyUrl: candidate });
+      return { ...relay, proxyUrl: redactProxyUrl(relay.proxyUrl) };
+    })(),
     models: input.models.map(projectModel),
   };
 }

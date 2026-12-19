@@ -3,7 +3,7 @@
 const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
-const { ConfigStore, CONFIG_DIR, atomicWrite, endpoint } = require('../core/config.cjs');
+const { ConfigStore, CONFIG_DIR, atomicWrite, endpoint, readBypassConfig } = require('../core/config.cjs');
 const { createCredentialStorage } = require('../core/credentials.cjs');
 const patcher = require('../core/patcher.cjs');
 const { IntegrationWatchdog } = require('../core/integration-watchdog.cjs');
@@ -17,9 +17,8 @@ const { auditCompatibility } = require('../core/compatibility.cjs');
 const { diagnoseSignIn } = require('../core/login-doctor.cjs');
 const { validateValidationUrl } = require('../core/oauth-url.cjs');
 const { setContextUsageIndicator } = require('../core/native-settings.cjs');
-const { LocalProxyBridge } = require('../core/local-proxy.cjs');
-const { probeUpstreamProxy, readUpstreamProxy, saveUpstreamProxy, redactUpstreamProxy } = require('../core/upstream-proxy.cjs');
-const { DnsRouter } = require('../core/dns-router.cjs');
+const { probeProxy, redactProxyUrl } = require('../core/net-proxy.cjs');
+const { resolveGoogleRouting } = require('../core/system-proxy.cjs');
 const { getSystemPromptFilePath } = require('../core/system-prompt.cjs');
 const { THEMES, normalizeTheme } = require('./ui-helpers.js');
 
@@ -43,8 +42,6 @@ let window;
 let store;
 let relayManager;
 let presets;
-let localProxyBridge;
-let dnsRouter;
 let currentPlan;
 let watchdog;
 let language = 'ru';
@@ -90,6 +87,23 @@ async function confirm(message, detail, accept) {
   return result.response === 1;
 }
 
+function routingBypass() {
+  const bypass = store.readBypass();
+  if (!bypass.proxyUrl) return bypass;
+  return { ...bypass, proxyUrl: redactProxyUrl(bypass.proxyUrl) };
+}
+
+function routingSummary(bypass) {
+  const routing = resolveGoogleRouting(bypass);
+  if (routing.mode === 'custom' && routing.proxy) {
+    return { mode: 'custom', proxy: redactProxyUrl(routing.proxy), strict: routing.strict === true };
+  }
+  if (routing.mode === 'system' && routing.proxy) {
+    return { mode: 'system', proxy: redactProxyUrl(routing.proxy), strict: false };
+  }
+  return { mode: 'direct', proxy: '', strict: false };
+}
+
 function loadPreferences() {
   try {
     const value = JSON.parse(fs.readFileSync(preferencesPath, 'utf8'));
@@ -109,8 +123,6 @@ app.whenReady().then(async () => {
     if (!profile) throw new Error('Provider profile was removed.');
     return store.unseal(profile);
   } });
-  localProxyBridge = new LocalProxyBridge({ directory: CONFIG_DIR, upstreamProxy: readUpstreamProxy(CONFIG_DIR) });
-  dnsRouter = new DnsRouter();
   window = new BrowserWindow({ width: 1260, height: 900, minWidth: 960, minHeight: 700,
     backgroundColor: { purple: '#101015', green: '#101410', blue: '#101318' }[theme],
     title: `AGAVA · ${app.getVersion()}`,
@@ -132,6 +144,7 @@ app.whenReady().then(async () => {
     installDir: patcher.discoverInstall(), version: app.getVersion(), supportedVersion: patcher.SUPPORTED_VERSIONS.join(' / '),
     providerPresets: providerPresets(), customPresets: presets.list(), language, theme, runtimeVersion: patcher.RUNTIME_VERSION,
     googleSystemPrompt: readGoogleSystemPromptSettings(CONFIG_DIR),
+    bypass: routingBypass(),
     integrationAutoUpdate, watchdog: watchdog.status() }));
   handle('bridge:set-language', value => {
     if (!['ru', 'en'].includes(value)) throw new Error('Unsupported language.');
@@ -275,35 +288,6 @@ app.whenReady().then(async () => {
     return relayManager.status(); // Starts only a loopback listener: no external probe.
   });
   handle('bridge:stop-relay', id => relayManager.stop(id));
-  handle('bridge:local-proxy-status', () => localProxyBridge.status());
-  handle('bridge:local-proxy-start', async input => {
-    const options = input && typeof input === 'object' && !Array.isArray(input) ? { ...input } : {};
-    if (options.profileId) {
-      const profile = store.list().find(p => p.id === options.profileId);
-      if (!profile) throw new Error('Save the profile first.');
-      options.connectTarget = profile.connectTarget || {};
-      options.upstreamProxy = profile.upstreamProxy || readUpstreamProxy(CONFIG_DIR);
-      delete options.profileId;
-    }
-    return localProxyBridge.start(options);
-  });
-  handle('bridge:local-proxy-stop', () => localProxyBridge.stop());
-  handle('bridge:upstream-proxy-probe', (value, options) => probeUpstreamProxy(value, options && typeof options === 'object' ? options : {}));
-  handle('bridge:upstream-proxy-get', () => redactUpstreamProxy(readUpstreamProxy(CONFIG_DIR)));
-  handle('bridge:upstream-proxy-save', value => {
-    const saved = saveUpstreamProxy(CONFIG_DIR, value);
-    if (localProxyBridge) localProxyBridge.configure({ upstreamProxy: saved || null });
-    return redactUpstreamProxy(saved);
-  });
-  handle('bridge:dns-probe', async (host, options) => {
-    if (typeof host !== 'string' || !host.trim()) throw new Error('A hostname or IP address is required.');
-    const safeOptions = options && typeof options === 'object' ? options : {};
-    if (safeOptions.upstreamDns !== undefined) dnsRouter.setUpstreamDns(safeOptions.upstreamDns);
-    return dnsRouter.probeHost(host.trim(), {
-      port: safeOptions.port, timeoutMs: safeOptions.timeoutMs, force: safeOptions.force === true,
-    });
-  });
-  handle('bridge:dns-feedback', (host, ip, answered) => dnsRouter.feedback(host, ip, answered));
   handle('bridge:open-folder', key => {
     const folder = key === 'config' ? CONFIG_DIR : key === 'release' ? path.dirname(app.getPath('exe')) : null;
     if (!folder) throw new Error('Unknown application folder.');
@@ -311,6 +295,35 @@ app.whenReady().then(async () => {
   });
   handle('bridge:google-system-prompt-get', () => readGoogleSystemPromptSettings(CONFIG_DIR));
   handle('bridge:google-system-prompt-save', input => writeGoogleSystemPromptSettings(CONFIG_DIR, input));
+  handle('bridge:bypass-get', () => routingBypass());
+  handle('bridge:bypass-save', input => {
+    const current = store.readBypass();
+    if (input && typeof input === 'object' && typeof input.proxyUrl === 'string' && current.proxyUrl &&
+        input.proxyUrl.trim() === redactProxyUrl(current.proxyUrl) && /@/.test(current.proxyUrl)) {
+      input = { ...input, proxyUrl: current.proxyUrl };
+    }
+    const saved = store.saveBypass(input);
+    return { ...saved, proxyUrl: redactProxyUrl(saved.proxyUrl) };
+  });
+  handle('bridge:bypass-status', () => {
+    const bypass = routingBypass();
+    return { bypass, route: routingSummary(store.readBypass()) };
+  });
+  handle('bridge:proxy-probe', async (value, options) => {
+    let target = value;
+    const current = store.readBypass();
+    if (typeof target === 'string' && current.proxyUrl && /@/.test(current.proxyUrl) &&
+        target.trim() === redactProxyUrl(current.proxyUrl)) {
+      target = current.proxyUrl;
+    }
+    const probeOptions = options && typeof options === 'object' ? options : {};
+    return probeProxy(target, {
+      timeoutMs: Number.isFinite(probeOptions.timeoutMs) ? probeOptions.timeoutMs : 5000,
+      targetHost: typeof probeOptions.targetHost === 'string' ? probeOptions.targetHost : undefined,
+      targetPort: Number.isInteger(probeOptions.targetPort) ? probeOptions.targetPort : undefined,
+      trace: probeOptions.trace !== false,
+    });
+  });
   handle('bridge:open-system-prompt-file', async () => {
     const file = getSystemPromptFilePath(CONFIG_DIR);
     if (!fs.existsSync(file)) {
@@ -333,6 +346,5 @@ app.whenReady().then(async () => {
 app.on('before-quit', () => {
   if (watchdog) watchdog.stop();
   if (relayManager) void relayManager.close();
-  if (localProxyBridge) void localProxyBridge.stop();
 });
 app.on('window-all-closed', () => app.quit());

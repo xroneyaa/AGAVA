@@ -186,12 +186,16 @@ test('model parameter settings validate optional ranges, preserve zero, and do n
   assert.equal(store.resolvedModels()[0].topP, 1);
 });
 
-test('relay settings accept only explicit safe loopback proxies and preserve the upstream URL', t => {
+test('relay settings accept http(s)/socks5 proxies including remote hosts and credentials, and preserve the upstream URL', t => {
   const { validateRelay } = require('../src/core/config.cjs');
   assert.deepEqual(validateRelay(), { enabled: false, proxyMode: 'direct', proxyUrl: '', forceStream: false, filterPlaceholders: false, timeoutMs: 180000 });
-  for (const proxyUrl of ['http://remote.example:7890', 'https://127.0.0.1.evil.example', 'http://key@localhost:7890',
-    'http://localhost:7890?key=secret', 'http://localhost:7890#secret', 'http://localhost:7890?', 'http://localhost:7890#',
-    'socks5://127.0.0.1:7890', 'http://localhost:7890/private', 'http://127.0.0.2:7890', 'file:///secrets']) {
+  assert.equal(validateRelay({ proxyMode: 'custom', proxyUrl: 'http://remote.example:7890' }).proxyUrl, 'http://remote.example:7890');
+  assert.equal(validateRelay({ proxyMode: 'custom', proxyUrl: 'socks5://127.0.0.1:1080' }).proxyUrl, 'socks5://127.0.0.1:1080');
+  assert.equal(validateRelay({ proxyMode: 'custom', proxyUrl: 'socks5h://user:pass@proxy.example:1080' }).proxyUrl, 'socks5h://user:pass@proxy.example:1080');
+  assert.equal(validateRelay({ proxyMode: 'custom', proxyUrl: 'http://key@localhost:7890' }).proxyUrl, 'http://key@localhost:7890');
+  for (const proxyUrl of ['http://localhost:7890?key=secret', 'http://localhost:7890#secret', 'http://localhost:7890?', 'http://localhost:7890#',
+    'http://localhost:7890/private', 'ftp://127.0.0.1:7890', 'file:///secrets', 'http://127.0.0.1:99999',
+    'http://***@127.0.0.1:7890', 'socks5://***@127.0.0.1:1080']) {
     assert.throws(() => validateRelay({ proxyMode: 'custom', proxyUrl }));
   }
   for (const invalid of [null, [], 'enabled', { enabled: 'true' }, { forceStream: 1 }, { filterPlaceholders: 'false' },

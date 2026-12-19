@@ -14,6 +14,7 @@
     report: null, relays: null, compatibility: null, login: null, smart: null, notice: null, formError: null,
     integrationAutoUpdate: false, watchdogEvent: null,
     googlePrompt: { enabled: false, mode: 'replace', preset: 'opencode', text: '', preserveIdeBase: true, captureSystemPrompt: false },
+    bypass: { proxyEnabled: false, proxyMode: 'custom', proxyUrl: '', injectChildProxyEnv: false, strictProxyNoFallback: false },
   };
   const t = (key, values) => I.t(state.language, key, values);
   const available = name => typeof window.bridge?.[name] === 'function';
@@ -136,7 +137,6 @@
       if (profile.relay?.enabled) badges.append(element('span', 'pill', t('relayEnabled')));
       if (profile.spoofOpenCode === true) badges.append(element('span', 'pill', t('opencodeProfileBadge')));
       if (profile.normalizeCompatState === true) badges.append(element('span', 'pill', t('normalizeCompatBadge')));
-      if (profile.localProxyEnabled === true) badges.append(element('span', 'pill', t('localProxyBadge')));
       if (profile.systemPromptEnabled === true && profile.systemPromptMode !== 'off') badges.append(element('span', 'pill', t('systemPromptBadge')));
       title.append(badges);
       const actions = element('div', 'card-actions');
@@ -300,7 +300,96 @@
     if (!available('saveGoogleSystemPrompt')) return;
     try {
       state.googlePrompt = await call('saveGoogleSystemPrompt', readGooglePrompt());
-    } catch { /* Saving Google settings must not break the window. */ }
+    } catch (error) {
+      notify('actionError', { message: safeMessage(error?.message || t('genericError')) }, true);
+    }
+  }
+  function syncBypassOptions() {
+    const enabled = $('#bypass-proxy-enabled')?.checked === true;
+    const options = $('#bypass-proxy-options');
+    if (!options) return;
+    options.hidden = !enabled;
+    const mode = $('#bypass-proxy-mode')?.value || 'custom';
+    const custom = enabled && mode === 'custom';
+    const customRow = $('#bypass-custom-row');
+    if (customRow) customRow.hidden = mode !== 'custom';
+    const modeControl = $('#bypass-proxy-mode'); if (modeControl) modeControl.disabled = !enabled || state.busy;
+    const url = $('#bypass-proxy-url'); if (url) url.disabled = !custom || state.busy;
+    const inject = $('#bypass-inject-env'); if (inject) inject.disabled = !custom || state.busy;
+    const strict = $('#bypass-strict'); if (strict) strict.disabled = !custom || state.busy;
+    const probe = $('#bypass-probe-proxy'); if (probe) probe.disabled = !custom || !available('probeProxy') || state.busy;
+    const main = $('#bypass-proxy-enabled'); if (main) main.disabled = state.busy;
+  }
+  function bypassRouteText(bypass) {
+    if (!bypass || bypass.proxyEnabled !== true) return t('bypassRouteOff');
+    if (bypass.proxyMode === 'direct') return t('bypassRouteDirect');
+    if (bypass.proxyMode === 'system') return t('bypassRouteSystem');
+    const url = H.redactProxyUrl(bypass.proxyUrl);
+    return url ? t('bypassRouteCustom', { url }) : t('bypassRouteCustomEmpty');
+  }
+  function renderBypass() {
+    const bypass = H.bypassInput(state.bypass);
+    const main = $('#bypass-proxy-enabled');
+    if (!main) return;
+    main.checked = bypass.proxyEnabled;
+    $('#bypass-proxy-mode').value = bypass.proxyMode;
+    $('#bypass-proxy-url').value = bypass.proxyUrl;
+    $('#bypass-inject-env').checked = bypass.injectChildProxyEnv;
+    $('#bypass-strict').checked = bypass.strictProxyNoFallback;
+    $('#bypass-route').textContent = bypassRouteText(bypass);
+    syncBypassOptions();
+  }
+  function readBypass() {
+    const enabled = $('#bypass-proxy-enabled').checked;
+    const mode = $('#bypass-proxy-mode').value;
+    const defaultsForCustom = enabled && mode === 'custom';
+    return {
+      proxyEnabled: enabled,
+      proxyMode: ['custom', 'system', 'direct'].includes(mode) ? mode : 'custom',
+      proxyUrl: $('#bypass-proxy-url').value.trim(),
+      injectChildProxyEnv: defaultsForCustom ? $('#bypass-inject-env').checked : false,
+      strictProxyNoFallback: defaultsForCustom ? $('#bypass-strict').checked : false,
+    };
+  }
+  async function saveBypass() {
+    if (!available('saveBypass')) return;
+    const draft = readBypass();
+    const errors = H.validateBypass(draft);
+    if (errors.length) { notify('actionError', { message: errors.map(key => t(key)).join(' ') }, true); return; }
+    try {
+      state.bypass = H.bypassInput(await call('saveBypass', draft));
+      $('#bypass-route').textContent = bypassRouteText(state.bypass);
+      $('#bypass-probe-status').textContent = '';
+      notify('bypassSaved');
+    } catch (error) {
+      notify('actionError', { message: safeMessage(error?.message || t('genericError')) }, true);
+    }
+  }
+  function renderProbeResult(result) {
+    const node = $('#bypass-probe-status');
+    if (!node) return;
+    const latency = Number.isFinite(result?.latencyMs) ? t('milliseconds', { value: Math.max(0, Math.round(result.latencyMs)) }) : '—';
+    if (result?.ok) {
+      node.className = 'small wide success-text';
+      node.textContent = t('bypassProbeOk', { protocol: result.protocol || 'proxy', latency });
+      return;
+    }
+    const code = typeof result?.errorCode === 'string' ? result.errorCode : 'closed';
+    const key = ['invalid', 'unreachable', 'auth', 'timeout', 'closed', 'socks', 'http'].includes(code) ? `bypassProbe_${code}` : 'bypassProbe_closed';
+    node.className = 'small wide warning-text';
+    node.textContent = t('bypassProbeFail', { reason: t(key), latency });
+  }
+  async function probeBypassProxy() {
+    const url = $('#bypass-proxy-url').value.trim();
+    if (!url) { notify('actionError', { message: t('bypassProxyRequired') }, true); return; }
+    if (H.validateBypass({ proxyEnabled: true, proxyMode: 'custom', proxyUrl: url }).length) {
+      notify('actionError', { message: t('bypassProxyInvalid') }, true); return;
+    }
+    if (!available('probeProxy')) { notify('actionError', { message: t('unavailable') }, true); return; }
+    const status = $('#bypass-probe-status');
+    if (status) { status.className = 'small wide muted'; status.textContent = t('bypassProbeRunning'); }
+    const result = await call('probeProxy', url);
+    renderProbeResult(result);
   }
   function renderLanguage() {
     document.documentElement.lang = state.language;
@@ -308,14 +397,14 @@
     renderTheme();
     $('#language').value = $('#editor-language').value = state.language;
     $('#app-version').textContent = state.version ? `v${state.version}` : '';
-    document.title = `AGAVA · ${state.version || '1.1.0'}`;
+    document.title = `AGAVA · ${state.version || '1.2.1'}`;
     $('#supported-version').textContent = state.supportedVersion || '—';
     $('#dialog-title').textContent = t(state.editing ? 'editProvider' : 'addProvider');
     updateDraftStatus(); updateKeyHelp(); renderPresetOptions(); updateModelHeadings();
     for (const row of $$('.model-form')) renderModelNote(row);
     renderNotice(); renderFormError(); renderProfiles(); renderDiagnosticSelectors(); renderReport();
     renderInspection(); renderPlan(); renderRelays(); renderCompatibility(); renderLogin(); renderSmartPreview();
-    renderWatchdog(); renderBackupChain();
+    renderWatchdog(); renderBackupChain(); renderBypass();
     refreshControls(); lockControls();
   }
   function changeLanguage(value) {
@@ -334,7 +423,7 @@
       nav.classList.toggle('active', nav.dataset.page === page);
       if (nav.dataset.page === page) nav.setAttribute('aria-current', 'page'); else nav.removeAttribute('aria-current');
     }
-    for (const name of ['providers', 'diagnostics', 'integration']) $(`#${name}-page`).hidden = page !== name;
+    for (const name of ['providers', 'diagnostics', 'bypass', 'integration']) $(`#${name}-page`).hidden = page !== name;
     if (focus) {
       const title = $(`#${page}-title`); title.tabIndex = -1; title.focus();
     }
@@ -465,11 +554,6 @@
     $('#profile-enabled').checked = profile.enabled !== false;
     $('#opencode-profile').checked = profile.spoofOpenCode === true;
     $('#normalize-compat').checked = profile.normalizeCompatState === true;
-    $('#local-proxy').checked = profile.localProxyEnabled === true;
-    $('#upstream-proxy').value = profile.upstreamProxy || '';
-    $('#upstream-dns').value = Array.isArray(profile.upstreamDns) ? profile.upstreamDns.join(', ') : (profile.upstreamDns || '');
-    $('#connect-target').value = profile.connectTarget && typeof profile.connectTarget === 'object' &&
-      Object.keys(profile.connectTarget).length ? JSON.stringify(profile.connectTarget) : '';
     const relay = H.relayInput(profile.relay);
     $('#relay-enabled').checked = relay.enabled;
     $('#relay-proxy-mode').value = relay.proxyMode;
@@ -511,24 +595,12 @@
     $('#profile-dialog').close();
   }
   function readDraft(secrets = true) {
-    let connectTarget = {};
-    const rawConnectTarget = $('#connect-target').value.trim();
-    if (rawConnectTarget) {
-      try {
-        connectTarget = JSON.parse(rawConnectTarget);
-        if (!connectTarget || typeof connectTarget !== 'object' || Array.isArray(connectTarget)) throw new Error();
-      } catch { throw new Error(t('connectTargetInvalid')); }
-    }
     const draft = {
       id: state.editing?.id, revision: state.editing?.revision,
       name: $('#provider-name').value.trim(), baseUrl: $('#base-url').value.trim(), apiMode: $('#api-mode').value,
       enabled: $('#profile-enabled').checked, timeoutMs: Math.round(Number($('#timeout').value) * 1000),
       spoofOpenCode: $('#opencode-profile').checked,
       normalizeCompatState: $('#normalize-compat').checked,
-      localProxyEnabled: $('#local-proxy').checked,
-      upstreamProxy: $('#upstream-proxy').value.trim(),
-      upstreamDns: $('#upstream-dns').value.trim(),
-      connectTarget,
       models: $$('.model-form').map(readModel),
       relay: { enabled: $('#relay-enabled').checked, proxyMode: $('#relay-proxy-mode').value,
         proxyUrl: $('#relay-proxy-url').value.trim(), timeoutMs: Math.round(Number($('#relay-timeout').value) * 1000),
@@ -858,8 +930,9 @@
       row.append(element('strong', check.status === 'warning' ? 'warning-text' : '', localized(check)), element('p', 'small', localized(check, 'message')));
       panel.append(row);
     }
-    if (typeof state.login.validationUrl === 'string' && /^https:\/\/[^\s"'<>\\]+$/.test(state.login.validationUrl)) {
-      const validationUrl = state.login.validationUrl;
+    const validUrl = H.validateValidationUrl(state.login.validationUrl);
+    if (validUrl) {
+      const validationUrl = validUrl;
       const box = element('div', 'audit-check');
       box.append(element('strong', '', t('validationUrlTitle')));
       const field = element('input');
@@ -935,6 +1008,27 @@
     selectPage(nav.dataset.page, true);
     if (nav.dataset.page === 'integration' && $('#install-dir').value.trim()) void action(inspect);
   });
+  $('#bypass-proxy-enabled').addEventListener('change', () => {
+    const enabled = $('#bypass-proxy-enabled').checked;
+    if (enabled && !$('#bypass-proxy-url').value.trim()) {
+      // Do not write an incomplete custom-proxy config; show the fields instead.
+      syncBypassOptions();
+      return;
+    }
+    syncBypassOptions();
+    void saveBypass();
+  });
+  $('#bypass-proxy-mode').addEventListener('change', () => {
+    const enabled = $('#bypass-proxy-enabled').checked;
+    const mode = $('#bypass-proxy-mode').value;
+    syncBypassOptions();
+    if (enabled && mode === 'custom' && !$('#bypass-proxy-url').value.trim()) return;
+    void saveBypass();
+  });
+  $('#bypass-proxy-url').addEventListener('change', () => void saveBypass());
+  $('#bypass-inject-env').addEventListener('change', () => void saveBypass());
+  $('#bypass-strict').addEventListener('change', () => void saveBypass());
+  $('#bypass-probe-proxy').addEventListener('click', () => void action(probeBypassProxy));
   $('#language').addEventListener('change', event => changeLanguage(event.target.value));
   $('#editor-language').addEventListener('change', event => changeLanguage(event.target.value));
   $('#theme').addEventListener('change', event => changeTheme(event.target.value));
@@ -1185,6 +1279,7 @@
       ? initial.googleSystemPrompt
       : { enabled: false, mode: 'replace', preset: 'opencode', text: '', preserveIdeBase: true, captureSystemPrompt: false };
     renderGooglePrompt();
+    state.bypass = H.bypassInput(initial.bypass);
     state.secureStorage = initial.secureStorage !== false;
     state.integrationAutoUpdate = initial.integrationAutoUpdate === true;
     $('#install-dir').value = initial.installDir || '';

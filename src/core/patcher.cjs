@@ -12,17 +12,16 @@ const { CONFIG_DIR } = require('./config.cjs');
 const SUPPORTED_VERSIONS = ['2.39.0', '2.41.1'];
 const VERIFIED_VERSIONS = SUPPORTED_VERSIONS;
 const LEGACY_VERSIONS = ['0.1.0', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.1.7', '0.1.8', '0.2.0', '0.2.2', '0.2.3', '1.0.0'];
-const RUNTIME_VERSION = '1.2.0';
+const RUNTIME_VERSION = '1.2.1';
 const MARKER = `/* antigravity-openai-bridge:${RUNTIME_VERSION} */`;
 const runtimeVersion = source => /\/\* antigravity-openai-bridge:(\d+\.\d+\.\d+) \*\//.exec(source)?.[1] ?? null;
 const START_ANCHOR = 'async function startLanguageServer(port, csrf, options = {}) {';
 const ENV_ANCHOR = 'const env = { ...process.env, ...loginShellEnv };';
 const RUNTIME_CORE_FILES = Object.freeze([
-  'config.cjs', 'presets.cjs', 'transfer.cjs', 'credentials.cjs',
-  'protocol.cjs', 'anthropic-protocol.cjs', 'transport.cjs', 'system-proxy.cjs', 'turn-guard.cjs',
-  'session-key.cjs', 'system-prompt.cjs', 'router.cjs', 'relay.cjs', 'relay-manager.cjs',
-  'compat-errors.cjs', 'upstream-proxy.cjs', 'dns-router.cjs',
-  'local-proxy.cjs', 'oauth-url.cjs',
+  'config.cjs', 'transfer.cjs', 'credentials.cjs',
+  'protocol.cjs', 'anthropic-protocol.cjs', 'transport.cjs', 'system-proxy.cjs', 'net-proxy.cjs', 'turn-guard.cjs',
+  'system-prompt.cjs', 'router.cjs', 'relay.cjs', 'relay-manager.cjs',
+  'compat-errors.cjs',
 ]);
 const BACKUP_PATTERN = /^openai-bridge-backup-([a-f0-9]{16})$/;
 const LOCK_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);

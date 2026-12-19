@@ -12,7 +12,8 @@
     reasoningEffort: '', tokenParameter: 'auto', supportsImages: false, enabled: true, parameterMode: 'auto', earlyCompaction: false, compactionPercent: 70 });
   const RELAY_DEFAULTS = Object.freeze({ enabled: false, proxyMode: 'direct', proxyUrl: '',
     forceStream: false, filterPlaceholders: false, timeoutMs: 180000 });
-  const NETWORK_DEFAULTS = Object.freeze({ localProxyEnabled: false, upstreamProxy: '', upstreamDns: '', connectTarget: {} });
+  const BYPASS_DEFAULTS = Object.freeze({ proxyEnabled: false, proxyMode: 'custom', proxyUrl: '',
+    injectChildProxyEnv: false, strictProxyNoFallback: false });
   const THEMES = Object.freeze(['purple', 'green', 'blue']);
   const normalizeTheme = value => THEMES.includes(value) ? value : 'purple';
   const API_MODES = Object.freeze(['chat', 'responses', 'anthropic']);
@@ -195,40 +196,95 @@
   function redactProxyUrl(value) {
     const text = String(value || '').trim();
     if (!text) return '';
-    return text.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@]+@/i, '$1');
+    return text.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@]+@/i, '$1***@');
   }
-  function connectTargetValue(source) {
-    if (source && typeof source === 'object' && !Array.isArray(source)) {
-      const result = {};
-      for (const [key, value] of Object.entries(source)) if (typeof value === 'string') result[key] = value;
-      return result;
-    }
-    return {};
+  function normalizeBypassProxyUrl(value) {
+    const text = String(value || '').trim();
+    if (!text) return '';
+    if (/[\x00-\x20\x7f]/.test(text)) throw new Error();
+    if (text.endsWith('?') || text.endsWith('#')) throw new Error();
+    const raw = /^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `http://${text}`;
+    const url = new URL(raw);
+    const protocol = url.protocol.toLowerCase();
+    if (!['http:', 'https:', 'socks5:', 'socks5h:'].includes(protocol)) throw new Error();
+    if (!url.hostname || url.search || url.hash || (url.pathname && url.pathname !== '/')) throw new Error();
+    if (url.port && (!/^\d+$/.test(url.port) || Number(url.port) < 1 || Number(url.port) > 65535)) throw new Error();
+    const defaultPort = protocol === 'https:' ? 443 : protocol === 'http:' ? 80 : 1080;
+    const port = url.port ? Number(url.port) : defaultPort;
+    const user = url.username ? encodeURIComponent(decodeURIComponent(url.username)) : '';
+    const pass = url.password ? `:${encodeURIComponent(decodeURIComponent(url.password))}` : '';
+    const auth = url.username || url.password ? `${user}${pass}@` : '';
+    const host = url.hostname.includes(':') && !url.hostname.startsWith('[') ? `[${url.hostname}]` : url.hostname;
+    return `${protocol}//${auth}${url.port ? `${host}:${port}` : (port === defaultPort ? host : `${host}:${port}`)}`;
   }
-  function networkInput(source, redact = false) {
-    const upstreamProxy = String(source?.upstreamProxy || '').trim();
+  function validateRelayProxyUrl(value) {
+    const text = String(value || '').trim();
+    if (!text) throw new Error();
+    if (/[\x00-\x20\x7f]/.test(text)) throw new Error();
+    // Saved profiles are projected with masked credentials (protocol://***@host).
+    // Treat that placeholder as valid in the editor so unrelated edits can be saved;
+    // the backend restores the real stored credentials.
+    const candidate = /^[a-z][a-z0-9+.-]*:\/\/\*\*\*@/i.test(text) ? text.replace(/^([a-z][a-z0-9+.-]*:\/\/)\*\*\*@/i, '$1mask@') : text;
+    return normalizeBypassProxyUrl(candidate);
+  }
+  function bypassInput(source) {
+    const proxyEnabled = source?.proxyEnabled === true;
+    const proxyMode = ['custom', 'system', 'direct'].includes(source?.proxyMode) ? source.proxyMode : 'custom';
+    const defaultsForCustom = proxyEnabled && proxyMode === 'custom';
     return {
-      localProxyEnabled: source?.localProxyEnabled === true,
-      upstreamProxy: redact ? redactProxyUrl(upstreamProxy) : upstreamProxy,
-      upstreamDns: Array.isArray(source?.upstreamDns) ? source.upstreamDns.join(',') : String(source?.upstreamDns || '').trim(),
-      connectTarget: connectTargetValue(source?.connectTarget),
+      proxyEnabled,
+      proxyMode,
+      proxyUrl: String(source?.proxyUrl || '').trim(),
+      injectChildProxyEnv: source?.injectChildProxyEnv === undefined ? defaultsForCustom : source.injectChildProxyEnv === true,
+      strictProxyNoFallback: source?.strictProxyNoFallback === undefined ? defaultsForCustom : source.strictProxyNoFallback === true,
     };
+  }
+  function validateBypass(input) {
+    const errors = [];
+    const value = input && typeof input === 'object' ? input : {};
+    if (!['custom', 'system', 'direct'].includes(value.proxyMode)) errors.push('bypassModeInvalid');
+    if (typeof value.proxyUrl === 'string' && value.proxyUrl.trim()) {
+      try { normalizeBypassProxyUrl(value.proxyUrl); } catch { errors.push('bypassProxyInvalid'); }
+    }
+    if (value.proxyEnabled === true && value.proxyMode === 'custom' && !String(value.proxyUrl || '').trim()) {
+      errors.push('bypassProxyRequired');
+    }
+    return [...new Set(errors)];
+  }
+  function validateValidationUrl(value) {
+    if (typeof value !== 'string') return null;
+    if (!value || value.length > 8192) return null;
+    if (/[\x00-\x20\x7f-\x9f]/.test(value) || /\s/.test(value)) return null;
+    if (!value.startsWith('https://')) return null;
+    const rest = value.slice('https://'.length);
+    if (!rest || rest[0] === '/') return null;
+    const authorityEnd = rest.search(/[/?#]/);
+    const authority = authorityEnd === -1 ? rest : rest.slice(0, authorityEnd);
+    if (!authority || /[@:\\]/.test(authority)) return null;
+    const host = authority.toLowerCase();
+    if (!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*google\.com$/.test(host)) return null;
+    try {
+      const parsed = new URL(value);
+      if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) return null;
+      if (parsed.hostname.toLowerCase() !== host) return null;
+    } catch { return null; }
+    return value;
   }
   function profileInput(source, changes = {}) {
     return { ...project(source, ['id', 'revision', 'name', 'baseUrl', 'apiMode', 'enabled', 'timeoutMs']),
       spoofOpenCode: source?.spoofOpenCode === true,
       normalizeCompatState: source?.normalizeCompatState === true,
       ...systemPromptInput(source),
-      ...networkInput(source),
       models: (source.models || []).map(model => modelInput(model)), relay: relayInput(source.relay), ...changes };
   }
   function presetProfile(source) {
+    const relay = relayInput(source.relay);
     return { ...project(source, ['name', 'baseUrl', 'apiMode', 'enabled', 'timeoutMs']),
       spoofOpenCode: source?.spoofOpenCode === true,
       normalizeCompatState: source?.normalizeCompatState === true,
       ...systemPromptInput(source),
-      ...networkInput(source, true),
-      models: (source.models || []).map(model => modelInput(model, false)), relay: relayInput(source.relay) };
+      models: (source.models || []).map(model => modelInput(model, false)),
+      relay: { ...relay, proxyUrl: redactProxyUrl(relay.proxyUrl) } };
   }
   function modelValues(source = {}) {
     return { ...GENERIC_MODEL, ...modelInput(source) };
@@ -289,7 +345,7 @@
       }
     }
     const relay = relayInput(input.relay);
-    if (!['direct', 'system', 'custom'].includes(relay.proxyMode)) errors.push('proxyInvalid');
+    if (!['direct', 'system', 'global', 'custom'].includes(relay.proxyMode)) errors.push('proxyInvalid');
     if (!Number.isSafeInteger(relay.timeoutMs) || relay.timeoutMs < 5000 || relay.timeoutMs > 600000) errors.push('relayTimeoutInvalid');
     if (input.apiMode !== undefined && !API_MODES.includes(input.apiMode)) errors.push('apiModeInvalid');
     if (input.systemPromptEnabled !== undefined && typeof input.systemPromptEnabled !== 'boolean') errors.push('systemPromptInvalid');
@@ -302,47 +358,7 @@
     }
     if (input.captureSystemPrompt !== undefined && typeof input.captureSystemPrompt !== 'boolean') errors.push('systemPromptInvalid');
     if (relay.proxyMode === 'custom' || relay.proxyUrl) {
-      try {
-        const url = new URL(relay.proxyUrl);
-        if (!['http:', 'https:'].includes(url.protocol) || !(['localhost', '[::1]'].includes(url.hostname) || /^127(?:\.\d{1,3}){3}$/.test(url.hostname)) ||
-            url.username || url.password || url.search || url.hash || url.pathname !== '/') throw new Error();
-      } catch { errors.push('proxyInvalid'); }
-    }
-    if (typeof input.upstreamProxy === 'string' && input.upstreamProxy.trim()) {
-      try {
-        const text = input.upstreamProxy.trim();
-        if (/[\x00-\x20\x7f]/.test(text)) throw new Error();
-        const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `http://${text}`);
-        if (!['http:', 'https:'].includes(url.protocol) || !url.hostname || url.search || url.hash || (url.pathname && url.pathname !== '/')) throw new Error();
-        if (url.port && (!/^\d+$/.test(url.port) || Number(url.port) < 1 || Number(url.port) > 65535)) throw new Error();
-      } catch { errors.push('upstreamProxyInvalid'); }
-    }
-    if (typeof input.upstreamDns === 'string' && input.upstreamDns.trim()) {
-      const servers = input.upstreamDns.split(/[\s,;]+/).filter(Boolean);
-      const valid = servers.length > 0 && servers.every(server => {
-        let value = server;
-        if (`${value}`.startsWith('[')) {
-          const close = value.indexOf(']');
-          if (close < 0) return false;
-          const rest = value.slice(close + 1);
-          value = value.slice(1, close);
-          if (rest && !/^:\d{1,5}$/.test(rest)) return false;
-          return /^[0-9a-f:.]+$/i.test(value) && value.includes(':');
-        }
-        const colon = value.lastIndexOf(':');
-        if (colon > 0 && value.indexOf(':') === colon) {
-          if (!/^\d{1,5}$/.test(value.slice(colon + 1))) return false;
-          value = value.slice(0, colon);
-        }
-        return /^(?:\d{1,3}\.){3}\d{1,3}$/.test(value) && value.split('.').every(part => Number(part) <= 255) || /^[0-9a-f:]+$/i.test(value) && value.includes(':');
-      });
-      if (!valid) errors.push('dnsInvalid');
-    }
-    if (input.connectTarget !== undefined && input.connectTarget !== null) {
-      const target = input.connectTarget;
-      if (typeof target !== 'object' || Array.isArray(target) ||
-          Object.entries(target).some(([key, value]) => typeof key !== 'string' || !key.trim() || /[\x00-\x1f\x7f\s/\\@?#]/.test(key.trim()) ||
-            typeof value !== 'string' || !value.trim() || /[\x00-\x1f\x7f\s/\\@?#]/.test(value.trim()))) errors.push('connectTargetInvalid');
+      try { validateRelayProxyUrl(relay.proxyUrl); } catch { errors.push('proxyInvalid'); }
     }
     return [...new Set(errors)];
   }
@@ -356,11 +372,12 @@
         category: String(check.category || '').slice(0, 100), message: String(check.message || '').slice(0, 2000),
       })) };
   }
-  return { MODEL_FIELDS, GENERIC_MODEL, RELAY_DEFAULTS, NETWORK_DEFAULTS, THEMES, normalizeTheme, API_MODES,
+  return { MODEL_FIELDS, GENERIC_MODEL, RELAY_DEFAULTS, BYPASS_DEFAULTS, THEMES, normalizeTheme, API_MODES,
     SYSTEM_PROMPT_MODES, SYSTEM_PROMPT_PRESETS, SYSTEM_PROMPT_DEFAULTS, UNCENSORED_SYSTEM_PROMPT,
     OPENCODE_SYSTEM_PROMPT, MINIMAL_SYSTEM_PROMPT, SURGICAL_DEBUGGER_SYSTEM_PROMPT, REVERSE_DEBUG_SYSTEM_PROMPT,
     AUTONOMOUS_SYSTEM_PROMPT, ARCHITECT_SYSTEM_PROMPT, DEBUGGER_SYSTEM_PROMPT, SYSTEM_PROMPT_PRESET_TEXTS,
     normalizeSystemPromptMode, normalizeSystemPromptPreset, systemPromptPresetText, systemPromptInput,
     modelInput, modelValues, relayInput,
-    redactProxyUrl, networkInput, profileInput, presetProfile, normalizeDiscovered, visibleModels, optionalNumber, validateDraft, reportView };
+    redactProxyUrl, normalizeBypassProxyUrl, validateRelayProxyUrl, bypassInput, validateBypass, validateValidationUrl,
+    profileInput, presetProfile, normalizeDiscovered, visibleModels, optionalNumber, validateDraft, reportView };
 });

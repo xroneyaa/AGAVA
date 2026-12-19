@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'">
-  <title>AGAVA · 1.2.0</title>
+  <title>AGAVA · 1.2.1</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -15,6 +15,7 @@
     <nav aria-label="Main navigation" data-i18n-aria="mainNavigation">
       <button class="nav active" data-page="providers" aria-current="page"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M4 12h16"/><path d="M4 17h10"/></svg><span data-i18n="providers">API providers</span><span id="profile-count" class="count">0</span></button>
       <button class="nav" data-page="diagnostics"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg><span data-i18n="diagnostics">Diagnostics</span></button>
+      <button class="nav" data-page="bypass"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h7"/><path d="M15 12h5"/><circle cx="13" cy="12" r="2"/><path d="M4 6h16"/><path d="M4 18h16"/></svg><span data-i18n="bypass">Bypass</span></button>
       <button class="nav" data-page="integration"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 7l-5 5 5 5"/><path d="M16 7l5 5-5 5"/><path d="M13 5l-2 14"/></svg><span data-i18n="integration">Integration</span></button>
     </nav>
     <div class="sidebar-bottom">
@@ -69,6 +70,25 @@
       </div>
       <div id="diagnostic-report" class="panel" role="region" aria-label="Diagnostic report" data-i18n-aria="diagnosticReport" aria-live="polite"><p data-i18n="noReport">No checks have been run in this window.</p></div>
     </section>
+    <section id="bypass-page" aria-labelledby="bypass-title" hidden>
+      <header><div><div class="eyebrow" data-i18n="bypassEyebrow">NETWORK ROUTING &amp; SIGN-IN</div><h1 id="bypass-title" data-i18n="bypass">Bypass</h1><p data-i18n="bypassIntro">Global network routing for Antigravity and local sign-in diagnostics.</p></div></header>
+      <div class="panel bypass-panel">
+        <div class="section-heading"><div><h2 data-i18n="dedicatedProxyTitle">Dedicated proxy for Antigravity</h2><p class="small muted" data-i18n="dedicatedProxyHelp">Routes Antigravity Google traffic through a separate proxy without enabling the Windows system proxy. Off by default.</p></div></div>
+        <label class="checkbox toggle-row"><input id="bypass-proxy-enabled" type="checkbox"><span class="toggle-track" aria-hidden="true"></span><span><strong data-i18n="bypassProxyEnabled">Use dedicated proxy for Antigravity</strong><small data-i18n="bypassProxyEnabledHelp">Applies to Google/Antigravity requests handled by the bridge. Restart Antigravity after changing child proxy settings.</small></span></label>
+        <div id="bypass-proxy-options" class="form-grid spaced" hidden>
+          <label><span data-i18n="bypassMode">Proxy mode</span><select id="bypass-proxy-mode"><option value="custom" data-i18n="bypassModeCustom">Custom proxy</option><option value="system" data-i18n="bypassModeSystem">Windows system proxy</option><option value="direct" data-i18n="bypassModeDirect">Direct · no proxy</option></select></label>
+          <div id="bypass-custom-row" class="bypass-url-row"><label><span data-i18n="bypassProxyUrl">Proxy URL</span><input id="bypass-proxy-url" type="text" spellcheck="false" placeholder="http://127.0.0.1:7890"><small data-i18n="bypassProxyUrlHelp">HTTP(S) or SOCKS5 URL. Optional user:pass credentials are supported.</small></label><button id="bypass-probe-proxy" type="button" class="align-end" data-i18n="probeProxy">Check proxy</button></div>
+          <p id="bypass-probe-status" class="small muted wide" role="status" aria-live="polite"></p>
+          <label class="checkbox wide"><input id="bypass-inject-env" type="checkbox"><span><span data-i18n="bypassInjectEnv">Pass proxy to the Antigravity process (HTTPS_PROXY + NO_PROXY=127.0.0.1,localhost)</span><small data-i18n="bypassInjectEnvHelp">Child process gets HTTP_PROXY/HTTPS_PROXY/ALL_PROXY and local NO_PROXY so loopback stays direct and OAuth/external requests use the proxy.</small></span></label>
+          <label class="checkbox wide"><input id="bypass-strict" type="checkbox"><span><span data-i18n="bypassStrict">Never fall back to Direct when the proxy is unavailable</span><small data-i18n="bypassStrictHelp">Prevents accidental real-IP leaks if the proxy client is closed. Bridge returns a clear proxy-unavailable error instead.</small></span></label>
+        </div>
+        <div class="route-line spaced"><span class="small muted" data-i18n="bypassActiveRoute">Active route</span><code id="bypass-route">—</code></div>
+      </div>
+      <div class="panel">
+        <div class="section-heading"><div><h2 data-i18n="loginTitle">OAuth and sign-in check</h2><p class="small muted" data-i18n="loginHelp">Reads only local diagnostic signals. No login is performed, no authentication state is deleted, and no account restrictions are changed.</p></div><div class="button-row"><button id="run-login-doctor" data-i18n="runLoginDoctor">Check local sign-in signals</button><button id="open-support" data-i18n="openSupport">Support</button></div></div>
+        <div id="login-report" class="spaced" role="status" aria-live="polite"></div>
+      </div>
+    </section>
     <section id="integration-page" aria-labelledby="integration-title" hidden>
       <header><div><div class="eyebrow" data-i18n="nativePicker">NATIVE MODEL SELECTION</div><h1 id="integration-title" data-i18n="integrationTitle">Connect to Antigravity</h1><p data-i18n="integrationIntro">Prepare separately. Install only after you close Antigravity.</p></div><span class="pill" data-i18n="experimental">Experimental</span></header>
       <div class="tabs" role="tablist" aria-label="Integration sections" data-i18n-aria="integrationSections">
@@ -95,7 +115,6 @@
         <div id="backup-chain" class="spaced" role="status" aria-live="polite"></div>
         <div class="panel"><h2 data-i18n="localFiles">Local files</h2><p data-i18n="localFilesHelp">Open only the bridge's known directories. Safe profile exports omit credentials; copies of local configuration may contain encrypted secrets and should remain private.</p><div class="button-row spaced"><button id="open-config" data-i18n="openConfig">Open configuration folder</button><button id="open-release" data-i18n="openRelease">Open release folder</button></div></div>
         <div class="panel"><div class="section-heading"><h2 data-i18n="compatibilityTitle">Local compatibility audit</h2><button id="run-compatibility" data-i18n="runCompatibility">Check compatibility</button></div><p data-i18n="compatibilityHelp">Read-only local audit of integration and network configuration. No external calls or changes to access, subscriptions, quotas, or regional restrictions. It does not promise to replace every third-party tool feature.</p><div id="compatibility-report" class="spaced" role="status" aria-live="polite"></div></div>
-        <div class="panel"><div class="section-heading"><h2 data-i18n="loginTitle">Sign-in diagnostics</h2><div class="button-row"><button id="run-login-doctor" data-i18n="runLoginDoctor">Check local sign-in signals</button><button id="open-support" data-i18n="openSupport">Official support ↗</button></div></div><p data-i18n="loginHelp">Reads only local diagnostic signals. No login is performed, no authentication state is deleted, and no account restrictions are changed. An unreproduced error cannot be claimed fixed.</p><div id="login-report" class="spaced" role="status" aria-live="polite"></div></div>
         <div class="info-strip"><div><strong data-i18n="localFork">Unofficial local fork · experimental</strong><span data-i18n="unsignedHelp">Local portable builds may be unsigned. Do not bypass signature, permission, or checksum checks. The manager never closes Antigravity for you.</span></div></div>
       </div>
     </section>
@@ -125,11 +144,6 @@
           <small class="wide muted" data-i18n="opencodeProfileHelp">Sends the OpenCode client User-Agent (opencode/2.5.1) to this provider. Off by default; use only when the provider permits it.</small>
           <label class="checkbox wide"><input id="normalize-compat" type="checkbox"><span data-i18n="normalizeCompatState">Normalize client state compatibility</span></label>
           <small class="wide muted" data-i18n="normalizeCompatStateHelp">Normalizes saved compatibility flags and turns HTTP 400/403 location-restriction responses into fixed local errors. Off by default; it does not bypass access or location checks.</small>
-          <label class="checkbox wide"><input id="local-proxy" type="checkbox"><span data-i18n="localProxy">Local proxy bridge</span></label>
-          <small class="wide muted" data-i18n="localProxyHelp">Runs an optional loopback HTTP/HTTPS CONNECT proxy on 127.0.0.1:53129 with automatic fallback ports and writes the active port to proxy_port. Off by default.</small>
-          <label><span data-i18n="upstreamProxy">Upstream proxy</span><input id="upstream-proxy" type="text" placeholder="http://user:pass@host:8080"><small data-i18n="upstreamProxyHelp">Optional HTTP/HTTPS proxy for outbound connections. Basic credentials in the URL are sent as Proxy-Authorization.</small></label>
-          <label><span data-i18n="upstreamDns">Custom upstream DNS</span><input id="upstream-dns" type="text" placeholder="1.1.1.1, 8.8.8.8"><small data-i18n="upstreamDnsHelp">Comma-separated DNS server IPs used for endpoint probing. Blank uses the system resolver.</small></label>
-          <label class="wide"><span data-i18n="connectTarget">Connect target mapping (JSON)</span><textarea id="connect-target" rows="2" spellcheck="false" placeholder='{"api.example.com":"127.0.0.1:8443"}'></textarea><small data-i18n="connectTargetHelp">Optional host or host:port to destination mapping applied by the local proxy, for example {"api.example.com":"127.0.0.1:8443"}.</small></label>
         </div>
         <details><summary data-i18n="savedPresets">Reusable custom presets</summary><p class="small muted spaced" data-i18n="savedPresetsHelp">Save the current visible connection, OpenCode compatibility profile, models, and relay settings only. API keys, custom headers, local IDs, and key hints are excluded. Saving a preset does not save this provider.</p><div class="preset-box"><label><span data-i18n="presetName">Preset name</span><input id="custom-preset-name" maxlength="100"></label><button id="save-preset" type="button" data-i18n="savePreset">Save settings as preset</button><button id="remove-preset" type="button" class="danger" data-i18n="removePreset">Delete selected saved preset…</button></div></details>
       </div>
@@ -144,8 +158,8 @@
         <div class="info-strip"><div><strong data-i18n="relayOptional">Optional local relay</strong><span data-i18n="relayEditorHelp">Off by default. Forwards only to this profile's upstream URL. It does not change access rights, retry requests, or fall back to another provider.</span></div></div>
         <div class="form-grid">
           <label class="checkbox wide"><input id="relay-enabled" type="checkbox"><span data-i18n="enableRelay">Use the bridge runtime relay</span></label>
-          <label><span data-i18n="proxyMode">Outgoing proxy</span><select id="relay-proxy-mode"><option value="direct" data-i18n="proxyDirect">Direct · no proxy</option><option value="system" data-i18n="proxySystem">System proxy</option><option value="custom" data-i18n="proxyCustom">Custom loopback proxy</option></select></label>
-          <label><span data-i18n="proxyUrl">Custom proxy URL</span><input id="relay-proxy-url" type="url" placeholder="http://127.0.0.1:7890"><small data-i18n="proxyUrlHelp">HTTP(S) on localhost only. No credentials, query, fragment, or path. Used only in custom mode.</small></label>
+          <label><span data-i18n="proxyMode">Outgoing proxy</span><select id="relay-proxy-mode"><option value="direct" data-i18n="proxyDirect">Direct · no proxy</option><option value="global" data-i18n="proxyGlobal">As in Bypass (global)</option><option value="system" data-i18n="proxySystem">System proxy</option><option value="custom" data-i18n="proxyCustom">Custom proxy URL</option></select></label>
+          <label><span data-i18n="proxyUrl">Custom proxy URL</span><input id="relay-proxy-url" type="text" spellcheck="false" placeholder="http://127.0.0.1:7890"><small data-i18n="proxyUrlHelp">HTTP(S) or SOCKS5 URL, remote hosts and user:pass credentials are supported. Used only in custom mode. Credentials are masked in statuses and exports.</small></label>
           <label><span data-i18n="relayTimeout">Relay timeout (seconds)</span><input id="relay-timeout" type="number" min="5" max="600" step="1" value="180"></label>
           <label class="checkbox"><input id="relay-force-stream" type="checkbox"><span data-i18n="forceStream">Force upstream streaming</span></label>
           <label class="checkbox wide"><input id="relay-filter-placeholders" type="checkbox"><span data-i18n="filterPlaceholders">Filter recognized placeholder text</span></label>
