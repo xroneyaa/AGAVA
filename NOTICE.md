@@ -13,7 +13,7 @@ Fork changes by **seidk3k** include the RU/EN desktop interface, Material
 You-inspired Purple/Green/Blue themes, AGAVA branding/icon, presets, profile
 transfer, built-in per-profile relay, diagnostics, compatibility work,
 experimental per-model early context compaction, Anthropic Messages API support,
-and XML-aware system prompt replacement with 7 presets + Custom. Version 1.1.0
+and XML-aware system prompt replacement with 7 presets + Custom. Version 1.2.0
 builds on 1.0.0, which consolidated the previously unpublished 0.2.3 development
 changes.
 

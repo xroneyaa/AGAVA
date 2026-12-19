@@ -8,7 +8,7 @@ const { createCredentialStorage } = require('../core/credentials.cjs');
 const patcher = require('../core/patcher.cjs');
 const { IntegrationWatchdog } = require('../core/integration-watchdog.cjs');
 const { request, readLimited } = require('../core/transport.cjs');
-const { providerHeaders, providerRequest } = require('../core/router.cjs');
+const { providerHeaders, providerRequest, readGoogleSystemPromptSettings, writeGoogleSystemPromptSettings } = require('../core/router.cjs');
 const { RelayManager } = require('../core/relay-manager.cjs');
 const { providerPresets, modelDefaults, applyModelPreset, PresetStore } = require('../core/presets.cjs');
 const { runDiagnostics } = require('../core/diagnostics.cjs');
@@ -131,6 +131,7 @@ app.whenReady().then(async () => {
   handle('bridge:initial', () => ({ profiles: store.list(), secureStorage: store.secureAvailable(),
     installDir: patcher.discoverInstall(), version: app.getVersion(), supportedVersion: patcher.SUPPORTED_VERSIONS.join(' / '),
     providerPresets: providerPresets(), customPresets: presets.list(), language, theme, runtimeVersion: patcher.RUNTIME_VERSION,
+    googleSystemPrompt: readGoogleSystemPromptSettings(CONFIG_DIR),
     integrationAutoUpdate, watchdog: watchdog.status() }));
   handle('bridge:set-language', value => {
     if (!['ru', 'en'].includes(value)) throw new Error('Unsupported language.');
@@ -308,6 +309,8 @@ app.whenReady().then(async () => {
     if (!folder) throw new Error('Unknown application folder.');
     return shell.openPath(folder);
   });
+  handle('bridge:google-system-prompt-get', () => readGoogleSystemPromptSettings(CONFIG_DIR));
+  handle('bridge:google-system-prompt-save', input => writeGoogleSystemPromptSettings(CONFIG_DIR, input));
   handle('bridge:open-system-prompt-file', async () => {
     const file = getSystemPromptFilePath(CONFIG_DIR);
     if (!fs.existsSync(file)) {

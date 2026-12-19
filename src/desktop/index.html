@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'">
-  <title>AGAVA · 1.1.1</title>
+  <title>AGAVA · 1.2.0</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -13,9 +13,9 @@
     <div class="brand"><img class="brand-icon" src="assets/icon.png" alt="" width="46" height="46"><div><strong>AGAVA</strong><span class="brand-description">Antigravity Gateway for API Virtualization &amp; Access</span></div></div>
     <div class="section-label" data-i18n="workspace">LOCAL WORKSPACE</div>
     <nav aria-label="Main navigation" data-i18n-aria="mainNavigation">
-      <button class="nav active" data-page="providers" aria-current="page"><span aria-hidden="true">◈</span><span data-i18n="providers">API providers</span><span id="profile-count" class="count">0</span></button>
-      <button class="nav" data-page="diagnostics"><span aria-hidden="true">◎</span><span data-i18n="diagnostics">Diagnostics</span></button>
-      <button class="nav" data-page="integration"><span aria-hidden="true">⇄</span><span data-i18n="integration">Integration</span></button>
+      <button class="nav active" data-page="providers" aria-current="page"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M4 12h16"/><path d="M4 17h10"/></svg><span data-i18n="providers">API providers</span><span id="profile-count" class="count">0</span></button>
+      <button class="nav" data-page="diagnostics"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg><span data-i18n="diagnostics">Diagnostics</span></button>
+      <button class="nav" data-page="integration"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 7l-5 5 5 5"/><path d="M16 7l5 5-5 5"/><path d="M13 5l-2 14"/></svg><span data-i18n="integration">Integration</span></button>
     </nav>
     <div class="sidebar-bottom">
       <label class="theme-label"><span data-i18n="theme">Color theme</span><span class="theme-control"><span class="theme-palette" aria-hidden="true"><i data-theme-swatch="purple"></i><i data-theme-swatch="green"></i><i data-theme-swatch="blue"></i></span><select id="theme" data-i18n-title="themeHelp"><option value="purple" data-i18n="themePurple">Purple</option><option value="green" data-i18n="themeGreen">Green</option><option value="blue" data-i18n="themeBlue">Blue</option></select></span></label>
@@ -28,7 +28,20 @@
   <main id="main" tabindex="-1">
     <div id="notice" role="status" aria-live="polite" hidden></div>
     <section id="providers-page" aria-labelledby="providers-title">
-      <header><div><div class="eyebrow" data-i18n="bringModels">BRING YOUR OWN MODELS</div><h1 id="providers-title" data-i18n="providersTitle">Your APIs. One model picker.</h1><p data-i18n="providersIntro">Manage hosted and local models alongside your Google models.</p></div><button id="add-profile" class="primary" data-i18n="addProvider">+ Add provider</button></header>
+      <header><div><div class="eyebrow" data-i18n="bringModels">BRING YOUR OWN MODELS</div><h1 id="providers-title" data-i18n="providersTitle">Your APIs. One model picker.</h1><p data-i18n="providersIntro">Manage hosted and local models alongside your Google models.</p></div><button id="add-profile" class="primary" data-i18n="addProvider">Add provider</button></header>
+      <div class="panel google-panel" id="google-panel">
+        <div class="section-heading"><div><h2 data-i18n="googleTitle">Google (Antigravity models)</h2><p class="small muted" data-i18n="googleHint">Applies to all built-in Google models in Antigravity. Built-in Claude models and service requests are not affected. Google server-side filters remain on the provider side.</p></div></div>
+        <label class="checkbox"><input id="google-prompt-enabled" type="checkbox"><span data-i18n="googlePromptEnabled">Override system prompt for built-in Google models</span></label>
+        <div id="google-prompt-options" class="form-grid spaced" hidden>
+          <label><span data-i18n="googlePromptMode">System prompt mode</span><select id="google-prompt-mode"><option value="replace" data-i18n="systemPromptReplace">Replace · override system prompt</option><option value="append" data-i18n="systemPromptAppend">Append · add to original prompt</option></select></label>
+          <label><span data-i18n="systemPromptPreset">Preset</span><select id="google-prompt-preset"><option value="uncensored" data-i18n="systemPromptPresetUncensored">Uncensored / Raw</option><option value="opencode" data-i18n="systemPromptPresetOpenCode">OpenCode Style</option><option value="minimal" data-i18n="systemPromptPresetMinimal">Minimal / Zero-Fluff</option><option value="surgical-debugger" data-i18n="systemPromptPresetSurgicalDebugger">Surgical Debugger</option><option value="reverse-debug" data-i18n="systemPromptPresetReverseDebug">Reverse Engineering / Deep Debug</option><option value="autonomous" data-i18n="systemPromptPresetAutonomous">Autonomous Runner</option><option value="architect" data-i18n="systemPromptPresetArchitect">Architect / Safe Refactor</option><option value="custom" data-i18n="systemPromptPresetCustom">Custom</option></select></label>
+          <div class="system-prompt-action"><button id="google-prompt-apply-preset" type="button" data-i18n="applySystemPromptPreset">Apply preset</button></div>
+          <label class="wide"><span data-i18n="systemPromptText">System prompt text</span><textarea id="google-prompt-text" rows="4" maxlength="200000" data-i18n-placeholder="systemPromptPlaceholder" placeholder="Enter system prompt text to append or replace…"></textarea></label>
+          <label class="checkbox wide" id="google-prompt-preserve-row"><input id="google-prompt-preserve" type="checkbox" checked><span><span data-i18n="googlePreserveLabel">Preserve Antigravity system base (tools, subagents, artifacts, paths)</span><small id="google-preserve-help" data-i18n="googlePreserveHelp">Unchecking uses Raw replacement for Custom only.</small></span></label>
+          <label class="checkbox wide"><input id="google-prompt-capture" type="checkbox"><span data-i18n="googleCaptureLabel">Dump last incoming system prompt to last-system-prompt.txt</span></label>
+          <div class="button-row wide"><button id="google-open-prompt-file" type="button" data-i18n="openPromptFile">Open last-system-prompt.txt</button><button id="google-open-prompt-folder" type="button" data-i18n="openPromptFolder">Open data folder</button></div>
+        </div>
+      </div>
       <div class="info-strip"><span class="status-dot" aria-hidden="true"></span><div><strong data-i18n="twoRoutes">Two routes, one workflow</strong><span data-i18n="twoRoutesHelp">Custom models use your API account. Google models keep using your Antigravity plan.</span></div><span class="pill" data-i18n="localKeys">Local key storage</span></div>
       <div class="toolbar">
         <label class="search"><span data-i18n="search">Search providers and models</span><input id="profile-search" type="search" data-i18n-placeholder="searchPlaceholder" placeholder="Name, model ID, or base URL"></label>
@@ -38,7 +51,7 @@
       <p class="small muted transfer-note" data-i18n="transferHelp">Import creates new profiles with empty keys; it never overwrites. Export contains settings only, not keys or custom headers.</p>
       <div id="profile-results" class="small muted" role="status" aria-live="polite"></div>
       <div id="profiles"></div>
-      <div id="empty" class="empty" hidden><div class="empty-icon" aria-hidden="true">⌘</div><h2 data-i18n="emptyTitle">Connect your first provider</h2><p data-i18n="emptyHelp">Choose a preset, use a compatible API, or connect a local model server.</p><button id="empty-add" class="primary" data-i18n="addProvider">+ Add provider</button></div>
+      <div id="empty" class="empty" hidden><div class="empty-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M8 12h8"/></svg></div><h2 data-i18n="emptyTitle">Connect your first provider</h2><p data-i18n="emptyHelp">Choose a preset, use a compatible API, or connect a local model server.</p><button id="empty-add" class="primary" data-i18n="addProvider">Add provider</button></div>
       <div id="no-results" class="empty" hidden><h2 data-i18n="noResults">No matching models</h2><p data-i18n="noResultsHelp">Try another search or clear the status filter.</p><button id="clear-filters" data-i18n="clearFilters">Clear filters</button></div>
       <footer data-i18n="billing">API usage is billed by your provider. A Google subscription does not include third-party API credits.</footer>
     </section>
@@ -121,7 +134,7 @@
         <details><summary data-i18n="savedPresets">Reusable custom presets</summary><p class="small muted spaced" data-i18n="savedPresetsHelp">Save the current visible connection, OpenCode compatibility profile, models, and relay settings only. API keys, custom headers, local IDs, and key hints are excluded. Saving a preset does not save this provider.</p><div class="preset-box"><label><span data-i18n="presetName">Preset name</span><input id="custom-preset-name" maxlength="100"></label><button id="save-preset" type="button" data-i18n="savePreset">Save settings as preset</button><button id="remove-preset" type="button" class="danger" data-i18n="removePreset">Delete selected saved preset…</button></div></details>
       </div>
       <div id="editor-models" role="tabpanel" aria-labelledby="editor-tab-models" tabindex="0" hidden>
-        <div class="form-section-heading"><h3 data-i18n="models">Models</h3><div class="button-row"><button id="discover-models" type="button" data-i18n="fetchModels">Fetch saved provider models…</button><button id="add-model" type="button" data-i18n="addModel">+ Add model</button></div></div>
+        <div class="form-section-heading"><h3 data-i18n="models">Models</h3><div class="button-row"><button id="discover-models" type="button" data-i18n="fetchModels">Fetch saved provider models…</button><button id="add-model" type="button" data-i18n="addModel">Add model</button></div></div>
         <p class="small muted spaced-bottom" data-i18n="autofillHelp">Defaults are conservative suggestions, not discovered provider capabilities. Existing values change only when you explicitly apply Autofill or a mode. Changing ID, language, or API mode never rewrites them.</p>
         <div id="discovery-panel" class="subpanel" hidden><label><span data-i18n="discoveredModel">Discovered model ID</span><select id="discovered-model-select"></select></label><button id="add-discovered" type="button" data-i18n="addDiscovered">Add selected model</button><p id="discovery-note" class="small muted"></p></div>
         <div id="model-fields"></div>

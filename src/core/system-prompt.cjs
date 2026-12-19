@@ -227,6 +227,135 @@ function normalizeSystemPromptSettings(input = {}) {
   };
 }
 
+const GOOGLE_SYSTEM_DEFAULTS = Object.freeze({
+  enabled: false,
+  mode: 'replace',
+  preset: 'opencode',
+  text: '',
+  preserveIdeBase: true,
+  captureSystemPrompt: false,
+});
+
+function normalizeGoogleSystemPromptSettings(input = {}) {
+  const source = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  const hasEnabled = source.googleSystemPromptEnabled !== undefined || source.enabled !== undefined;
+  const rawMode = source.mode !== undefined ? source.mode : source.googleSystemPromptMode;
+  let enabled;
+  if (hasEnabled) {
+    enabled = (source.googleSystemPromptEnabled !== undefined ? source.googleSystemPromptEnabled : source.enabled) === true;
+    if (rawMode === 'off') enabled = false;
+  } else {
+    enabled = false;
+  }
+  const rawText = source.text !== undefined ? source.text : source.googleSystemPromptText;
+  const rawPreset = source.preset !== undefined ? source.preset : source.googleSystemPromptPreset;
+  const rawCapture = source.capture !== undefined ? source.capture
+    : source.captureSystemPrompt !== undefined ? source.captureSystemPrompt
+      : source.googleSystemPromptCapture;
+  const rawPreserveIdeBase = source.preserveIdeBase !== undefined ? source.preserveIdeBase
+    : source.googleSystemPromptPreserveIdeBase;
+  return {
+    enabled: enabled === true,
+    mode: normalizeSystemPromptMode(rawMode, 'replace'),
+    preset: normalizeSystemPromptPreset(rawPreset === undefined ? 'opencode' : rawPreset),
+    text: typeof rawText === 'string' ? rawText : '',
+    preserveIdeBase: rawPreserveIdeBase !== false,
+    capture: rawCapture === true,
+    captureFile: typeof source.captureFile === 'string' && source.captureFile.trim() ? source.captureFile.trim() : null,
+    directory: typeof source.directory === 'string' && source.directory.trim() ? source.directory.trim() : null,
+  };
+}
+
+function googleSystemPromptTarget(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  if (Object.prototype.hasOwnProperty.call(payload, 'systemInstruction') || Object.prototype.hasOwnProperty.call(payload, 'system_instruction')) {
+    return { root: payload, key: Object.prototype.hasOwnProperty.call(payload, 'systemInstruction') ? 'systemInstruction' : 'system_instruction' };
+  }
+  if (payload.request && typeof payload.request === 'object' && !Array.isArray(payload.request)) {
+    if (Object.prototype.hasOwnProperty.call(payload.request, 'systemInstruction') || Object.prototype.hasOwnProperty.call(payload.request, 'system_instruction')) {
+      return { root: payload.request, key: Object.prototype.hasOwnProperty.call(payload.request, 'systemInstruction') ? 'systemInstruction' : 'system_instruction' };
+    }
+  }
+  return null;
+}
+
+function googlePromptText(value) {
+  if (typeof value === 'string') return value;
+  if (!value || typeof value !== 'object') return '';
+  if (Array.isArray(value.parts)) {
+    return value.parts.map(part => {
+      if (typeof part === 'string') return part;
+      if (!part || typeof part !== 'object') return '';
+      if (typeof part.text === 'string') return part.text;
+      return '';
+    }).filter(Boolean).join('\n');
+  }
+  if (typeof value.text === 'string') return value.text;
+  return '';
+}
+
+function extractGoogleSystemPromptText(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return '';
+  const target = googleSystemPromptTarget(payload);
+  if (target) return googlePromptText(target.root[target.key]);
+  return '';
+}
+
+function isGooglePayload(payload, format) {
+  if (format === 'google-gemini' || format === 'google') return true;
+  if (['openai-chat', 'openai-responses', 'anthropic-messages', 'chat', 'responses', 'messages'].includes(format)) return false;
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
+  if (Object.prototype.hasOwnProperty.call(payload, 'systemInstruction') || Object.prototype.hasOwnProperty.call(payload, 'system_instruction')) return true;
+  if (payload.request && typeof payload.request === 'object' && !Array.isArray(payload.request) &&
+      (Object.prototype.hasOwnProperty.call(payload.request, 'systemInstruction') || Object.prototype.hasOwnProperty.call(payload.request, 'system_instruction'))) return true;
+  return Array.isArray(payload.contents) && !Array.isArray(payload.messages) && !Array.isArray(payload.input);
+}
+
+function rewriteGooglePayload(clone, finalText) {
+  const target = googleSystemPromptTarget(clone);
+  if (target) {
+    const original = target.root[target.key];
+    if (typeof original === 'string') {
+      target.root[target.key] = { parts: [{ text: finalText }] };
+    } else if (original && typeof original === 'object' && !Array.isArray(original)) {
+      const parts = Array.isArray(original.parts) && original.parts.length
+        ? [{ ...(original.parts.find(part => part && typeof part === 'object' && !Array.isArray(part)) || {}), text: finalText }]
+        : [{ text: finalText }];
+      target.root[target.key] = { ...original, parts };
+    } else {
+      target.root[target.key] = { parts: [{ text: finalText }] };
+    }
+    return clone;
+  }
+  if (clone.request && typeof clone.request === 'object' && !Array.isArray(clone.request)) {
+    clone.request.systemInstruction = { parts: [{ text: finalText }] };
+    return clone;
+  }
+  clone.systemInstruction = { parts: [{ text: finalText }] };
+  return clone;
+}
+
+function applyGoogleSystemPrompt(payload, inputSettings = {}, options = {}) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return payload;
+  const settings = normalizeGoogleSystemPromptSettings(inputSettings);
+  if (settings.capture) {
+    captureSystemPrompt(payload, settings.directory, settings.captureFile);
+  }
+  if (!settings.enabled) return payload;
+  const injected = resolvePromptText(settings);
+  if (!injected || !injected.trim()) return payload;
+  const original = extractGoogleSystemPromptText(payload);
+  let finalText = injected;
+  if (settings.mode === 'append') {
+    finalText = original ? `${original}\n\n${injected}` : injected;
+  } else if (settings.mode === 'replace') {
+    const preserveIdeBase = settings.preset === 'custom' ? settings.preserveIdeBase : true;
+    finalText = buildReplaceSystemPrompt(original, injected, preserveIdeBase);
+  }
+  const clone = structuredClone(payload);
+  return rewriteGooglePayload(clone, finalText);
+}
+
 function getSystemPromptFilePath(directory = DEFAULT_CONFIG_DIR) {
   const base = typeof directory === 'string' && directory.trim() ? directory.trim() : DEFAULT_CONFIG_DIR;
   return path.join(base, CAPTURE_FILENAME);
@@ -281,6 +410,8 @@ function collectSystemEntries(payload) {
 }
 
 function extractSystemPromptText(payload) {
+  const google = extractGoogleSystemPromptText(payload);
+  if (google) return google;
   return collectSystemEntries(payload)
     .map(entry => contentToText(entry.content))
     .filter(Boolean)
@@ -482,6 +613,9 @@ function resolvePromptText(settings) {
 function applySystemPrompt(payload, inputSettings = {}, options = {}) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return payload;
   const format = options && typeof options === 'object' ? options.format : undefined;
+  if (isGooglePayload(payload, format)) {
+    return applyGoogleSystemPrompt(payload, inputSettings, options);
+  }
   const settings = normalizeSystemPromptSettings({ ...inputSettings, ...(format ? { format } : {}) });
   if (settings.capture) {
     captureSystemPrompt(payload, settings.directory, settings.captureFile);
@@ -520,6 +654,11 @@ module.exports = {
   ARCHITECT_SYSTEM_PROMPT,
   DEBUGGER_SYSTEM_PROMPT,
   ANTIGRAVITY_FORMATTING_BLOCK,
+  GOOGLE_SYSTEM_DEFAULTS,
+  normalizeGoogleSystemPromptSettings,
+  extractGoogleSystemPromptText,
+  isGooglePayload,
+  applyGoogleSystemPrompt,
   normalizeSystemPromptMode,
   normalizeSystemPromptPreset,
   isKnownSystemPromptPreset,

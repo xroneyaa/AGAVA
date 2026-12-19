@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.0 — 2026-12-19 · AGAVA
+
+### Added
+
+- **Google system prompt override** for built-in Google models in Antigravity (unified Google section, off by default): supports top-level `systemInstruction` / `system_instruction` and nested `request.systemInstruction`, 7 presets + Custom, append/replace, XML-aware IDE base preservation, gzip/deflate/br passthrough, built-in Claude and service request bypass, fail-open on malformed JSON, and `last-system-prompt.txt` capture.
+- **Unslop UI redesign**: neutral graphite/ink surfaces with one restrained theme accent (Purple / Green / Blue), 4px spacing grid, local 16px line SVG icons, sentence-case copy, mono typography for URLs/IDs/logs, and calm micro-interactions with `prefers-reduced-motion` support.
+- Minimal bilingual README (EN / RU) and clean release notes.
+
 ## 1.1.1 — 2026-12-19 · AGAVA
 
 **AGAVA — Antigravity Gateway for API Virtualization & Access**

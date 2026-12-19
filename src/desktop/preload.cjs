@@ -55,6 +55,8 @@ contextBridge.exposeInMainWorld('bridge', {
   openValidationUrl: url => invoke('bridge:open-validation-url', url),
   openSupport: () => invoke('bridge:open-support'),
   openFolder: key => invoke('bridge:open-folder', key),
+  getGoogleSystemPrompt: () => invoke('bridge:google-system-prompt-get'),
+  saveGoogleSystemPrompt: input => invoke('bridge:google-system-prompt-save', input),
   openSystemPromptFile: () => invoke('bridge:open-system-prompt-file'),
   openDocs: () => invoke('bridge:open-docs'),
 });
