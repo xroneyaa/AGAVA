@@ -199,3 +199,37 @@ test('import preflights its result so malformed existing metadata cannot cause a
   assert.throws(() => store.importSafe(document([profile()])), /loopback proxy/);
   assert.deepEqual(fs.readFileSync(store.file), before);
 });
+
+test('transfer exports and imports Anthropic mode and complete system prompt settings without weakening validation', t => {
+  const store = fixture(t);
+  const source = profile({ apiMode: 'anthropic', baseUrl: 'https://api.anthropic.com/v1/messages',
+    systemPromptEnabled: true, systemPromptMode: 'replace', systemPromptPreset: 'custom',
+    systemPromptText: 'Investigate first', preserveIdeBase: false, captureSystemPrompt: true });
+  const exported = exportSafe([source]);
+  assert.equal(exported.profiles[0].apiMode, 'anthropic');
+  assert.equal(exported.profiles[0].baseUrl, 'https://api.anthropic.com/v1');
+  assert.equal(exported.profiles[0].systemPromptEnabled, true);
+  assert.equal(exported.profiles[0].systemPromptMode, 'replace');
+  assert.equal(exported.profiles[0].systemPromptPreset, 'custom');
+  assert.equal(exported.profiles[0].systemPromptText, 'Investigate first');
+  assert.equal(exported.profiles[0].preserveIdeBase, false);
+  assert.equal(exported.profiles[0].preserveIdeContext, false);
+  assert.equal(exported.profiles[0].captureSystemPrompt, true);
+  const imported = importSafe(exported, store).at(-1);
+  assert.equal(imported.apiMode, 'anthropic');
+  assert.equal(imported.systemPromptEnabled, true);
+  assert.equal(imported.systemPromptMode, 'replace');
+  assert.equal(imported.systemPromptPreset, 'custom');
+  assert.equal(imported.systemPromptText, 'Investigate first');
+  assert.equal(imported.preserveIdeBase, false);
+  assert.equal(imported.captureSystemPrompt, true);
+  const builtin = exportSafe([profile({ systemPromptPreset: 'surgical-debugger', preserveIdeBase: false })]);
+  assert.equal(builtin.profiles[0].systemPromptPreset, 'surgical-debugger');
+  assert.equal(builtin.profiles[0].preserveIdeBase, true);
+  const before = fs.readFileSync(store.file);
+  for (const bad of [profile({ preserveIdeBase: 'yes' }), profile({ preserveIdeContext: 'yes' }), profile({ captureSystemPrompt: 1 }),
+    profile({ systemPromptMode: 'bogus' }), profile({ systemPromptPreset: 'invalid' })]) {
+    assert.throws(() => importSafe(document([bad]), store));
+    assert.deepEqual(fs.readFileSync(store.file), before);
+  }
+});

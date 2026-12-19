@@ -10,6 +10,7 @@ const { systemProxy } = require('./system-proxy.cjs');
 const { compressResponsesInput } = require('./turn-guard.cjs');
 const { normalizeCompatFlags, normalizeProviderError } = require('./compat-errors.cjs');
 const { matchesModel, allocateCatalogSlots, mergeCatalog, toChatRequest, toResponsesRequest, fromChatResponse, fromResponsesResponse, StreamTranslator } = require('./protocol.cjs');
+const { anthropicHeaders, toAnthropicRequest, fromAnthropicResponse, AnthropicStreamTranslator } = require('./anthropic-protocol.cjs');
 
 const GOOGLE_CLOUD = 'https://daily-cloudcode-pa.googleapis.com';
 const GOOGLE_GENAI = 'https://generativelanguage.googleapis.com';
@@ -33,6 +34,7 @@ function transportHeaders(source) {
 }
 
 function providerHeaders(model, body) {
+  if (model.apiMode === 'anthropic') return anthropicHeaders(model, body);
   const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
   if (model.apiKey) headers.authorization = `Bearer ${model.apiKey}`;
   for (const [name, value] of Object.entries(model.headers || {})) {
@@ -50,10 +52,21 @@ async function providerRequest(model, nativeBody, stream, signal, relayManager) 
     model = { ...model, ...await relayManager.ensure(model) };
   }
   const { payload: chat, names } = toChatRequest(nativeBody, model, stream);
-  const payload = model.apiMode === 'responses' ? toResponsesRequest(chat) : chat;
-  if (model.apiMode === 'responses') payload.input = compressResponsesInput(payload.input, model.baseUrl);
+  let payload;
+  let operation;
+  if (model.apiMode === 'anthropic') {
+    payload = toAnthropicRequest(chat, model);
+    operation = 'messages';
+  } else if (model.apiMode === 'responses') {
+    payload = toResponsesRequest(chat);
+    payload.input = compressResponsesInput(payload.input, model.baseUrl);
+    operation = 'responses';
+  } else {
+    payload = chat;
+    operation = 'chat/completions';
+  }
   const body = Buffer.from(JSON.stringify(payload));
-  const response = await request(endpoint(model.baseUrl, model.apiMode === 'responses' ? 'responses' : 'chat/completions'), {
+  const response = await request(endpoint(model.baseUrl, operation), {
     method: 'POST', body, headers: providerHeaders(model, body), timeoutMs: model.timeoutMs, signal,
   });
   return { response: response.statusCode >= 200 && response.statusCode < 300 ? decodeStream(response) : response, names };
@@ -87,7 +100,7 @@ async function forwardCustom(model, body, stream, res, controller, relayManager,
       // A healthy response may take much longer than one timeout interval.
       clearTimeout(timeout);
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' });
-      const translator = new StreamTranslator(model.apiMode, names);
+      const translator = model.apiMode === 'anthropic' ? new AnthropicStreamTranslator(names) : new StreamTranslator(model.apiMode, names);
       for await (const event of parseSSE(response)) {
         for (const value of translator.accept(event)) {
           if (!res.write(`data: ${JSON.stringify(envelope(value))}\n\n`)) await once(res, 'drain', { signal: controller.signal });
@@ -101,7 +114,8 @@ async function forwardCustom(model, body, stream, res, controller, relayManager,
       let data;
       try { data = JSON.parse(bytes.toString('utf8')); }
       catch { throw Object.assign(new Error('Provider returned invalid JSON.'), { code: 'EINVALIDPROVIDERJSON' }); }
-      const mapped = model.apiMode === 'responses' ? fromResponsesResponse(data, names) : fromChatResponse(data, names);
+      const mapped = model.apiMode === 'anthropic' ? fromAnthropicResponse(data, names)
+        : model.apiMode === 'responses' ? fromResponsesResponse(data, names) : fromChatResponse(data, names);
       if (stream) {
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
         res.end(`data: ${JSON.stringify(envelope(mapped))}\n\n`);

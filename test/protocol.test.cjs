@@ -362,3 +362,113 @@ test('stream EOF, invalid tool args and text mutation have distinct fixed codes'
   translator.accept({ type: 'response.output_text.delta', output_index: 0, delta: 'Already emitted' });
   assert.throws(() => translator.accept({ type: 'response.output_text.done', output_index: 0, text: 'Changed' }), error => error.code === 'EPROVIDERTEXTMISMATCH');
 });
+
+test('parallel tool calls with image attachments keep all tool results before the image user message', () => {
+  const result = toChatRequest({
+    tools: [{ functionDeclarations: [{ name: 'read_file' }, { name: 'view_file' }] }],
+    contents: [
+      { role: 'user', parts: [{ text: 'Inspect both files' }] },
+      { role: 'model', parts: [
+        { thought: true, text: 'I will inspect both.' },
+        { text: 'Checking both files.' },
+        { functionCall: { id: 'call_a', name: 'read_file', args: { path: 'a.png' } } },
+        { functionCall: { id: 'call_b', name: 'view_file', args: { path: 'b.txt' } } },
+      ] },
+      { role: 'user', parts: [
+        { functionResponse: { id: 'call_a', name: 'read_file', response: { text: 'ok-a' }, parts: [
+          { text: 'caption-a' },
+          { inlineData: { mimeType: 'image/png', data: 'AQID' } },
+        ] } },
+        { functionResponse: { id: 'call_b', name: 'view_file', response: { text: 'ok-b' } } },
+        { text: 'Compare them.' },
+      ] },
+    ],
+  }, model, true);
+  const messages = result.payload.messages;
+  assert.deepEqual(messages.map(m => m.role), ['user', 'assistant', 'tool', 'tool', 'user', 'user']);
+  assert.equal(messages[0].content, 'Inspect both files');
+  assert.equal(messages[1].content, 'Checking both files.');
+  assert.equal(messages[1].reasoning_content, 'I will inspect both.');
+  assert.deepEqual(messages[1].tool_calls.map(c => c.id), ['call_a', 'call_b']);
+  assert.equal(messages[2].role, 'tool');
+  assert.equal(messages[2].tool_call_id, 'call_a');
+  assert.equal(messages[2].content, '{"text":"ok-a"}');
+  assert.equal(messages[3].role, 'tool');
+  assert.equal(messages[3].tool_call_id, 'call_b');
+  assert.equal(messages[3].content, '{"text":"ok-b"}');
+  assert.equal(messages[4].role, 'user');
+  assert.deepEqual(messages[4].content, [
+    { type: 'text', text: 'caption-a' },
+    { type: 'image_url', image_url: { url: 'data:image/png;base64,AQID' } },
+  ]);
+  assert.deepEqual(messages[5], { role: 'user', content: 'Compare them.' });
+});
+
+test('parallel tool calls whose results arrive in separate contents entries keep attachments after all tool messages', () => {
+  const result = toChatRequest({
+    tools: [{ functionDeclarations: [{ name: 'read_file' }] }],
+    contents: [
+      { role: 'user', parts: [{ text: 'Read two images' }] },
+      { role: 'model', parts: [
+        { functionCall: { id: 'call_1', name: 'read_file', args: { file: '1.png' } } },
+        { functionCall: { id: 'call_2', name: 'read_file', args: { file: '2.png' } } },
+      ] },
+      { role: 'user', parts: [
+        { functionResponse: { id: 'call_1', name: 'read_file', response: { text: 'one' }, parts: [
+          { inlineData: { mimeType: 'image/png', data: 'AAAA' } },
+        ] } },
+      ] },
+      { role: 'user', parts: [
+        { functionResponse: { id: 'call_2', name: 'read_file', response: { text: 'two' }, parts: [
+          { inlineData: { mimeType: 'image/png', data: 'BBBB' } },
+        ] } },
+      ] },
+    ],
+  }, model, true);
+  const messages = result.payload.messages;
+  assert.deepEqual(messages.map(m => m.role), ['user', 'assistant', 'tool', 'tool', 'user', 'user']);
+  assert.equal(messages[2].tool_call_id, 'call_1');
+  assert.equal(messages[2].content, '{"text":"one"}');
+  assert.equal(messages[3].tool_call_id, 'call_2');
+  assert.equal(messages[3].content, '{"text":"two"}');
+  assert.deepEqual(messages[4].content, [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }]);
+  assert.deepEqual(messages[5].content, [{ type: 'image_url', image_url: { url: 'data:image/png;base64,BBBB' } }]);
+});
+
+test('incomplete tool history without a matching preceding call fails explicitly with ETOOLHISTORY', () => {
+  const body = {
+    tools: [{ functionDeclarations: [{ name: 'read_file' }] }],
+    contents: [
+      { role: 'user', parts: [{ text: 'Read it' }] },
+      { role: 'user', parts: [{ functionResponse: { id: 'orphan', name: 'read_file', response: { text: 'stale' } } }] },
+    ],
+  };
+  assert.throws(() => toChatRequest(body, model, false), error => error.code === 'ETOOLHISTORY');
+
+  const extraResponse = {
+    tools: [{ functionDeclarations: [{ name: 'read_file' }] }],
+    contents: [
+      { role: 'model', parts: [{ functionCall: { id: 'call_1', name: 'read_file', args: {} } }] },
+      { role: 'user', parts: [{ functionResponse: { id: 'call_1', name: 'read_file', response: { text: 'ok' } } }] },
+      { role: 'user', parts: [{ functionResponse: { id: 'call_1', name: 'read_file', response: { text: 'duplicate' } } }] },
+    ],
+  };
+  assert.throws(() => toChatRequest(extraResponse, model, false), error => error.code === 'ETOOLHISTORY');
+});
+
+test('text before tool calls and truncated stream errors remain intact', () => {
+  const names = new Map([['read_file', 'read_file']]);
+  const translator = new StreamTranslator('chat', names);
+  const textEvents = translator.accept({ choices: [{ delta: { content: 'Checking now.' } }] });
+  assert.equal(textEvents[0].candidates[0].content.parts[0].text, 'Checking now.');
+  const deltaEvents = translator.accept({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_text', function: { name: 'read_file', arguments: '{"path":"a.txt"}' } }] } }] });
+  assert.equal(deltaEvents.length, 0);
+  const final = translator.accept({ choices: [{ delta: { content: 'Done checking.' }, finish_reason: 'tool_calls' }] });
+  assert.equal(final[0].candidates[0].content.parts[0].text, 'Done checking.');
+  assert.deepEqual(final[1].candidates[0].content.parts[0].functionCall, { name: 'read_file', args: { path: 'a.txt' }, id: 'call_text' });
+  translator.end();
+
+  const truncated = new StreamTranslator('chat', names);
+  truncated.accept({ choices: [{ delta: { content: 'Partial text' } }] });
+  assert.throws(() => truncated.end(), error => error.code === 'EPROVIDERTRUNCATED');
+});

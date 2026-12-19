@@ -49,9 +49,11 @@ test('ASAR rewrite is readable by Electron tooling and preserves unpacked files'
   assert.equal(sha256(f.archive), original);
 });
 
-test('Antigravity 2.41.1 layout is supported while other versions stay rejected', async t => {
+test('Antigravity 2.41.1 layout is verified while untested versions require CAUTION confirmation', async t => {
   const supported = await fixture(t, '2.41.1');
   assert.equal(inspect(supported.install).supported, true);
+  assert.equal(inspect(supported.install).verifiedVersion, true);
+  assert.equal(inspect(supported.install).untestedVersion, false);
   const plan = prepare(supported.install, { stageRoot: path.join(supported.root, 'stage') });
   const staged = parseArchive(path.join(plan.directory, 'app.asar'));
   assert.match(readEntry(staged, 'dist/languageServer.js').toString(), new RegExp(`antigravity-openai-bridge:${RUNTIME_VERSION.replace(/\./g, '\\.')}`));
@@ -60,9 +62,36 @@ test('Antigravity 2.41.1 layout is supported while other versions stay rejected'
   restore(supported.install, { runningCheck: () => false });
   assert.equal(inspect(supported.install).bridgeVersion, null);
 
-  const unsupported = await fixture(t, '2.41.0');
-  assert.equal(inspect(unsupported.install).supported, false);
-  assert.throws(() => prepare(unsupported.install, { stageRoot: path.join(unsupported.root, 'stage') }), /2\.39\.0 and 2\.41\.1/);
+  const untested = await fixture(t, '2.41.0');
+  const info = inspect(untested.install);
+  assert.equal(info.supported, true);
+  assert.equal(info.verifiedVersion, false);
+  assert.equal(info.untestedVersion, true);
+  assert.equal(info.requiresConfirmation, true);
+  assert.throws(() => prepare(untested.install, { stageRoot: path.join(untested.root, 'stage') }), /2\.39\.0 and 2\.41\.1|allowUntestedVersion/);
+  const untestedPlan = prepare(untested.install, { stageRoot: path.join(untested.root, 'stage'), allowUntestedVersion: true });
+  assert.equal(untestedPlan.untestedVersion, true);
+  assert.equal(untestedPlan.allowUntestedVersion, true);
+  assert.throws(() => apply(untestedPlan.directory, { runningCheck: () => false }), /allowUntestedVersion/);
+  const untestedOriginalSha = sha256(untested.archive);
+  const receipt = apply(untestedPlan.directory, { runningCheck: () => false, allowUntestedVersion: true });
+  assert.equal(sha256(receipt.backupDir + '/app.asar'), untestedOriginalSha);
+  assert.equal(inspect(untested.install).bridgeVersion, RUNTIME_VERSION);
+  restore(untested.install, { runningCheck: () => false });
+  assert.equal(inspect(untested.install).bridgeVersion, null);
+});
+
+test('incompatible module layout is rejected with a clear error even with allowUntestedVersion', async t => {
+  const f = await fixture(t, '2.50.0');
+  const { rewriteArchive } = require('../src/core/asar.cjs');
+  const broken = path.join(f.root, 'broken.asar');
+  rewriteArchive(f.archive, broken, { 'dist/languageServer.js': 'class LanguageServer { start() {} }\n' });
+  fs.copyFileSync(broken, f.archive);
+  const info = inspect(f.install);
+  assert.equal(info.supported, false);
+  assert.equal(info.layoutSupported, false);
+  assert.match(info.layoutError, /startLanguageServer/);
+  assert.throws(() => prepare(f.install, { stageRoot: path.join(f.root, 'stage'), allowUntestedVersion: true }), /required module layout anchors/);
 });
 
 test('archive operations bypass Electron asar-aware fs interception', async t => {
@@ -135,7 +164,7 @@ test('restore refuses to overwrite external application modifications', async t 
   assert.equal(sha256(f.archive), changed);
 });
 
-for (const legacy of ['0.1.0', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.1.7', '0.1.8', '0.2.0']) test(`a ${legacy} installation prepares its update from a checksum-verified original backup`, async t => {
+for (const legacy of ['0.1.0', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.1.7', '0.1.8', '0.2.0', '1.0.0']) test(`a ${legacy} installation prepares its update from a checksum-verified original backup`, async t => {
   const f = await fixture(t);
   const originalSha = sha256(f.archive);
   const legacyDirectory = path.join(f.install, 'resources', `openai-bridge-backup-${originalSha.slice(0, 16)}`);

@@ -135,20 +135,32 @@ async function nativeSmoke() {
       check(typeof require === 'undefined' && typeof process === 'undefined', 'Node leaked to renderer');
       check(!$('#empty').hidden && $$('.profile-card').length === 0, 'Expected empty initial state');
       check(document.documentElement.lang === 'ru', 'Russian must be default');
-      check($('#app-version').textContent === 'v0.2.2', 'Expected real release version');
+      check($('#app-version').textContent === 'v1.1.0', 'Expected real release version');
       return await bridge.initial();`);
     assert.deepEqual(initial.profiles, []); assert.deepEqual(initial.customPresets, []); assert.equal(initial.installDir, '');
-    assert.equal(initial.version, '0.2.2'); assert.equal(initial.secureStorage, true);
+    assert.equal(initial.version, '1.1.0'); assert.equal(initial.secureStorage, true);
     assert.equal(fs.existsSync(CONFIG_DIR), false);
     pass('Native preload and authenticated main-frame IPC load an empty fixture without config writes or Node exposure');
-    const screenshot = async name => {
+    const screenshot = async (name, selector) => {
       evidence.screenshotStates ||= {};
       evidence.screenshotStates[name] = await dom(`await idle();
         document.activeElement?.blur();
+        if (${JSON.stringify(selector || null)}) {
+          await new Promise(resolve => requestAnimationFrame(resolve));
+          $(${JSON.stringify(selector || null)}).scrollIntoView({ behavior: 'instant', block: 'center' });
+        }
         const state = { busy: document.body.getAttribute('aria-busy'), dialog: $('#profile-dialog').open,
           disabled: $('#save-profile').disabled, modelDetails: $('.model-details')?.open, dimensions: [innerWidth, innerHeight] };
         document.body.getBoundingClientRect();
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        if (${JSON.stringify(selector || null)}) {
+          const node = $(${JSON.stringify(selector || null)});
+          const bounds = node.getBoundingClientRect();
+          const footer = $('.dialog-footer').getBoundingClientRect();
+          state.target = { top: bounds.top, bottom: bounds.bottom, height: bounds.height, footer: footer.top,
+            scrollTop: $('#profile-dialog').scrollTop };
+          check(bounds.height > 0 && bounds.top >= 0 && bounds.bottom <= footer.top, 'Screenshot target outside visible dialog area');
+        }
         return state;`);
       assert.equal(evidence.screenshotStates[name].busy, null);
       assert.equal(evidence.screenshotStates[name].disabled, false);
@@ -163,6 +175,14 @@ async function nativeSmoke() {
       input('.parameter-mode', 'manual'); input('.context-window', '64000'); input('.output-tokens', '7000');
       input('.temperature', '0'); input('.top-p', '0'); input('.reasoning-effort', 'high'); input('.token-parameter', 'max_completion_tokens');
       input('.supports-images', true); input('#api-key', 'SMOKE-SYNTHETIC-ONLY');
+      check(!$('.early-compaction').checked && $('.compaction-percent').disabled, 'Early compaction must default off with a disabled slider');
+      check($('.compaction-percent').min === '50' && $('.compaction-percent').max === '95' && $('.compaction-percent').step === '1', 'Slider bounds');
+      check($('.compaction-percent').closest('label').control === $('.compaction-percent'), 'Slider label association');
+      input('.early-compaction', true, 'change');
+      check(!$('.compaction-percent').disabled && $('.compaction-percent').value === '70', 'Default slider state');
+      input('.compaction-percent', '50'); check($('.compaction-percent-value').textContent === '50%', 'Slider minimum label');
+      input('.compaction-percent', '95'); check($('.compaction-percent-value').textContent === '95%', 'Slider maximum label');
+      input('.compaction-percent', '85');
       input('#custom-headers', '{"X-Smoke-Fixture":"synthetic-only"}');
       $('#editor-tab-connection').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
       check($('#editor-tab-models').getAttribute('aria-selected') === 'true' && document.activeElement.id === 'editor-tab-models', 'Arrow tab semantics');
@@ -189,6 +209,7 @@ async function nativeSmoke() {
     pass('RU/EN draft retention, keyboard tabs, token validation, secret-free smart preview and safe saved preset use real IPC');
     await dom(`$('#form-error').hidden = true; $('#editor-tab-models').click(); $('.model-details').open = true; $('#editor-tab-models').scrollIntoView({ block: 'start' });`);
     await screenshot('editor-en');
+    await screenshot('early-compaction-en', '.compaction-percent');
     await dom(`$('#profile-form').requestSubmit(); await idle();
       check(!$('#profile-dialog').open && $$('.profile-card').length === 1, 'Profile save failed');
       check($('#api-key').value === '' && $('#custom-headers').value === '', 'Secrets not cleared from editor');`);
@@ -196,6 +217,8 @@ async function nativeSmoke() {
     assert.equal(saved.name, 'Synthetic Example Provider'); assert.equal(saved.baseUrl, 'https://example.invalid/v1');
     assert.equal(saved.models[0].temperature, 0); assert.equal(saved.models[0].topP, 0); assert.equal(saved.models[0].parameterMode, 'manual');
     assert.equal(saved.models[0].contextWindow, 64000); assert.equal(saved.models[0].maxOutputTokens, 7000); assert.equal(saved.models[0].reasoningEffort, 'high');
+    assert.equal(saved.models[0].earlyCompaction, true);
+    assert.equal(saved.models[0].compactionPercent, 85);
     const ids = { provider: saved.id, model: saved.models[0].id, slot: saved.models[0].slot };
     const configText = fs.readFileSync(path.join(CONFIG_DIR, 'config.json'), 'utf8');
     assert.doesNotMatch(configText, /SMOKE-SYNTHETIC-ONLY|synthetic-only/);
@@ -210,7 +233,22 @@ async function nativeSmoke() {
     saved = await dom('return (await bridge.initial()).profiles[0];');
     assert.deepEqual({ provider: saved.id, model: saved.models[0].id, slot: saved.models[0].slot }, ids);
     assert.equal(saved.models[0].temperature, 0); assert.equal(saved.models[0].topP, 0); assert.equal(saved.models[0].maxOutputTokens, 7000);
+    assert.equal(saved.models[0].earlyCompaction, true);
+    assert.equal(saved.models[0].compactionPercent, 85);
     pass('Edit/save roundtrip preserves saved IDs/slots, manual settings and encrypted credentials');
+    await dom(`$('.card-actions').children[1].click();
+      check($('.early-compaction').checked && $('.compaction-percent').value === '85', 'Slider value not restored');
+      input('.early-compaction', false, 'change');
+      check($('.compaction-percent').disabled && $('.compaction-percent').value === '85', 'Disabled slider lost percentage');
+      $('#profile-form').requestSubmit(); await idle();
+      check(!$('#profile-dialog').open, 'Opt-out save failed');`);
+    saved = await dom('return (await bridge.initial()).profiles[0];');
+    assert.equal(saved.models[0].earlyCompaction, false);
+    assert.equal(saved.models[0].compactionPercent, 85);
+    await dom(`$('.card-actions').children[1].click();
+      check(!$('.early-compaction').checked && $('.compaction-percent').disabled && $('.compaction-percent').value === '85', 'Opt-out did not roundtrip');
+      $('#cancel-editor').click();`);
+    pass('Native slider covers 50–95%, preserves the selected percentage, and remains disabled after saved opt-out');
     await dom(`$('#notice').hidden = true; $('[data-page="providers"]').click(); window.scrollTo(0, 0);`);
     await screenshot('providers-en');
     await dom(`$('[data-page="diagnostics"]').click();

@@ -1,5 +1,140 @@
 # Changelog
 
+## 1.1.0 — 2026-12-19 · AGAVA
+
+**AGAVA — Antigravity Gateway for API Virtualization & Access**
+([xroneyaa/AGAVA](https://github.com/xroneyaa/AGAVA)). Release assets:
+`AGAVA-1.1.0-windows-x64.exe`, `AGAVA-1.1.0-source.zip` and `SHA256SUMS.txt`.
+
+### Added
+
+- **7 built-in system prompt presets + Custom** with full RU/EN localization:
+  `uncensored` (Uncensored / Raw), `opencode` (OpenCode Style), `minimal`
+  (Minimal / Zero-Fluff), `surgical-debugger` (Surgical Debugger), `reverse-debug`
+  (Reverse Engineering / Deep Debug), `autonomous` (Autonomous Runner), `architect`
+  (Architect / Safe Refactor) and editable `custom`. Legacy `debugger` is accepted as
+  an alias for `surgical-debugger`.
+- **Exact Antigravity XML prompt handling** in `src/core/system-prompt.cjs`:
+  `replace` with `preserveIdeBase: true` strips only `<identity>`, `<guidelines>` and
+  `<communication_style>` (case-insensitive, multiline), prepends the selected text
+  plus a short Antigravity formatting block (`[file.ext](file:///path)` links and
+  KaTeX only for formulas), and preserves all remaining XML blocks (`<artifacts>`,
+  `<conversation_transcript>`, `<slash_commands>`, `<messaging>`, `<subagents>`,
+  `<skills>`, `<featured_plugins>`, `<user_information>`, `<workspace>`, `<rules>`,
+  `<environment>`, `<memories>` and others). Non-XML prompts fall back to prepending
+  the replacement safely instead of overwriting them.
+- **Raw replacement mode** (`preserveIdeBase: false`) for `custom` only: replaces
+  `system` / `instructions` strictly with the user text and appends nothing.
+- **Unified `preserveIdeBase` checkbox** in the profile editor (enabled only for
+  Custom in replace mode; built-in presets always preserve the IDE base). Legacy
+  `preserveIdeContext` and `preserveIdeToolsPrompt` fields map to `preserveIdeBase`
+  (default `true`) across config, transfer and relay settings.
+- **Explicit verified version label** (`stateVerified` RU/EN) for Antigravity
+  `2.39.0` / `2.41.1`; other versions with compatible anchors continue to show the
+  CAUTION warning and confirmation checkbox unlocking Prepare/Install.
+- Direct upgrade support from installed `1.0.0` runtime in addition to earlier
+  recognized versions.
+
+### Compatibility and documentation
+
+- Updated README, usage guide and NOTICE for version 1.1.0, Anthropic Messages API,
+  7 system prompt presets, XML-aware prompt replacement and CAUTION installation.
+- Repository links and metadata point to `https://github.com/xroneyaa/AGAVA`.
+- Existing OpenAI Chat, OpenAI Responses, Anthropic Messages, parallel tool-call
+  ordering fix, proxy/DNS/OAuth/watchdog, Material You themes, CSP and legacy
+  `%APPDATA%` paths remain unchanged.
+
+## 1.0.0 — 2026-12-17 · AGAVA
+
+**AGAVA — Antigravity Gateway for API Virtualization & Access**
+([seidk3k/AGAVA](https://github.com/seidk3k/AGAVA)). This release consolidates the
+previously unpublished 0.2.3 development work; 0.2.3 was not a separate public
+release. The entries below remain historical records, not current branding.
+
+### Added
+
+- AGAVA name, application icon and release assets:
+  `AGAVA-1.0.0-windows-x64.exe`, `AGAVA-1.0.0-source.zip`, and `SHA256SUMS.txt`.
+  Windows portable builds remain unsigned; icon/version metadata is not a digital
+  signature. The source ZIP uses an allowlist without user profiles, secrets,
+  installed Google archives, executable builds or downloaded toolchains.
+- Global dark **Material You-inspired** Purple, Green and Blue manager themes,
+  alongside the Russian/English interface. Purple is the default. Theme choice
+  is stored in `manager-preferences.json`; loading preferences or changing theme
+  does not migrate/rewrite provider profiles, credentials or routes.
+- Experimental per-model **Early context compaction**, off by default, with a
+  **50–95%** checkpoint-budget slider (step 1%, default 70%). It asks the native
+  checkpointer to use the selected share of the configured context window
+  (rounded down, minimum 4096) and local estimates rather than provider-reported
+  usage. Summary/checkpoint reserves follow the reduced budget. The effective
+  budget must be strictly greater than maximum output; invalid combinations are
+  rejected without silent adjustments.
+- Optional **system prompt override** in the local relay for OpenAI Chat,
+  OpenAI Responses and Anthropic Messages: explicit `systemPromptEnabled` checkbox,
+  `append` / `replace` modes (legacy `off` remains compatible), presets **OpenCode
+  Style**, **Minimal / Direct**, **Deep Debugger** and **Custom** applied with an
+  «Apply preset» button, IDE environment context preservation in replace mode, and
+  optional capture of the last incoming system prompt to `last-system-prompt.txt`
+  (without API keys or chat messages). Profile fields default safely for older
+  profiles and round-trip through safe export/import and custom presets.
+- **Anthropic Messages API (`/v1/messages`)** as a third protocol mode alongside Chat
+  Completions and Responses: `x-api-key` + `anthropic-version: 2023-06-01` headers,
+  top-level `system`, safe default `max_tokens`, messages/images/`tool_use`/`tool_result`
+  ordering, Anthropic `tools` conversion, non-stream and SSE translation (including
+  thinking, parallel tool calls, usage and errors with preserved HTTP status),
+  diagnostics and provider preset.
+- **Parallel tool-call ordering fix**: all `tool` results in a parallel group are
+  emitted consecutively before image attachments (`user(image)`), preserving text,
+  reasoning, tool call IDs and images. Incomplete tool histories fail explicitly
+  with `ETOOLHISTORY`.
+- Preserve explicit compaction opt-in and percentage across edit/save, model
+  modes, Autofill, Smart setup, duplication, safe import/export and reusable
+  presets. Legacy reads do not migrate settings; the disabled checkbox leaves
+  the slider inactive and its saved percentage has no effect.
+- Concise AGAVA README and a [detailed usage reference](docs/usage.md) covering
+  providers, DeepSeek, relay routes, migration, diagnostics and safety boundaries.
+- Document source and packed native Electron smoke commands with disposable
+  synthetic data, distinct from fixture checks and manual live-provider testing.
+
+### Compatibility and upgrade
+
+- Verified target Antigravity **App 2.39.0 / 2.41.1, Windows x64**. Other
+  App versions with compatible `app.asar` module anchors are supported at the
+  user's own risk after an explicit **CAUTION** confirmation (`allowUntestedVersion:
+  true`) and still receive an original backup; missing anchors produce a clear
+  layout error. The older VS Code-based IDE remains unsupported.
+- Keep `~/.antigravity-openai-bridge`, existing encrypted keys and internal
+  `antigravity-openai-bridge` / `openai-bridge` identifiers for backward
+  compatibility. Rebranding does not move, clear or migrate provider data.
+- Recognize the previous 0.2.3 runtime in addition to the existing upgrade list.
+  A direct update still requires a recognized version, a matching verified
+  original backup and a closed Antigravity. The new manager alone does not update
+  an installed runtime: prepare again, close Antigravity manually, check, install,
+  restart, then start a new conversation for the compaction setting.
+- Preserve DeepSeek streaming/tool/reasoning fixes and existing provider/relay
+  error handling. Compaction only changes native checkpoint metadata; ordinary
+  provider payloads, configured context/output limits, reasoning and routes stay
+  intact. No automatic Continue, generation replay or UI-driven `/compact`.
+- Legacy Python relays, port-17890 connections and Windows scheduled tasks remain
+  untouched. Migrate an authorized connection explicitly using its real upstream,
+  then enable the built-in relay, save and restart Antigravity.
+- No access, region, OAuth, identity, quota, permission or TLS bypass. 401/403/429
+  stop the request/diagnostic without retry or alternate route/protocol/key/provider.
+  The optional OpenCode compatibility header remains off by default and is only
+  for providers that explicitly authorize that client, never evasion of a denial.
+
+### Limitations
+
+- Early compaction is an opt-in mitigation, **not a diagnosed fix for Omni** or
+  every `Agent execution terminated due to error`. No real Omni session has been
+  tested for this feature. Native estimates and trigger semantics are approximate;
+  compaction may cost API credits, add latency and lose detail. Oversized requests,
+  incorrect gateway limits, unsupported parameters and network/tool failures can
+  still fail.
+- Offline fixtures and native smoke do not prove a successful manual installation,
+  restart, sign-in or live-provider session. Supported version/layout checks and
+  original-backup verification remain required.
+
 ## 0.2.2 — 2026-12-17 · unofficial seidk3k fork
 
 Local release of the seidk3k community fork (based on the 0.2.0 changes below).

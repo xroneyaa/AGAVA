@@ -2,6 +2,7 @@
 
 const { normalizeBaseUrl, validateModel, validateRelay, validateUpstreamDns, validateConnectTarget } = require('./config.cjs');
 const { redactUpstreamProxy } = require('./upstream-proxy.cjs');
+const { normalizeSystemPromptSettings, isKnownSystemPromptPreset, normalizeSystemPromptPreset } = require('./system-prompt.cjs');
 
 const FORMAT = 'antigravity-bridge-profiles';
 const VERSION = 1;
@@ -56,6 +57,8 @@ function projectModel(input) {
     label: input.label === undefined ? undefined : safeText(input.label, 'Model label', 120),
     contextWindow: input.contextWindow,
     maxOutputTokens: input.maxOutputTokens,
+    earlyCompaction: input.earlyCompaction,
+    compactionPercent: input.compactionPercent,
     reasoningEffort: input.reasoningEffort,
     tokenParameter: input.tokenParameter,
     parameterMode: input.parameterMode,
@@ -71,11 +74,36 @@ function projectModel(input) {
 
 function projectProfile(input) {
   record(input, 'Profile settings');
-  const apiMode = input.apiMode ?? 'chat';
-  if (!['chat', 'responses'].includes(apiMode)) throw new Error('Invalid API mode.');
+  const rawApiMode = input.apiMode ?? 'chat';
+  const apiMode = rawApiMode === 'anthropic-messages' ? 'anthropic' : rawApiMode;
+  if (!['chat', 'responses', 'anthropic'].includes(apiMode)) throw new Error('Invalid API mode.');
   if (!Array.isArray(input.models) || input.models.length === 0 || input.models.length > 200) {
     throw new Error('A shared profile must contain from 1 to 200 models.');
   }
+  if (input.systemPromptMode !== undefined && !['off', 'append', 'replace'].includes(input.systemPromptMode)) {
+    throw new Error('Invalid system prompt mode.');
+  }
+  if (input.systemPromptPreset !== undefined && !isKnownSystemPromptPreset(input.systemPromptPreset)) {
+    throw new Error('Invalid system prompt preset.');
+  }
+  const systemPromptText = input.systemPromptText === undefined ? '' : input.systemPromptText;
+  if (typeof systemPromptText !== 'string' || systemPromptText.length > 200000) throw new Error('Invalid system prompt text.');
+  const systemPromptEnabled = safeBoolean(input.systemPromptEnabled,
+    input.systemPromptMode === 'append' || input.systemPromptMode === 'replace', 'Enable system prompt');
+  const preserveSource = input.preserveIdeBase !== undefined ? input.preserveIdeBase
+    : input.preserveIdeContext !== undefined ? input.preserveIdeContext
+      : input.preserveIdeToolsPrompt !== undefined ? input.preserveIdeToolsPrompt : true;
+  const preserveIdeBase = safeBoolean(preserveSource, true, 'Preserve IDE context / Preserve IDE base');
+  const captureSystemPrompt = safeBoolean(input.captureSystemPrompt, false, 'Capture system prompt');
+  const systemPromptPreset = normalizeSystemPromptPreset(input.systemPromptPreset);
+  const prompt = normalizeSystemPromptSettings({
+    enabled: input.systemPromptEnabled === undefined ? systemPromptEnabled : input.systemPromptEnabled,
+    mode: input.systemPromptMode,
+    preset: systemPromptPreset,
+    text: systemPromptText,
+    preserveIdeBase: systemPromptPreset === 'custom' ? preserveIdeBase : true,
+    capture: captureSystemPrompt,
+  });
   return {
     name: safeText(input.name, 'Profile name', 100),
     baseUrl: safeBaseUrl(input.baseUrl),
@@ -88,6 +116,13 @@ function projectProfile(input) {
     upstreamDns: validateUpstreamDns(input.upstreamDns),
     connectTarget: validateConnectTarget(input.connectTarget),
     timeoutMs: safeTimeout(input.timeoutMs),
+    systemPromptEnabled: prompt.enabled,
+    systemPromptMode: prompt.mode,
+    systemPromptPreset: prompt.preset,
+    systemPromptText: prompt.text,
+    preserveIdeBase: prompt.preserveIdeBase,
+    preserveIdeContext: prompt.preserveIdeBase,
+    captureSystemPrompt: prompt.capture,
     // validateRelay has a strict output whitelist and only accepts loopback
     // proxy URLs without credentials, path identifiers, query or fragment.
     relay: validateRelay(input.relay),

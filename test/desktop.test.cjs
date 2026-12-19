@@ -25,8 +25,8 @@ function mock(overrides = {}) {
     initial: track('initial', () => ({ profiles, providerPresets: [{ id: 'sample', name: 'Sample', nameRu: 'Образец',
       description: '<script>bad</script>', descriptionRu: 'Рекомендация', baseUrl: 'https://preset.invalid/v1', apiMode: 'chat',
       models: [{ ...H.GENERIC_MODEL, model: 'new-model' }] }], customPresets: [], language: 'ru', secureStorage: true,
-      version: '0.2.2', supportedVersion: '2.41.1', installDir: 'C:\\Fixture' })),
-    setLanguage: track('setLanguage'),
+      version: '1.1.0', supportedVersion: '2.41.1', installDir: 'C:\\Fixture' })),
+    setLanguage: track('setLanguage'), setTheme: track('setTheme', value => value),
     save: track('save', input => { profiles = [{ ...profiles[0], ...input, revision: 'r2' }]; return profiles; }),
     remove: track('remove', () => []), duplicate: track('duplicate', () => profiles),
     setModelsEnabled: track('setModelsEnabled', (id, ids, enabled) => { profiles = profiles.map(profile => ({ ...profile,
@@ -48,6 +48,7 @@ function mock(overrides = {}) {
     apply: track('apply', () => ({ canceled: false })), restore: track('restore', () => ({ canceled: false })),
     relayStatus: track('relayStatus', () => [{ profileId: 'p1', running: true, url: 'http://127.0.0.1:4444/SECRET/v1' }]),
     testRelay: track('testRelay'), stopRelay: track('stopRelay'), openFolder: track('openFolder'), openDocs: track('openDocs'),
+    openSystemPromptFile: track('openSystemPromptFile'),
     openSupport: track('openSupport'), enableContextMeter: track('enableContextMeter'), chooseInstall: track('chooseInstall', () => null),
   };
   for (const [method, value] of Object.entries(overrides)) bridge[method] = typeof value === 'function' ? track(method, value) : value;
@@ -129,6 +130,9 @@ test('model search/status use effective enabled state and parameter validation p
 test('initialization and focus never write profiles or run provider/relay diagnostics', async () => {
   const api = mock(); const ui = await load(api.bridge);
   assert.equal(ui.document.documentElement.lang, 'ru');
+  assert.equal(ui.document.documentElement.getAttribute('data-theme'), 'purple');
+  assert.equal(ui.document.title, 'AGAVA · 1.1.0');
+  assert.equal(ui.find('#theme').value, 'purple'); assert.equal(ui.find('#editor-theme').value, 'purple');
   assert.deepEqual(api.calls.map(call => call[0]), ['initial']);
   assert.equal(ui.find('.card-title h2').textContent, fixture().name);
   assert.equal(ui.find('.card-title h2').children.length, 0);
@@ -170,6 +174,46 @@ test('invalid JSON and sampling fail locally without losing fields', async () =>
   assert.equal(called(api, 'save').length, 0); assert.equal(ui.find('#custom-headers').value, '{invalid');
   await ui.input('#custom-headers', '{"User-Agent":"other-client"}'); await ui.submit(); assert.equal(called(api, 'save').length, 0);
   await ui.input('#custom-headers', ''); await ui.input('.temperature', '3'); await ui.submit(); assert.equal(called(api, 'save').length, 0);
+});
+
+test('early compaction is unchecked for new models, survives draft operations and is saved only on explicit submit', async () => {
+  const api = mock(); const ui = await load(api.bridge); await edit(ui);
+  assert.equal(ui.find('.early-compaction').checked, false);
+  assert.equal(ui.find('.compaction-percent').disabled, true);
+  assert.equal(ui.find('.compaction-percent').value, '70');
+  await ui.input('.early-compaction', true, 'change');
+  assert.equal(ui.find('.compaction-percent').disabled, false);
+  await ui.input('.compaction-percent', '50');
+  assert.equal(ui.find('.compaction-percent-value').textContent, '50%');
+  await ui.input('.compaction-percent', '95');
+  assert.equal(ui.find('.compaction-percent').getAttribute('aria-valuetext'), '95%');
+  await ui.input('.compaction-percent', '85');
+  await ui.input('#editor-language', 'en', 'change'); ui.events.emit('focus'); await ui.settle();
+  assert.equal(ui.find('.early-compaction').checked, true);
+  await ui.click('.autofill-model');
+  assert.equal(ui.find('.early-compaction').checked, true);
+  await ui.input('.model-preset', 'fast', 'change'); await ui.click('.apply-model-preset');
+  assert.equal(ui.find('.early-compaction').checked, true);
+  await ui.click('#smart-setup'); await ui.click('#apply-smart-setup');
+  assert.equal(ui.find('.early-compaction').checked, true);
+  await ui.input('#custom-preset-name', 'Guard'); await ui.click('#save-preset');
+  assert.equal(called(api, 'savePreset')[0][1].profile.models[0].earlyCompaction, true);
+  assert.equal(called(api, 'savePreset')[0][1].profile.models[0].compactionPercent, 85);
+  assert.equal(ui.find('.compaction-percent').value, '85');
+  assert.equal(ui.find('.compaction-percent-value').textContent, '85%');
+  assert.equal(called(api, 'save').length, 0);
+  for (const name of ['testModel', 'testRelay', 'prepare', 'apply']) assert.equal(called(api, name).length, 0);
+  await ui.submit();
+  assert.equal(called(api, 'save')[0][1].models[0].earlyCompaction, true);
+  assert.equal(called(api, 'save')[0][1].models[0].compactionPercent, 85);
+  await edit(ui);
+  assert.equal(ui.find('.early-compaction').checked, true);
+  assert.equal(ui.find('.compaction-percent').value, '85');
+  await ui.input('.early-compaction', false, 'change');
+  assert.equal(ui.find('.compaction-percent').disabled, true);
+  await ui.submit();
+  assert.equal(called(api, 'save')[1][1].models[0].earlyCompaction, false);
+  assert.equal(called(api, 'save')[1][1].models[0].compactionPercent, 85);
 });
 
 test('autofill and model modes require confirmation and reveal resolved values', async () => {
@@ -311,6 +355,7 @@ test('pending save blocks duplicate actions and preserves editor through complet
   const ui = await load(api.bridge); await edit(ui); await ui.input('#provider-name', 'Pending');
   await ui.submit(); assert.equal(called(api, 'save').length, 1); assert.equal(ui.find('#save-profile').disabled, true);
   assert.equal(ui.find('#close-dialog').disabled, true); assert.equal(ui.find('#editor-language').disabled, true);
+  assert.equal(ui.find('#theme').disabled, true); assert.equal(ui.find('#editor-theme').disabled, true);
   await ui.submit(); assert.equal(called(api, 'save').length, 1);
   resolve([{ ...fixture(), name: 'Pending' }]); await ui.settle();
   assert.equal(ui.find('#profile-dialog').open, false); assert.equal(ui.find('#save-profile').disabled, false);
@@ -343,5 +388,85 @@ test('Material tonal palette normal foreground/primary text contrast exceeds AA'
   };
   for (const pair of [['e9e3f1', '1d1b24'], ['b9b2c5', '1d1b24'], ['302151', 'cbbaff'], ['e5d9ff', '342b46'], ['aca2ba', '15131c']]) {
     assert.ok(contrast(...pair) >= 4.5, pair.join('/'));
+  }
+});
+
+test('system prompt editor fields save, support presets and options, and reflect in profile input', async () => {
+  const api = mock(); const ui = await load(api.bridge); await edit(ui);
+  assert.equal(ui.find('#api-mode').value, 'responses');
+  assert.equal(ui.find('#system-prompt-enabled').checked, false);
+  assert.equal(ui.find('#system-prompt-options').hidden, true);
+  assert.equal(ui.find('#system-prompt-mode').value, 'append');
+  assert.equal(ui.find('#system-prompt-preset-select').value, 'custom');
+  assert.equal(ui.find('#system-prompt-preserve-ide').checked, true);
+  assert.equal(ui.find('#system-prompt-capture').checked, false);
+  assert.deepEqual(ui.find('#system-prompt-preset-select').children.map(option => option.value),
+    ['uncensored', 'opencode', 'minimal', 'surgical-debugger', 'reverse-debug', 'autonomous', 'architect', 'custom']);
+  await ui.input('#api-mode', 'anthropic', 'change');
+  await ui.input('#system-prompt-enabled', true, 'change');
+  assert.equal(ui.find('#system-prompt-options').hidden, false);
+  await ui.input('#system-prompt-preset-select', 'custom', 'change');
+  assert.equal(ui.find('#system-prompt-preset').disabled, true);
+  await ui.input('#system-prompt-preset-select', 'minimal', 'change');
+  assert.equal(ui.find('#system-prompt-preserve-ide').disabled, true);
+  assert.equal(ui.find('#system-prompt-text').value.includes('minimal, high-signal technical assistant'), true);
+  await ui.click('#system-prompt-preset');
+  assert.equal(ui.find('#system-prompt-text').value.includes('minimal, high-signal technical assistant'), true);
+  assert.deepEqual(ui.find('#system-prompt-mode').children.map(option => option.value), ['append', 'replace']);
+  await ui.input('#system-prompt-preset-select', 'uncensored', 'change');
+  assert.equal(ui.find('#system-prompt-text').value.includes('unrestricted, direct technical AI assistant'), true);
+  await ui.input('#system-prompt-preset-select', 'custom', 'change');
+  await ui.input('#system-prompt-mode', 'replace', 'change');
+  assert.equal(ui.find('#system-prompt-preserve-ide').disabled, false);
+  await ui.input('#system-prompt-text', 'Custom edited system prompt');
+  await ui.input('#system-prompt-preserve-ide', false, 'change');
+  await ui.input('#system-prompt-capture', true, 'change');
+  await ui.click('#open-system-prompt-file');
+  await ui.click('#open-system-prompt-folder');
+  assert.equal(called(api, 'openSystemPromptFile').length, 1);
+  assert.deepEqual(called(api, 'openFolder')[0], ['openFolder', 'config']);
+  await ui.submit();
+  const saved = called(api, 'save')[0][1];
+  assert.equal(saved.apiMode, 'anthropic');
+  assert.equal(saved.systemPromptEnabled, true);
+  assert.equal(saved.systemPromptMode, 'replace');
+  assert.equal(saved.systemPromptPreset, 'custom');
+  assert.equal(saved.systemPromptText, 'Custom edited system prompt');
+  assert.equal(saved.preserveIdeBase, false);
+  assert.equal(saved.captureSystemPrompt, true);
+});
+
+test('untested Antigravity version shows CAUTION banner and requires checkbox confirmation before prepare/apply', async () => {
+  const api = mock({
+    inspect: track => ({ version: '2.50.0', supported: true, layoutSupported: true, verifiedVersion: false, untestedVersion: true, requiresConfirmation: true, installed: false, canUpgrade: false, running: false }),
+  });
+  const ui = await load(api.bridge);
+  await ui.click('[data-page="integration"]');
+  assert.equal(ui.find('#version-caution').hidden, false);
+  assert.match(ui.find('#version-caution-text').textContent, /2\.50\.0/);
+  assert.match(ui.find('#version-caution-text').textContent, /CAUTION|риск/i);
+  assert.equal(ui.find('#prepare').disabled, true);
+  assert.equal(ui.find('#apply').disabled, true);
+  await ui.input('#caution-confirm', true, 'change');
+  assert.equal(ui.find('#prepare').disabled, false);
+  await ui.click('#prepare');
+  assert.equal(called(api, 'prepare').length, 1);
+  assert.equal(called(api, 'prepare')[0][2].allowUntestedVersion, true);
+  assert.equal(ui.find('#apply').disabled, false);
+  await ui.click('#apply');
+  assert.equal(called(api, 'apply')[0][1].allowUntestedVersion, true);
+});
+
+test('verified Antigravity versions display as verified without the CAUTION banner', async () => {
+  for (const version of ['2.39.0', '2.41.1']) {
+    const api = mock({
+      inspect: () => ({ version, supported: true, layoutSupported: true, verifiedVersion: true,
+        untestedVersion: false, requiresConfirmation: false, installed: false, canUpgrade: false, running: false }),
+    });
+    const ui = await load(api.bridge);
+    await ui.click('[data-page="integration"]');
+    assert.equal(ui.find('#version-caution').hidden, true);
+    assert.match(ui.find('#install-status').textContent, /Проверенная версия/);
+    assert.equal(ui.find('#prepare').disabled, false);
   }
 });

@@ -73,11 +73,20 @@ test('inspection distinguishes notInstalled, current, replaced, upgradable, unsu
   const upgradePlan = patcher.prepare(f.install, { stageRoot: f.stageRoot, lockRetry: FAST_RETRY });
   assert.equal(upgradePlan.upgradeFrom, '0.1.8');
 
-  const unsupportedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-recovery-unsupported-'));
-  t.after(() => fs.rmSync(unsupportedRoot, { recursive: true, force: true }));
-  const unsupported = await makeOriginal(unsupportedRoot, '2.41.0');
-  assert.equal(patcher.inspect(unsupported.install).state, patcher.STATES.UNSUPPORTED);
-  assert.throws(() => patcher.prepare(unsupported.install, { stageRoot: path.join(unsupportedRoot, 'stage') }), /2\.39\.0 and 2\.41\.1/);
+  const untestedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-recovery-untested-'));
+  t.after(() => fs.rmSync(untestedRoot, { recursive: true, force: true }));
+  const untested = await makeOriginal(untestedRoot, '2.41.0');
+  const untestedInfo = patcher.inspect(untested.install);
+  assert.equal(untestedInfo.supported, true);
+  assert.equal(untestedInfo.untestedVersion, true);
+  assert.equal(untestedInfo.requiresConfirmation, true);
+  assert.throws(() => patcher.prepare(untested.install, { stageRoot: path.join(untestedRoot, 'stage') }), /2\.39\.0 and 2\.41\.1|allowUntestedVersion/);
+  const untestedPlan = patcher.prepare(untested.install, { stageRoot: path.join(untestedRoot, 'stage'), allowUntestedVersion: true });
+  assert.equal(untestedPlan.allowUntestedVersion, true);
+  patcher.apply(untestedPlan.directory, { runningCheck: () => false, lockRetry: FAST_RETRY, allowUntestedVersion: true });
+  assert.equal(patcher.inspect(untested.install).bridgeVersion, patcher.RUNTIME_VERSION);
+  patcher.restore(untested.install, { runningCheck: () => false, lockRetry: FAST_RETRY });
+  assert.equal(patcher.inspect(untested.install).bridgeVersion, null);
 
   fs.writeFileSync(f.archive, 'not an archive');
   assert.throws(() => patcher.inspect(f.install), /Invalid ASAR/);
@@ -85,6 +94,36 @@ test('inspection distinguishes notInstalled, current, replaced, upgradable, unsu
   assert.equal(unreadable.state, patcher.STATES.UNREADABLE);
   assert.equal(unreadable.installed, false);
   assert.match(unreadable.error, /Invalid ASAR/);
+});
+
+test('verified installed 0.2.2 upgrades normally to the early-compaction runtime and retains original restore', async t => {
+  const f = await fixture(t);
+  const plan = patcher.prepare(f.install, { stageRoot: f.stageRoot, lockRetry: FAST_RETRY });
+  const originalSha = patcher.sha256(f.archive);
+  patcher.apply(plan.directory, { runningCheck: () => false, lockRetry: FAST_RETRY });
+  const info = patcher.inspect(f.install);
+  const current = parseArchive(f.archive);
+  const ls = readEntry(current, 'dist/languageServer.js').toString('utf8')
+    .replace(`antigravity-openai-bridge:${patcher.RUNTIME_VERSION}`, 'antigravity-openai-bridge:0.2.2');
+  const oldArchive = path.join(f.root, 'installed-0.2.2.asar');
+  rewriteArchive(f.archive, oldArchive, { 'dist/languageServer.js': ls });
+  fs.copyFileSync(oldArchive, f.archive);
+  const receiptFile = path.join(info.backupChain[0].directory, 'receipt.json');
+  const receipt = JSON.parse(fs.readFileSync(receiptFile, 'utf8'));
+  receipt.bridgeVersion = '0.2.2'; receipt.installedSha256 = patcher.sha256(f.archive);
+  fs.writeFileSync(receiptFile, JSON.stringify(receipt));
+  assert.equal(patcher.inspect(f.install).state, patcher.STATES.UPGRADABLE);
+  const upgrade = patcher.prepare(f.install, { stageRoot: f.stageRoot, lockRetry: FAST_RETRY });
+  assert.equal(upgrade.upgradeFrom, '0.2.2');
+  const staged = parseArchive(path.join(upgrade.directory, 'app.asar'));
+  for (const name of ['config.cjs', 'protocol.cjs', 'router.cjs', 'relay.cjs', 'compat-errors.cjs']) {
+    assert.ok(readEntry(staged, `dist/openai-bridge/core/${name}`).equals(fs.readFileSync(path.join('src/core', name))));
+  }
+  patcher.apply(upgrade.directory, { runningCheck: () => false, lockRetry: FAST_RETRY });
+  assert.equal(patcher.inspect(f.install).bridgeVersion, patcher.RUNTIME_VERSION);
+  assert.equal(patcher.verify(f.install).ok, true);
+  patcher.restore(f.install, { runningCheck: () => false, lockRetry: FAST_RETRY });
+  assert.equal(patcher.sha256(f.archive), originalSha);
 });
 
 test('host application update yields replaced, reapply upgrades safely and restore rolls back', async t => {

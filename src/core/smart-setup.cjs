@@ -15,7 +15,7 @@ function smartSetup(input) {
   const warnings = [];
   const add = (title, titleRu, detail, detailRu) => suggestions.push({ title, titleRu, detail, detailRu });
   const warn = (message, messageRu) => warnings.push({ message, messageRu });
-  const mode = ['responses', 'chat'].includes(profile.apiMode) ? profile.apiMode : 'chat';
+  const mode = ['responses', 'chat', 'anthropic'].includes(profile.apiMode) ? profile.apiMode : 'chat';
   if (profile.apiMode !== mode) {
     profile.apiMode = mode;
     add('API mode', 'Режим API', 'Use compatible Chat mode when no API mode has been selected.', 'Если режим не выбран, предложен совместимый Chat.');

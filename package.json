@@ -1,16 +1,16 @@
 {
-  "name": "antigravity-openai-bridge",
-  "version": "0.2.2",
-  "description": "Local community fork: presets, native loopback relay and diagnostics for OpenAI-compatible models in Antigravity.",
+  "name": "agava",
+  "version": "1.1.0",
+  "description": "AGAVA - Antigravity Gateway for API Virtualization & Access: local relay, presets and diagnostics for OpenAI-compatible models in Antigravity.",
   "author": "xroneyaa",
   "license": "MIT",
   "private": true,
   "main": "src/desktop/main.cjs",
   "repository": {
     "type": "git",
-    "url": "https://github.com/seidk3k/antigravity-openai-bridge.git"
+    "url": "https://github.com/xroneyaa/AGAVA.git"
   },
-  "homepage": "https://github.com/seidk3k/antigravity-openai-bridge#readme",
+  "homepage": "https://github.com/xroneyaa/AGAVA#readme",
   "scripts": {
     "start": "electron .",
     "test": "node --test test/*.test.cjs",
@@ -26,8 +26,8 @@
     "electron-builder": "26.18.0"
   },
   "build": {
-    "appId": "io.github.xroneyaa.antigravity-openai-bridge",
-    "productName": "Antigravity OpenAI Bridge",
+    "appId": "io.github.seidk3k.agava",
+    "productName": "AGAVA",
     "directories": {
       "output": "release"
     },
@@ -41,12 +41,13 @@
     "asar": true,
     "win": {
       "target": "portable",
+      "icon": "src/desktop/assets/icon.ico",
       "signAndEditExecutable": false
     },
     "portable": {
-      "artifactName": "Antigravity-OpenAI-Bridge-${version}-local-windows-x64.exe"
+      "artifactName": "AGAVA-${version}-windows-x64.exe"
     },
     "publish": null,
-    "artifactName": "Antigravity-OpenAI-Bridge-${version}-local-windows-x64.${ext}"
+    "artifactName": "AGAVA-${version}-windows-x64.${ext}"
   }
 }

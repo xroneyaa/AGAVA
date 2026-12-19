@@ -17,6 +17,7 @@ function mockStorage() {
 
 test('URLs preserve provider prefixes and reject credential-bearing or insecure remote URLs', () => {
   assert.equal(normalizeBaseUrl('https://example.com/openai/v1/chat/completions/'), 'https://example.com/openai/v1');
+  assert.equal(normalizeBaseUrl('https://api.anthropic.com/v1/messages/'), 'https://api.anthropic.com/v1');
   assert.equal(endpoint('http://localhost:11434/v1/', 'models'), 'http://localhost:11434/v1/models');
   for (const url of ['http://remote.example/v1', 'https://key@example.com/v1', 'https://example.com/v1?key=secret', 'file:///etc/keys']) assert.throws(() => normalizeBaseUrl(url));
   assert.throws(() => validateHeaders({ Host: 'external' }));
@@ -306,4 +307,17 @@ test('duplicate capacity errors do not partially write or reallocate existing sl
   assert.throws(() => store.duplicate(original.id), /200 models/);
   assert.deepEqual(fs.readFileSync(store.file), before);
   assert.deepEqual(store.list()[0].models.map(m => m.slot), Array.from({ length: 200 }, (_, n) => n + 400));
+});
+
+test('Anthropic API mode is saved, normalized from anthropic-messages, and projected with credentials', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-anthropic-mode-test-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const store = new ConfigStore(mockStorage(), directory);
+  const saved = store.save({ name: 'Claude', baseUrl: 'https://api.anthropic.com/v1/messages', apiMode: 'anthropic-messages',
+    apiKey: 'sk-ant-test', models: [{ model: 'claude-sonnet-4-20250514' }] })[0];
+  assert.equal(saved.apiMode, 'anthropic');
+  assert.equal(saved.baseUrl, 'https://api.anthropic.com/v1');
+  assert.equal(store.resolvedModels()[0].apiMode, 'anthropic');
+  assert.equal(store.resolvedModels()[0].apiKey, 'sk-ant-test');
+  assert.throws(() => store.save({ ...saved, apiMode: 'unknown' }), /Invalid API mode/);
 });

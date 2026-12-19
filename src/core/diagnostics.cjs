@@ -3,6 +3,7 @@
 const { performance } = require('node:perf_hooks');
 const { readLimited, parseSSE } = require('./transport.cjs');
 const { fromChatResponse, fromResponsesResponse, StreamTranslator } = require('./protocol.cjs');
+const { fromAnthropicResponse, AnthropicStreamTranslator } = require('./anthropic-protocol.cjs');
 const { detectLocationRestriction } = require('./compat-errors.cjs');
 
 const MAX_DURATION_MS = 90000;
@@ -164,6 +165,20 @@ function preambleOrder(mode) {
   return {
     accept(data) {
       step++;
+      if (mode === 'anthropic') {
+        if (data.type === 'content_block_start') {
+          const block = data.content_block;
+          if (block?.type === 'text' && !chatSawCall && typeof block.text === 'string' && block.text.trim()) chatPreamble = true;
+          if (block?.type === 'tool_use') chatSawCall = true;
+          return;
+        }
+        if (data.type === 'content_block_delta') {
+          const delta = data.delta;
+          if (!chatSawCall && delta?.type === 'text_delta' && typeof delta.text === 'string' && delta.text.trim()) chatPreamble = true;
+          if (delta?.type === 'input_json_delta') chatSawCall = true;
+        }
+        return;
+      }
       if (mode !== 'responses') {
         const delta = data.choices?.[0]?.delta;
         if (!delta) return;
@@ -207,7 +222,7 @@ async function consume(response, names, mode, details) {
   const type = String(response.headers?.['content-type'] || '').toLowerCase();
   if (type.includes('text/event-stream')) {
     details.format = 'sse';
-    const translator = new StreamTranslator(mode, names);
+    const translator = mode === 'anthropic' ? new AnthropicStreamTranslator(names) : new StreamTranslator(mode, names);
     const order = preambleOrder(mode);
     for await (const event of parseSSE(limitedStream(response))) {
       streamFailure(event);
@@ -223,7 +238,8 @@ async function consume(response, names, mode, details) {
     details.format = 'json';
     const data = JSON.parse((await readLimited(response, MAX_RESPONSE_BYTES)).toString('utf8'));
     streamFailure(data);
-    const value = mode === 'responses' ? fromResponsesResponse(data, names) : fromChatResponse(data, names);
+    const value = mode === 'anthropic' ? fromAnthropicResponse(data, names)
+      : mode === 'responses' ? fromResponsesResponse(data, names) : fromChatResponse(data, names);
     acceptNative(value, result, details);
   }
   return result;
@@ -331,7 +347,7 @@ async function runDiagnostics(model, options = {}) {
   const requestModel = options?.requestModel === undefined
     ? (...args) => require('./router.cjs').providerRequest(...args) : options.requestModel;
   if (!['text', 'tools', 'sequence'].includes(kind) || !model || typeof model !== 'object' || Array.isArray(model)
-      || typeof model.model !== 'string' || !model.model.trim() || ![undefined, 'chat', 'responses'].includes(model.apiMode)
+      || typeof model.model !== 'string' || !model.model.trim() || ![undefined, 'chat', 'responses', 'anthropic'].includes(model.apiMode)
       || typeof requestModel !== 'function') {
     const failure = new DiagnosticFailure('invalid_input');
     return { ok: false, checks: [reportCheck('input', false, started, {}, failure)], summary: MESSAGES.invalid_input };

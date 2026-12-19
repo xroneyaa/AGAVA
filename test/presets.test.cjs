@@ -25,11 +25,11 @@ function assertSafe(value) {
 
 test('built-in provider presets cover supported providers bilingually without credentials or fabricated capabilities', () => {
   const presets = providerPresets();
-  assert.deepEqual(presets.map(p => p.id), ['openai-responses', 'openai-chat', 'compatible-chat', 'deepseek-chat', 'openrouter', 'ollama', 'lmstudio']);
-  assert.equal(new Set(presets.map(p => p.id)).size, 7);
+  assert.deepEqual(presets.map(p => p.id), ['openai-responses', 'openai-chat', 'anthropic-claude', 'compatible-chat', 'deepseek-chat', 'openrouter', 'ollama', 'lmstudio']);
+  assert.equal(new Set(presets.map(p => p.id)).size, 8);
   for (const preset of presets) {
     assert.ok(preset.name && preset.nameRu && preset.description && preset.descriptionRu);
-    assert.ok(['chat', 'responses'].includes(preset.apiMode));
+    assert.ok(['chat', 'responses', 'anthropic'].includes(preset.apiMode));
     assert.ok(Array.isArray(preset.models));
     assertSafe(preset);
     for (const model of preset.models) {
@@ -43,6 +43,8 @@ test('built-in provider presets cover supported providers bilingually without cr
   assert.equal(presets.find(p => p.id === 'openai-responses').baseUrl, 'https://api.openai.com/v1');
   assert.equal(presets.find(p => p.id === 'openai-responses').apiMode, 'responses');
   assert.equal(presets.find(p => p.id === 'openai-chat').apiMode, 'chat');
+  assert.equal(presets.find(p => p.id === 'anthropic-claude').baseUrl, 'https://api.anthropic.com/v1');
+  assert.equal(presets.find(p => p.id === 'anthropic-claude').apiMode, 'anthropic');
   assert.equal(presets.find(p => p.id === 'deepseek-chat').baseUrl, 'https://api.deepseek.com/v1');
   assert.equal(presets.find(p => p.id === 'openrouter').baseUrl, 'https://openrouter.ai/api/v1');
   assert.equal(presets.find(p => p.id === 'ollama').baseUrl, 'http://127.0.0.1:11434/v1');

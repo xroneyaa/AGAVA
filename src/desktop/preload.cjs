@@ -19,11 +19,13 @@ contextBridge.exposeInMainWorld('bridge', {
   exportProfiles: () => invoke('bridge:export-profiles'),
   importProfiles: () => invoke('bridge:import-profiles'),
   setLanguage: language => invoke('bridge:set-language', language),
+  /** @param {'purple'|'green'|'blue'} theme */
+  setTheme: theme => invoke('bridge:set-theme', theme),
   enableContextMeter: () => invoke('bridge:enable-context'),
   chooseInstall: () => invoke('bridge:choose-install'),
   inspect: directory => invoke('bridge:inspect', directory),
-  prepare: directory => invoke('bridge:prepare', directory),
-  apply: () => invoke('bridge:apply'),
+  prepare: (directory, options) => invoke('bridge:prepare', directory, options),
+  apply: options => invoke('bridge:apply', options),
   restore: directory => invoke('bridge:restore', directory),
   restoreSelected: (directory, backupId) => invoke('bridge:restore', directory, backupId),
   pruneBackups: (directory, keep) => invoke('bridge:prune-backups', directory, keep),
@@ -53,5 +55,6 @@ contextBridge.exposeInMainWorld('bridge', {
   openValidationUrl: url => invoke('bridge:open-validation-url', url),
   openSupport: () => invoke('bridge:open-support'),
   openFolder: key => invoke('bridge:open-folder', key),
+  openSystemPromptFile: () => invoke('bridge:open-system-prompt-file'),
   openDocs: () => invoke('bridge:open-docs'),
 });

@@ -19,7 +19,7 @@ function familyFor(modelId) {
 }
 
 function modelDefaults(modelId, apiMode = 'chat') {
-  if (!['chat', 'responses'].includes(apiMode)) throw new Error('Invalid API mode.');
+  if (!['chat', 'responses', 'anthropic'].includes(apiMode)) throw new Error('Invalid API mode.');
   const family = familyFor(modelId);
   const reasoning = family === 'openai-reasoning';
   return {
@@ -65,6 +65,9 @@ function applyModelPreset(id, model, apiMode = 'chat') {
     maxOutputTokens: Math.min(budgets[id], Math.floor(contextWindow / 2)),
     reasoningEffort: adjustableReasoning ? efforts[id] : '',
     supportsImages: model.supportsImages === undefined ? defaults.supportsImages : model.supportsImages,
+    // Mode budgets must not silently disable a separately enabled guard.
+    earlyCompaction: model.earlyCompaction,
+    compactionPercent: model.compactionPercent,
     enabled: model.enabled,
     presetId: id,
   };
@@ -88,6 +91,12 @@ function providerPresets() {
       description: 'Official OpenAI Chat Completions endpoint. Check model availability and limits for your account.',
       descriptionRu: 'Официальный адрес OpenAI Chat Completions. Проверьте доступность модели и лимиты своего аккаунта.',
       baseUrl: 'https://api.openai.com/v1', apiMode: 'chat', models: [model('gpt-4.1')],
+    },
+    {
+      id: 'anthropic-claude', name: 'Anthropic · Messages (Claude)', nameRu: 'Anthropic · Messages (Claude)',
+      description: 'Official Anthropic Messages API endpoint (/v1/messages). Budgets are suggestions; verify model access and limits.',
+      descriptionRu: 'Официальный адрес Anthropic Messages API (/v1/messages). Бюджеты рекомендательные; проверьте доступ и лимиты модели.',
+      baseUrl: 'https://api.anthropic.com/v1', apiMode: 'anthropic', models: [model('claude-sonnet-4-20250514')],
     },
     {
       id: 'compatible-chat', name: 'OpenAI-compatible · Chat', nameRu: 'OpenAI-совместимый · Chat',

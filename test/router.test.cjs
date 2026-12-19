@@ -94,6 +94,84 @@ test('Responses routing uses the selected endpoint and translates final usage', 
   assert.equal(data.response.usageMetadata.totalTokenCount, 5);
 });
 
+test('Anthropic routing uses /v1/messages with x-api-key, anthropic-version, system extraction, tool round-trip and usage', async t => {
+  const seenRequests = [];
+  const upstream = await server(t, async (req, res) => {
+    assert.equal(req.url, '/v1/messages');
+    assert.equal(req.headers['x-api-key'], 'claude-secret');
+    assert.equal(req.headers['anthropic-version'], '2023-06-01');
+    assert.equal(req.headers.authorization, undefined);
+    assert.equal(req.headers['user-agent'], 'opencode/2.5.1');
+    const payload = JSON.parse(await read(req));
+    seenRequests.push(payload);
+    if (seenRequests.length === 1) {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      const events = [
+        { type: 'message_start', message: { id: 'msg_1', type: 'message', role: 'assistant', content: [], usage: { input_tokens: 6, output_tokens: 1 } } },
+        { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+        { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Reading now.' } },
+        { type: 'content_block_stop', index: 0 },
+        { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'toolu_read', name: 'read', input: {} } },
+        { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '{"path":"README.md"}' } },
+        { type: 'content_block_stop', index: 1 },
+        { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 4 } },
+        { type: 'message_stop' },
+      ];
+      for (const event of events) res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+      res.end();
+      return;
+    }
+    send(res, {
+      id: 'msg_2', type: 'message', role: 'assistant',
+      content: [{ type: 'thinking', thinking: 'Done' }, { type: 'text', text: 'Claude answer' }],
+      stop_reason: 'end_turn', usage: { input_tokens: 7, output_tokens: 3 },
+    });
+  });
+  const model = {
+    id: 'claude', slot: 400, model: 'claude-test', baseUrl: `${upstream}/v1`, apiMode: 'anthropic',
+    apiKey: 'claude-secret', headers: {}, spoofOpenCode: true, maxOutputTokens: 8192, supportsImages: true,
+  };
+  const router = await startRouter({ loadModels: () => [model] });
+  t.after(router.close);
+  const firstRequest = nativeBody('bridge-claude');
+  firstRequest.request.systemInstruction = { parts: [{ text: 'System from IDE' }] };
+  firstRequest.request.tools = [{ functionDeclarations: [{ name: 'read', parameters: { type: 'OBJECT', properties: { path: { type: 'STRING' } } } }] }];
+  const streamText = await fetch(`${router.cloudUrl}/v1internal:streamGenerateContent?alt=sse`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(firstRequest),
+  }).then(r => r.text());
+  const mapped = streamText.split('\n').filter(line => line.startsWith('data:')).map(line => JSON.parse(line.slice(5)));
+  const parts = mapped.flatMap(item => item.response.candidates[0].content.parts);
+  assert.equal(parts.find(part => part.text)?.text, 'Reading now.');
+  assert.deepEqual(parts.find(part => part.functionCall).functionCall, { name: 'read', args: { path: 'README.md' }, id: 'toolu_read' });
+  assert.equal(seenRequests[0].model, 'claude-test');
+  assert.equal(seenRequests[0].system, 'System from IDE');
+  assert.equal(seenRequests[0].max_tokens, 8192);
+  assert.equal(seenRequests[0].tools[0].name, 'read');
+  assert.equal(seenRequests[0].tools[0].input_schema.type, 'object');
+
+  const nextRequest = {
+    ...firstRequest,
+    request: {
+      ...firstRequest.request,
+      contents: [
+        ...firstRequest.request.contents,
+        { role: 'model', parts },
+        { role: 'user', parts: [{ functionResponse: { name: 'read', id: 'toolu_read', response: { text: 'file body' } } }] },
+      ],
+    },
+  };
+  const reply = await fetch(`${router.cloudUrl}/v1internal:generateContent`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(nextRequest),
+  }).then(r => r.json());
+  assert.deepEqual(reply.response.candidates[0].content.parts, [
+    { text: 'Done', thought: true },
+    { text: 'Claude answer' },
+  ]);
+  assert.equal(reply.response.usageMetadata.totalTokenCount, 10);
+  assert.equal(seenRequests[1].messages[2].content[0].type, 'tool_result');
+  assert.equal(seenRequests[1].messages[2].content[0].tool_use_id, 'toolu_read');
+});
+
 test('Google failures are preserved and custom authorization failures never fall back', async t => {
   let googleCalls = 0;
   const google = await server(t, (_req, res) => { googleCalls++; send(res, { error: { message: 'Google quota exceeded' } }, 429); });
@@ -322,6 +400,36 @@ test('optional OpenCode profile sends only the OpenCode User-Agent; arbitrary cl
   assert.equal(h['user-agent'],undefined);assert.equal(h['x-normal'],'value');
 });
 
+
+test('early-compaction opt-in leaves direct and relay Responses generation unchanged with no replay', async t => {
+  const { RelayManager } = require('../src/core/relay-manager.cjs');
+  const requests = [];
+  const upstream = await server(t, async (req, res) => {
+    requests.push(JSON.parse(await read(req)));
+    send(res, { status: 'completed', output: [{ type: 'message', role: 'assistant',
+      content: [{ type: 'output_text', text: 'Same ordinary answer' }] }], usage: { input_tokens: 100, output_tokens: 8 } });
+  });
+  const manager = new RelayManager({ loadCredentials: () => ({ apiKey: 'synthetic' }) });
+  t.after(() => manager.close());
+  const models = [false, true].flatMap((enabled, index) => [false, true].map((earlyCompaction, variant) => ({
+    id: `context-${index}-${variant}`, profileId: `p${index}`, model: 'gpt-6.1-sol',
+    baseUrl: `${upstream}/v1`, apiMode: 'responses', maxOutputTokens: 128000, reasoningEffort: 'max',
+    contextWindow: 500000, earlyCompaction, apiKey: 'synthetic', relay: { enabled } })));
+  const router = await startRouter({ loadModels: () => models, relayManager: manager });
+  t.after(router.close);
+  const replies = [];
+  for (const model of models) {
+    const response = await fetch(`${router.cloudUrl}/v1internal:generateContent`, { method: 'POST', body: JSON.stringify(nativeBody(`bridge-${model.id}`)) });
+    assert.equal(response.status, 200);
+    replies.push(await response.json());
+  }
+  assert.equal(requests.length, 4, 'One upstream call per explicit client request; no replay.');
+  for (const request of requests) assert.deepEqual(request, requests[0]);
+  for (const reply of replies) assert.deepEqual(reply, replies[0]);
+  assert.equal(requests[0].max_output_tokens, 128000);
+  assert.deepEqual(requests[0].reasoning, { effort: 'max' });
+  assert.ok(requests[0].input.some(item => item.role === 'user'));
+});
 
 test('safe provider failure projection uses only allowlisted reason and phase values', () => {
   const { providerFailure } = require('../src/core/router.cjs');

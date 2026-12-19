@@ -27,7 +27,13 @@ function allocateCatalogSlots(catalog, models) {
 // Antigravity 2.39 reads the active conversation budget from the model's
 // checkpointer. Catalog maxTokens alone leaves the planner at its 256K default.
 function checkpointExperiment(model) {
-  const limit = model.contextWindow;
+  const early = model.earlyCompaction === true;
+  // Opt-in headroom for gateway token-count differences, output and tool results.
+  // Only native checkpoint metadata changes: never truncate/replay a request or
+  // change the provider's configured output/reasoning limits here.
+  const percent = Number.isInteger(model.compactionPercent) && model.compactionPercent >= 50 && model.compactionPercent <= 95
+    ? model.compactionPercent : 70;
+  const limit = early ? Math.max(4096, Math.floor(model.contextWindow * percent / 100)) : model.contextWindow;
   const config = {
     enabled: true,
     strategy: 'CHECKPOINT_STRATEGY_SAME_MODEL',
@@ -44,7 +50,9 @@ function checkpointExperiment(model) {
     include_running_task_snapshots: true,
     include_subagent_snapshots: true,
     include_artifact_snapshots: true,
-    use_model_reported_token_count: true,
+    // Some gateways omit/undercount usage. The opt-in mode asks the native
+    // checkpointer to use its local estimate instead; this is still approximate.
+    use_model_reported_token_count: !early,
   };
   return { stringValue: JSON.stringify(config) };
 }
@@ -125,6 +133,18 @@ function toChatRequest(body, model, stream) {
   const messages = [];
   const names = new Map();
   const pending = [];
+  let activeBatch = null;
+  const flushBatch = batch => {
+    if (!batch) return;
+    if (batch.tools.length) messages.push(...batch.tools);
+    for (const attachment of batch.attachments) messages.push({ role: 'user', content: attachment });
+    for (const extra of batch.extraContents) messages.push({ role: 'user', content: extra });
+  };
+  const ensureBatchComplete = () => {
+    if (activeBatch && activeBatch.calls.some(call => !call.resolved)) {
+      throw protocolError('ETOOLHISTORY', 'Incomplete tool call history: missing tool result for a preceding tool call. Start a new conversation after switching providers.');
+    }
+  };
   const instructions = body.systemInstruction || body.system_instruction;
   if (instructions?.parts) messages.push({ role: 'system', content: instructions.parts.map(p => p.text || '').join('\n') });
   const tools = (body.tools || []).flatMap(group => (group.functionDeclarations || group.function_declarations || []).map(fn => {
@@ -136,37 +156,73 @@ function toChatRequest(body, model, stream) {
   }));
   for (const [index, item] of (body.contents || []).entries()) {
     const parts = item.parts || [];
-    const calls = parts.filter(p => p.functionCall).map((p, callIndex) => {
+    const callParts = parts.filter(p => p.functionCall);
+    const responseParts = parts.filter(p => p.functionResponse);
+    if (callParts.length) {
+      ensureBatchComplete();
+      if (activeBatch) { flushBatch(activeBatch); activeBatch = null; }
+    }
+    const calls = callParts.map((p, callIndex) => {
       const fn = p.functionCall;
       const id = fn.id || `call_${crypto.createHash('sha256').update(JSON.stringify([index, callIndex, fn])).digest('hex').slice(0, 24)}`;
       pending.push({ name: fn.name, id, resolved: false });
       return { id, type: 'function', function: { name: toolAlias(fn.name), arguments: typeof fn.args === 'string' ? fn.args : JSON.stringify(fn.args || {}) } };
     });
+    const content = contentParts(parts, model.supportsImages);
+    const hasContent = Array.isArray(content) ? content.length > 0 : Boolean(content);
+    const thought = parts.filter(p => p.thought).map(p => p.text || '').join('');
     if (calls.length) {
-      const message = { role: 'assistant', content: contentParts(parts, model.supportsImages) || null, tool_calls: calls };
-      const thought = parts.filter(p => p.thought).map(p => p.text || '').join('');
+      const message = { role: 'assistant', content: content || null, tool_calls: calls };
       if (thought) message.reasoning_content = thought;
       messages.push(message);
+      activeBatch = { calls: pending.slice(-calls.length), tools: [], attachments: [], extraContents: [] };
     }
-    for (const part of parts.filter(p => p.functionResponse)) {
-      const fn = part.functionResponse;
-      const match = pending.find(p => !p.resolved && (fn.id ? p.id === fn.id : p.name === fn.name));
-      if (!match) throw protocolError('ETOOLHISTORY', 'Tool result does not match a preceding tool call. Start a new conversation after switching providers.');
-      match.resolved = true;
-      messages.push({ role: 'tool', tool_call_id: match.id, content: typeof fn.response === 'string' ? fn.response : JSON.stringify(fn.response ?? {}) });
-      if (fn.parts?.length) {
-        const attachments = contentParts(fn.parts, model.supportsImages);
-        if (Array.isArray(attachments) ? attachments.length : attachments) messages.push({ role: 'user', content: attachments });
+    if (responseParts.length) {
+      const toolResponses = [];
+      for (const part of responseParts) {
+        const fn = part.functionResponse;
+        const match = pending.find(p => !p.resolved && (fn.id ? p.id === fn.id : p.name === fn.name));
+        if (!match) throw protocolError('ETOOLHISTORY', 'Tool result does not match a preceding tool call. Start a new conversation after switching providers.');
+        match.resolved = true;
+        toolResponses.push({ role: 'tool', tool_call_id: match.id, content: typeof fn.response === 'string' ? fn.response : JSON.stringify(fn.response ?? {}) });
       }
+      const attachments = [];
+      for (const part of responseParts) {
+        const fn = part.functionResponse;
+        if (fn.parts?.length) {
+          const attachment = contentParts(fn.parts, model.supportsImages);
+          if (Array.isArray(attachment) ? attachment.length : attachment) attachments.push(attachment);
+        }
+      }
+      if (!activeBatch) {
+        messages.push(...toolResponses);
+        for (const attachment of attachments) messages.push({ role: 'user', content: attachment });
+        if (hasContent && item.role !== 'model') messages.push({ role: 'user', content });
+      } else {
+        activeBatch.tools.push(...toolResponses);
+        activeBatch.attachments.push(...attachments);
+        if (hasContent && item.role !== 'model') activeBatch.extraContents.push(content);
+        if (activeBatch.calls.every(call => call.resolved)) {
+          flushBatch(activeBatch);
+          activeBatch = null;
+        }
+      }
+      continue;
     }
-    const content = contentParts(parts, model.supportsImages);
-    if (!calls.length && (Array.isArray(content) ? content.length : content)) {
+    if (calls.length) continue;
+    if (activeBatch) {
+      ensureBatchComplete();
+    }
+    if (hasContent) {
       const message = { role: item.role === 'model' ? 'assistant' : 'user', content };
-      const thought = parts.filter(p => p.thought).map(p => p.text || '').join('');
       if (thought && message.role === 'assistant') message.reasoning_content = thought;
       messages.push(message);
+    } else if (thought && item.role === 'model') {
+      messages.push({ role: 'assistant', content: '', reasoning_content: thought });
     }
   }
+  ensureBatchComplete();
+  if (activeBatch) flushBatch(activeBatch);
   const payload = { model: model.model, messages, stream };
   if (tools.length) payload.tools = tools;
   const config = body.generationConfig || body.generation_config || {};

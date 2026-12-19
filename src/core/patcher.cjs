@@ -10,16 +10,17 @@ const { parseArchive, readEntry, rewriteArchive } = require('./asar.cjs');
 const { CONFIG_DIR } = require('./config.cjs');
 
 const SUPPORTED_VERSIONS = ['2.39.0', '2.41.1'];
-const LEGACY_VERSIONS = ['0.1.0', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.1.7', '0.1.8', '0.2.0'];
-const RUNTIME_VERSION = '0.2.2';
+const VERIFIED_VERSIONS = SUPPORTED_VERSIONS;
+const LEGACY_VERSIONS = ['0.1.0', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.1.7', '0.1.8', '0.2.0', '0.2.2', '0.2.3', '1.0.0'];
+const RUNTIME_VERSION = '1.1.0';
 const MARKER = `/* antigravity-openai-bridge:${RUNTIME_VERSION} */`;
 const runtimeVersion = source => /\/\* antigravity-openai-bridge:(\d+\.\d+\.\d+) \*\//.exec(source)?.[1] ?? null;
 const START_ANCHOR = 'async function startLanguageServer(port, csrf, options = {}) {';
 const ENV_ANCHOR = 'const env = { ...process.env, ...loginShellEnv };';
 const RUNTIME_CORE_FILES = Object.freeze([
   'config.cjs', 'presets.cjs', 'transfer.cjs', 'credentials.cjs',
-  'protocol.cjs', 'transport.cjs', 'system-proxy.cjs', 'turn-guard.cjs',
-  'session-key.cjs', 'router.cjs', 'relay.cjs', 'relay-manager.cjs',
+  'protocol.cjs', 'anthropic-protocol.cjs', 'transport.cjs', 'system-proxy.cjs', 'turn-guard.cjs',
+  'session-key.cjs', 'system-prompt.cjs', 'router.cjs', 'relay.cjs', 'relay-manager.cjs',
   'compat-errors.cjs', 'upstream-proxy.cjs', 'dns-router.cjs',
   'local-proxy.cjs', 'oauth-url.cjs',
 ]);
@@ -148,7 +149,28 @@ function discoverInstall() {
   return candidates.find(p => exists(path.join(p, 'resources', 'app.asar'))) || '';
 }
 
-function isCleanOriginalArchive(archivePath, version) {
+function layoutCompatibility(manifest, ls, defaults) {
+  const errors = [];
+  if (!manifest || manifest.name !== 'antigravity') {
+    errors.push(`Archive package.json does not identify Antigravity App (found "${manifest?.name ?? 'unknown'}").`);
+    return { ok: false, error: errors.join(' ') };
+  }
+  if (!ls.split(START_ANCHOR).length || ls.split(START_ANCHOR).length !== 2) {
+    errors.push('Patching anchor "async function startLanguageServer(port, csrf, options = {}) {" was not found exactly once in dist/languageServer.js.');
+  }
+  if (ls.split(ENV_ANCHOR).length !== 2) {
+    errors.push('Patching anchor "const env = { ...process.env, ...loginShellEnv };" was not found exactly once in dist/languageServer.js.');
+  }
+  if (!defaults.includes("exports.LS_CLOUD_CODE_ENDPOINT = 'https://daily-cloudcode-pa.googleapis.com'")) {
+    errors.push('LS_CLOUD_CODE_ENDPOINT declaration was not found in dist/lsDefaults.js.');
+  }
+  if (!defaults.includes("exports.LS_API_SERVER_URL = 'https://generativelanguage.googleapis.com'")) {
+    errors.push('LS_API_SERVER_URL declaration was not found in dist/lsDefaults.js.');
+  }
+  return errors.length ? { ok: false, error: errors.join(' ') } : { ok: true, error: null };
+}
+
+function isCleanOriginalArchive(archivePath, version, { allowUntested = false } = {}) {
   let archive;
   try { archive = parseArchive(archivePath); }
   catch { return false; }
@@ -158,12 +180,9 @@ function isCleanOriginalArchive(archivePath, version) {
     const defaults = readEntry(archive, 'dist/lsDefaults.js').toString('utf8');
     return manifest.name === 'antigravity' &&
       (version === undefined || manifest.version === version) &&
-      SUPPORTED_VERSIONS.includes(manifest.version) &&
+      (allowUntested || SUPPORTED_VERSIONS.includes(manifest.version)) &&
       !runtimeVersion(ls) &&
-      ls.split(START_ANCHOR).length === 2 &&
-      ls.split(ENV_ANCHOR).length === 2 &&
-      defaults.includes("exports.LS_CLOUD_CODE_ENDPOINT = 'https://daily-cloudcode-pa.googleapis.com'") &&
-      defaults.includes("exports.LS_API_SERVER_URL = 'https://generativelanguage.googleapis.com'");
+      layoutCompatibility(manifest, ls, defaults).ok;
   } catch {
     return false;
   }
@@ -207,7 +226,9 @@ function describeBackup(root, name, currentSha) {
     const backupSha = sha256(backup);
     if (backupSha !== entry.sourceSha256) throw new Error('Backup archive checksum does not match its receipt.');
     if (name !== `openai-bridge-backup-${backupSha.slice(0, 16)}`) throw new Error('Backup folder name does not match its checksum.');
-    if (!isCleanOriginalArchive(backup, entry.version)) throw new Error('Backup is not a supported original archive.');
+    if (!isCleanOriginalArchive(backup, entry.version, {
+      allowUntested: receipt.allowUntestedVersion === true || receipt.untestedVersion === true,
+    })) throw new Error('Backup is not a supported original archive.');
     entry.valid = true;
     entry.matchesInstalled = Boolean(currentSha && [entry.installedSha256, entry.previousInstalledSha256].includes(currentSha));
     try {
@@ -261,6 +282,10 @@ function unreadableInspection(root, archivePath, error, lockRetry) {
     supported: false,
     layoutSupported: false,
     versionSupported: false,
+    verifiedVersion: false,
+    untestedVersion: false,
+    requiresConfirmation: false,
+    layoutError: 'Application archive is unreadable.',
     state: STATES.UNREADABLE,
     status: STATES.UNREADABLE,
     backupChain,
@@ -290,12 +315,13 @@ function inspect(installDir, { tolerant = false, lockRetry } = {}) {
   }
   const bridgeVersion = runtimeVersion(ls);
   const installed = Boolean(bridgeVersion);
-  const versionSupported = manifest.name === 'antigravity' && SUPPORTED_VERSIONS.includes(manifest.version);
-  const layoutSupported = ls.split(START_ANCHOR).length === 2 &&
-    ls.split(ENV_ANCHOR).length === 2 &&
-    defaults.includes("exports.LS_CLOUD_CODE_ENDPOINT = 'https://daily-cloudcode-pa.googleapis.com'") &&
-    defaults.includes("exports.LS_API_SERVER_URL = 'https://generativelanguage.googleapis.com'");
-  const supported = versionSupported && layoutSupported;
+  const verifiedVersion = manifest.name === 'antigravity' && SUPPORTED_VERSIONS.includes(manifest.version);
+  const compatibility = layoutCompatibility(manifest, ls, defaults);
+  const layoutSupported = compatibility.ok;
+  const versionSupported = layoutSupported;
+  const untestedVersion = manifest.name === 'antigravity' && layoutSupported && !verifiedVersion;
+  const requiresConfirmation = untestedVersion;
+  const supported = layoutSupported;
   const backupChain = enumerateBackups(root, archiveSha);
   let canUpgrade = false;
   let match = null;
@@ -323,6 +349,10 @@ function inspect(installDir, { tolerant = false, lockRetry } = {}) {
     supported,
     layoutSupported,
     versionSupported,
+    verifiedVersion,
+    untestedVersion,
+    requiresConfirmation,
+    layoutError: compatibility.error,
     state,
     status: state,
     backupChain,
@@ -402,8 +432,12 @@ function prepare(installDir, {
   tempMaxAgeMs = DEFAULT_TEMP_MAX_AGE_MS,
   cleanupTemps = true,
   lockRetry,
+  allowUntestedVersion = false,
 } = {}) {
   const info = inspect(installDir, { lockRetry });
+  if (!info.supported) {
+    throw new Error(`Cannot patch Antigravity App ${info.version || 'unknown'}: required module layout anchors were not found in app.asar. ${info.layoutError || 'The archive layout is not compatible with the patcher.'}`);
+  }
   let sourcePath = info.archivePath;
   let upgradeFrom;
   if (info.installed) {
@@ -413,7 +447,9 @@ function prepare(installDir, {
     sourcePath = original.backup;
     upgradeFrom = info.bridgeVersion;
   }
-  if (!info.supported) throw new Error(`This release supports Antigravity App ${SUPPORTED_VERSIONS.join(' and ')} with its original module layout. Detected ${info.version}.`);
+  if (info.untestedVersion && allowUntestedVersion !== true) {
+    throw new Error(`Antigravity App ${info.version || 'unknown'} is not a verified version. Verified versions are ${SUPPORTED_VERSIONS.join(' and ')}. Explicit confirmation (allowUntestedVersion: true) is required to prepare at your own risk; an original backup will be created.`);
+  }
   if (cleanupTemps) cleanupStaleTemps(info.root, { stageRoot, maxAgeMs: tempMaxAgeMs, lockRetry });
   const directory = path.join(stageRoot, `${info.version}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`);
   retryLock(`Creating staging folder ${path.basename(directory)}`, () => archiveFs.mkdirSync(directory, { recursive: true, mode: 0o700 }), lockRetry);
@@ -438,6 +474,9 @@ function prepare(installDir, {
     bridgeVersion: RUNTIME_VERSION,
     ...(upgradeFrom && { upgradeFrom }),
     version: info.version,
+    verifiedVersion: info.verifiedVersion === true,
+    untestedVersion: info.untestedVersion === true,
+    allowUntestedVersion: info.untestedVersion === true && allowUntestedVersion === true,
     installDir: info.root,
     sourceState: info.state,
     sourceSha256: sha256(sourcePath, lockRetry),
@@ -457,6 +496,7 @@ function apply(directory, {
   cleanupTemps = true,
   stageRoot = path.join(CONFIG_DIR, 'staging'),
   tempMaxAgeMs = DEFAULT_TEMP_MAX_AGE_MS,
+  allowUntestedVersion = false,
 } = {}) {
   const conflictError = () => new Error('Antigravity is running. Close it yourself when its active work is complete, then apply the prepared integration.');
   if (runningCheck()) throw conflictError();
@@ -468,6 +508,9 @@ function apply(directory, {
   const upgrading = info.installed && info.bridgeVersion === plan.upgradeFrom && info.sha256 === plan.installedSourceSha256;
   if (!info.supported || (info.installed && !upgrading) || (!upgrading && info.sha256 !== plan.sourceSha256) || sha256(staged, lockRetry) !== plan.stagedSha256) {
     throw new Error('Antigravity or the prepared archive changed. Prepare again.');
+  }
+  if (info.untestedVersion && allowUntestedVersion !== true) {
+    throw new Error(`Antigravity App ${info.version || 'unknown'} is not a verified version. Verified versions are ${SUPPORTED_VERSIONS.join(' and ')}. Explicit confirmation (allowUntestedVersion: true) is required before applying.`);
   }
   const original = upgrading ? matchingBackup(info) : null;
   if (upgrading && (!original || original.sourceSha256 !== plan.sourceSha256)) throw new Error('The original application backup could not be verified. No files were replaced.');
@@ -556,7 +599,9 @@ function restore(installDir, {
     if (![receipt.installedSha256, receipt.previousInstalledSha256].includes(info.sha256)) continue;
     const backup = path.join(resources, name, 'app.asar');
     if (!exists(backup) || sha256(backup, lockRetry) !== receipt.sourceSha256) throw new Error('Original backup checksum does not match.');
-    if (!isCleanOriginalArchive(backup, receipt.version)) throw new Error('Original backup is not a recognized application archive.');
+    if (!isCleanOriginalArchive(backup, receipt.version, {
+      allowUntested: receipt.allowUntestedVersion === true || receipt.untestedVersion === true,
+    })) throw new Error('Original backup is not a recognized application archive.');
     const temp = `${info.archivePath}.restore-${crypto.randomBytes(4).toString('hex')}.tmp`;
     try {
       copyFileExclusive(backup, temp, 'Staging the original application archive', lockRetry);
@@ -577,6 +622,7 @@ function reapply(installDir, {
   stageRoot = path.join(CONFIG_DIR, 'staging'),
   tempMaxAgeMs = DEFAULT_TEMP_MAX_AGE_MS,
   keepBackups = DEFAULT_BACKUP_KEEP,
+  allowUntestedVersion = false,
 } = {}) {
   const before = inspect(installDir, { tolerant: true, lockRetry });
   if (before.state === STATES.CURRENT) return { reapplied: false, reason: 'current', inspection: before };
@@ -586,8 +632,8 @@ function reapply(installDir, {
   if (runningCheck()) throw new Error('Antigravity is running. Close it before automatic integration reapply.');
   let plan;
   try {
-    plan = prepare(installDir, { stageRoot, lockRetry, tempMaxAgeMs });
-    const receipt = apply(plan.directory, { runningCheck, lockRetry, stageRoot, tempMaxAgeMs, keepBackups });
+    plan = prepare(installDir, { stageRoot, lockRetry, tempMaxAgeMs, allowUntestedVersion });
+    const receipt = apply(plan.directory, { runningCheck, lockRetry, stageRoot, tempMaxAgeMs, keepBackups, allowUntestedVersion });
     return { reapplied: true, plan, receipt, inspection: inspect(installDir, { tolerant: true, lockRetry }) };
   } catch (error) {
     if (plan?.directory) {
@@ -615,7 +661,7 @@ function verify(installDir, options = {}) {
 }
 
 module.exports = {
-  STATES, SUPPORTED_VERSIONS, LEGACY_VERSIONS, RUNTIME_VERSION, MARKER,
+  STATES, SUPPORTED_VERSIONS, VERIFIED_VERSIONS, LEGACY_VERSIONS, RUNTIME_VERSION, MARKER,
   RUNTIME_CORE_FILES, DEFAULT_BACKUP_KEEP, DEFAULT_TEMP_MAX_AGE_MS,
   discoverInstall, inspect, inspectStatus, prepare, apply, restore, rollback: restore,
   pruneBackups, cleanupStaleTemps, reapply, verify, listBackups: (installDir, options) => inspectStatus(installDir, options).backupChain,

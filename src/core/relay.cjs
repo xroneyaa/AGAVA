@@ -4,11 +4,14 @@ const http = require('node:http');
 const https = require('node:https');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
+const fs = require('node:fs');
+const path = require('node:path');
 const { pipeline } = require('node:stream/promises');
 const { once } = require('node:events');
 const { readLimited, parseSSE } = require('./transport.cjs');
 const { OPENCODE_USER_AGENT } = require('./config.cjs');
 const { systemProxy } = require('./system-proxy.cjs');
+const { applySystemPrompt, normalizeSystemPromptSettings } = require('./system-prompt.cjs');
 
 const BODY_LIMIT = 16 * 1024 * 1024;
 const STREAM_LIMIT = 32 * 1024 * 1024;
@@ -55,7 +58,7 @@ function normalizeUpstream(value) {
     const url = new URL(value.trim());
     if (url.username || url.password || url.search || url.hash ||
         (url.protocol !== 'https:' && !(url.protocol === 'http:' && LOOPBACK.has(url.hostname)))) throw new Error();
-    url.pathname = url.pathname.replace(/\/(chat\/completions|responses|models)\/?$/, '').replace(/\/+$/, '');
+    url.pathname = url.pathname.replace(/\/(chat\/completions|responses|messages|models)\/?$/, '').replace(/\/+$/, '');
     return url.toString().replace(/\/$/, '');
   } catch { throw new RelayError('configuration', 400); }
 }
@@ -372,10 +375,99 @@ function cleanEvent(event) {
   return event?.response ? { ...event, response: cleanResponse(event.response) } : event;
 }
 
-async function startRelay({ upstreamBaseUrl, credentials = () => ({}), settings = {}, port = 0,
-  token = crypto.randomBytes(32).toString('hex') } = {}) {
+// Local-only diagnostics: retain provider error text before the public error is
+// normalized. Never serialize requests or auth headers. Upstream error bodies
+// can echo private request data; these local logs must still be kept private.
+const ERROR_BODY_LIMIT = 64 * 1024;
+const ERROR_READ_TIMEOUT_MS = 1000;
+const ERROR_LOG_LIMIT = 2 * 1024 * 1024;
+
+function redactDiagnostic(text, saved, partial = false) {
+  const mask = value => value.length > 10 ? `${value.slice(0, 6)}...${value.slice(-4)}` : '[REDACTED]';
+  const secrets = [];
+  for (const [name, value] of Object.entries(saved)) {
+    if (!/authorization|key|token|secret|credential/i.test(name) || !value) continue;
+    secrets.push(value);
+    const bearer = /^Bearer\s+(.+)$/i.exec(value);
+    if (bearer) secrets.push(bearer[1]);
+  }
+  for (const secret of [...new Set(secrets)].sort((a, b) => b.length - a.length)) {
+    const bearer = /^Bearer\s+(.+)$/i.exec(secret);
+    const replacement = bearer ? `Bearer ${mask(bearer[1])}` : mask(secret);
+    // Replace the JSON-escaped form first so a backslash in a saved secret
+    // cannot leave an invalid escape in a provider's JSON error body.
+    const encoded = JSON.stringify(secret).slice(1, -1);
+    if (partial) for (const variant of [encoded, secret]) {
+      // A truncated body may end halfway through an echoed saved key. Redact
+      // that suffix too; never persist more than six leading key characters.
+      const index = text.lastIndexOf(variant.slice(0, 7));
+      if (index >= 0) {
+        const suffix = text.slice(index);
+        if (suffix.length > 6 && suffix.length < variant.length && variant.startsWith(suffix)) {
+          text = text.slice(0, index) + '[REDACTED_PARTIAL_KEY]';
+        }
+      }
+    }
+    text = text.split(encoded).join(JSON.stringify(replacement).slice(1, -1));
+    text = text.split(secret).join(replacement);
+  }
+  return text;
+}
+
+async function logUpstreamError(diagnostics, response, route, model, saved) {
+  if (!diagnostics?.directory) return;
+  const chunks = [];
+  let length = 0;
+  let truncated = false;
+  let readFailed = false;
+  let stream;
+  // Optional diagnostics must not wait for a provider that sent an HTTP error
+  // and then stalled its body, or keep the original request alive indefinitely.
+  const deadline = setTimeout(() => {
+    readFailed = true;
+    stream?.destroy();
+    response.destroy();
+  }, ERROR_READ_TIMEOUT_MS);
+  deadline.unref?.();
+  try {
+    stream = decoded(response);
+    for await (const chunk of stream) {
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      const available = ERROR_BODY_LIMIT - length;
+      chunks.push(bytes.subarray(0, available));
+      length += Math.min(bytes.length, available);
+      if (bytes.length > available) { truncated = true; stream.destroy(); break; }
+    }
+  } catch { readFailed = true; }
+  finally { clearTimeout(deadline); }
+  try {
+    const bounded = value => typeof value === 'string' ? value.slice(0, 512) : undefined;
+    const record = {
+      at: new Date().toISOString(), event: 'upstream_http_error',
+      profileId: bounded(diagnostics.profileId), model: bounded(model), route, status: response.statusCode,
+      requestId: response.headers['x-request-id'], clientRequestId: response.headers['x-client-request-id'],
+      cfRay: response.headers['cf-ray'], truncated, readFailed,
+      body: redactDiagnostic(Buffer.concat(chunks).toString('utf8'), saved, truncated || readFailed),
+    };
+    // Redact plain values before JSON encoding, including echoed request IDs.
+    // Never replace substrings in the encoded JSONL container itself.
+    const line = JSON.stringify(record, (_key, value) => typeof value === 'string' ? redactDiagnostic(value, saved) : value) + '\n';
+    fs.mkdirSync(diagnostics.directory, { recursive: true, mode: 0o700 });
+    const file = path.join(diagnostics.directory, 'upstream-errors.jsonl');
+    if (fs.existsSync(file) && fs.statSync(file).size + Buffer.byteLength(line) > ERROR_LOG_LIMIT) {
+      fs.rmSync(`${file}.1`, { force: true });
+      fs.renameSync(file, `${file}.1`);
+    }
+    fs.appendFileSync(file, line, { mode: 0o600 });
+  } catch { /* A diagnostic disk error must not replace the provider's status. */ }
+}
+
+async function startRelay({ upstreamBaseUrl, credentials = () => ({}), settings = {}, port = 0, diagnostics,
+  systemPrompt = {}, apiMode = 'chat', token = crypto.randomBytes(32).toString('hex') } = {}) {
   const upstream = normalizeUpstream(upstreamBaseUrl);
   const options = normalizeRelaySettings(settings);
+  const promptOptions = normalizeSystemPromptSettings(systemPrompt);
+  const profileMode = apiMode === 'anthropic' ? 'anthropic' : apiMode === 'responses' ? 'responses' : 'chat';
   if (typeof credentials !== 'function' || !Number.isSafeInteger(port) || port < 0 || port > 65535 ||
       typeof token !== 'string' || !/^[A-Za-z0-9_-]{16,256}$/.test(token)) throw new RelayError('configuration', 400);
   const environment = proxyEnvironment(options.proxyMode, options.proxyUrl);
@@ -407,16 +499,53 @@ async function startRelay({ upstreamBaseUrl, credentials = () => ({}), settings 
           !req.url?.startsWith(prefix + '/')) throw new RelayError('access', 403);
       const route = req.url.slice(prefix.length);
       if (!(req.method === 'GET' && route === '/models') &&
-          !(req.method === 'POST' && (route === '/responses' || route === '/chat/completions'))) throw new RelayError('route', 404);
+          !(req.method === 'POST' && (route === '/responses' || route === '/chat/completions' || route === '/messages'))) throw new RelayError('route', 404);
       let saved;
       try { saved = credentialHeaders(await credentials()); }
       catch (error) { throw error instanceof RelayError ? error : new RelayError('credentials', 503); }
-      for (const [name, expected] of Object.entries(saved)) {
-        if (AUTH_HEADER.test(name) && (!equalSecret(req.headers[name], expected) || req.headersDistinct[name]?.length !== 1)) {
-          throw new RelayError('authentication', 401);
+      const routeFormat = route === '/messages' ? 'anthropic-messages' : route === '/responses' ? 'openai-responses' : route === '/chat/completions' ? 'openai-chat' : null;
+      // Anthropic Messages uses x-api-key and anthropic-version. A profile in
+      // Anthropic mode also uses those headers for GET /models; other profiles
+      // keep the original strict Authorization handling.
+      const anthropicRoute = route === '/messages' || (profileMode === 'anthropic' && route === '/models');
+      const upstreamHeaders = { ...saved };
+      if (anthropicRoute) {
+        if (typeof upstreamHeaders.authorization === 'string' && /^Bearer\s+/i.test(upstreamHeaders.authorization) && !upstreamHeaders['x-api-key']) {
+          const raw = upstreamHeaders.authorization.replace(/^Bearer\s+/i, '');
+          if (raw) upstreamHeaders['x-api-key'] = raw;
+        }
+        if (upstreamHeaders['x-api-key']) delete upstreamHeaders.authorization;
+        if (!upstreamHeaders['anthropic-version']) upstreamHeaders['anthropic-version'] = '2023-06-01';
+      }
+      if (anthropicRoute) {
+        const savedAuth = typeof saved.authorization === 'string' ? saved.authorization : undefined;
+        const savedX = saved['x-api-key'];
+        const raw = savedAuth && /^Bearer\s+/i.test(savedAuth) ? savedAuth.replace(/^Bearer\s+/i, '') : savedAuth;
+        const effective = savedX || raw;
+        if (effective) {
+          for (const name of ['x-api-key', 'api-key', 'authorization']) {
+            if ((req.headersDistinct[name]?.length || 0) > 1) throw new RelayError('authentication', 401);
+          }
+          const reqAuth = req.headers.authorization;
+          const candidates = [req.headers['x-api-key'], req.headers['api-key'], reqAuth,
+            typeof reqAuth === 'string' && /^Bearer\s+/i.test(reqAuth) ? reqAuth.replace(/^Bearer\s+/i, '') : undefined];
+          if (!candidates.some(candidate => equalSecret(candidate, effective))) throw new RelayError('authentication', 401);
+        }
+        for (const [name, expected] of Object.entries(saved)) {
+          if (!AUTH_HEADER.test(name) || ['authorization', 'x-api-key'].includes(name)) continue;
+          if (req.headers[name] !== expected || req.headersDistinct[name]?.length > 1) {
+            throw new RelayError('authentication', 401);
+          }
+        }
+      } else {
+        for (const [name, expected] of Object.entries(saved)) {
+          if (AUTH_HEADER.test(name) && (!equalSecret(req.headers[name], expected) || req.headersDistinct[name]?.length !== 1)) {
+            throw new RelayError('authentication', 401);
+          }
         }
       }
       let body;
+      let model;
       let wantsStream = false;
       if (req.method === 'POST') {
         if (req.headers['content-encoding'] && req.headers['content-encoding'] !== 'identity') throw new RelayError('request_format', 400);
@@ -427,16 +556,20 @@ async function startRelay({ upstreamBaseUrl, credentials = () => ({}), settings 
           throw new RelayError('request_format', 400);
         }
         wantsStream = data.stream === true;
+        if (typeof data.model === 'string') model = data.model;
         if (route === '/responses' && options.forceStream) data.stream = true;
-        // No other payload injection: preserve store, tools, prompts, cache keys,
-        // sampling parameters, and provider identity exactly as configured.
+        if (routeFormat) {
+          data = applySystemPrompt(data, promptOptions, { format: routeFormat });
+        }
+        // Preserve store, tools, prompts, cache keys, sampling parameters, and
+        // provider identity exactly as configured except optional system-prompt override.
         body = Buffer.from(JSON.stringify(data));
       } else if (req.headers['transfer-encoding'] || Number(req.headers['content-length'] || 0) > 0) {
         throw new RelayError('request_format', 400);
       }
       counters.requests++;
       counters[wantsStream ? 'streamed' : 'buffered']++;
-      const headers = { ...saved, 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'accept-encoding': 'identity' };
+      const headers = { ...upstreamHeaders, 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'accept-encoding': 'identity' };
       if (body) headers['content-length'] = String(body.length);
       response = await openRequest(new URL(upstream + route), {
         method: req.method, headers, body, signal: controller.signal, timeoutMs: options.timeoutMs,
@@ -444,6 +577,7 @@ async function startRelay({ upstreamBaseUrl, credentials = () => ({}), settings 
       });
       const status = response.statusCode;
       if (status < 200 || status >= 300) {
+        await logUpstreamError(diagnostics, response, route, model, saved);
         response.destroy();
         const category = status === 401 || status === 403 ? 'upstream_authentication' : status === 429 ? 'upstream_rate_limit'
           : status >= 300 && status < 400 ? 'upstream_redirect' : 'upstream_http';
@@ -489,7 +623,10 @@ async function startRelay({ upstreamBaseUrl, credentials = () => ({}), settings 
     } catch (error) {
       response?.destroy();
       let safe = error instanceof RelayError ? error : new RelayError('network');
-      if (controller.signal.aborted) safe = new RelayError(timedOut ? 'timeout' : 'canceled', timedOut ? 504 : 499);
+      const upstreamHttp = ['upstream_authentication', 'upstream_rate_limit', 'upstream_redirect', 'upstream_http'].includes(safe.category);
+      // A known upstream HTTP status takes precedence over an abort while
+      // reading its optional diagnostic body; do not turn a 400 into a 504.
+      if (controller.signal.aborted && !upstreamHttp) safe = new RelayError(timedOut ? 'timeout' : 'canceled', timedOut ? 504 : 499);
       if (['access', 'authentication', 'route'].includes(safe.category)) counters.denied++;
       else counters.failures++;
       counters.lastFailure = { category: safe.category, status: safe.status, at: new Date().toISOString() };

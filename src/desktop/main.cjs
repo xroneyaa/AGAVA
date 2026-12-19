@@ -20,6 +20,24 @@ const { setContextUsageIndicator } = require('../core/native-settings.cjs');
 const { LocalProxyBridge } = require('../core/local-proxy.cjs');
 const { probeUpstreamProxy, readUpstreamProxy, saveUpstreamProxy, redactUpstreamProxy } = require('../core/upstream-proxy.cjs');
 const { DnsRouter } = require('../core/dns-router.cjs');
+const { getSystemPromptFilePath } = require('../core/system-prompt.cjs');
+const { THEMES, normalizeTheme } = require('./ui-helpers.js');
+
+// Keep Chromium state at the pre-AGAVA location for existing packaged installs.
+// Development and explicitly supplied user/session-data paths (including smoke fixtures) stay untouched.
+if (app.isPackaged) {
+  const appData = app.getPath('appData');
+  const userData = app.getPath('userData');
+  const sessionData = app.getPath('sessionData');
+  const defaultUserData = path.join(appData, app.getName());
+  if (path.resolve(userData) === path.resolve(defaultUserData)) {
+    const legacyUserData = path.join(appData, 'Antigravity OpenAI Bridge');
+    fs.mkdirSync(legacyUserData, { recursive: true });
+    app.setPath('userData', legacyUserData);
+    if (path.resolve(sessionData) === path.resolve(userData)) app.setPath('sessionData', legacyUserData);
+  }
+}
+if (process.platform === 'win32') app.setAppUserModelId('io.github.seidk3k.agava');
 
 let window;
 let store;
@@ -30,11 +48,17 @@ let dnsRouter;
 let currentPlan;
 let watchdog;
 let language = 'ru';
+let theme = 'purple';
 let integrationAutoUpdate = false;
 const locale = (ru, en) => language === 'ru' ? ru : en;
 const preferencesPath = path.join(CONFIG_DIR, 'manager-preferences.json');
 const antigravityRunning = () => { try { return patcher.isAntigravityRunning(); } catch { return false; } };
-const savePreferences = () => atomicWrite(preferencesPath, JSON.stringify({ language, integrationAutoUpdate }, null, 2));
+function savePreferences(changes) {
+  const next = { language, theme, integrationAutoUpdate, ...changes };
+  atomicWrite(preferencesPath, JSON.stringify(next, null, 2));
+  // Commit in-memory preferences only after the atomic write succeeds.
+  ({ language, theme, integrationAutoUpdate } = next);
+}
 
 if (!app.requestSingleInstanceLock()) app.quit();
 app.on('second-instance', () => { if (window) { if (window.isMinimized()) window.restore(); window.show(); window.focus(); } });
@@ -66,17 +90,18 @@ async function confirm(message, detail, accept) {
   return result.response === 1;
 }
 
-function loadLanguage() {
+function loadPreferences() {
   try {
     const value = JSON.parse(fs.readFileSync(preferencesPath, 'utf8'));
-    if (['ru', 'en'].includes(value.language)) language = value.language;
-    integrationAutoUpdate = value.integrationAutoUpdate === true;
-  } catch { /* Default Russian; preferences are not provider configuration. */ }
+    language = value?.language === 'en' ? 'en' : 'ru';
+    theme = normalizeTheme(value?.theme);
+    integrationAutoUpdate = value?.integrationAutoUpdate === true;
+  } catch { /* Default Russian and purple; loading never writes preferences or provider configuration. */ }
 }
 
 app.whenReady().then(async () => {
   if (!app.hasSingleInstanceLock()) return;
-  loadLanguage();
+  loadPreferences();
   store = new ConfigStore(createCredentialStorage());
   presets = new PresetStore(CONFIG_DIR);
   relayManager = new RelayManager({ directory: CONFIG_DIR, loadProfiles: () => store.list(), loadCredentials: id => {
@@ -87,7 +112,10 @@ app.whenReady().then(async () => {
   localProxyBridge = new LocalProxyBridge({ directory: CONFIG_DIR, upstreamProxy: readUpstreamProxy(CONFIG_DIR) });
   dnsRouter = new DnsRouter();
   window = new BrowserWindow({ width: 1260, height: 900, minWidth: 960, minHeight: 700,
-    backgroundColor: '#0b1019', title: 'Antigravity OpenAI Bridge · Local 0.2.2', autoHideMenuBar: true,
+    backgroundColor: { purple: '#101015', green: '#101410', blue: '#101318' }[theme],
+    title: `AGAVA · ${app.getVersion()}`,
+    icon: path.join(__dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
+    autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', event => event.preventDefault());
@@ -102,13 +130,17 @@ app.whenReady().then(async () => {
   });
   handle('bridge:initial', () => ({ profiles: store.list(), secureStorage: store.secureAvailable(),
     installDir: patcher.discoverInstall(), version: app.getVersion(), supportedVersion: patcher.SUPPORTED_VERSIONS.join(' / '),
-    providerPresets: providerPresets(), customPresets: presets.list(), language, runtimeVersion: patcher.RUNTIME_VERSION,
+    providerPresets: providerPresets(), customPresets: presets.list(), language, theme, runtimeVersion: patcher.RUNTIME_VERSION,
     integrationAutoUpdate, watchdog: watchdog.status() }));
   handle('bridge:set-language', value => {
     if (!['ru', 'en'].includes(value)) throw new Error('Unsupported language.');
-    language = value;
-    savePreferences();
+    savePreferences({ language: value });
     return language;
+  });
+  handle('bridge:set-theme', value => {
+    if (!THEMES.includes(value)) throw new Error('Unsupported theme.');
+    savePreferences({ theme: value });
+    return theme;
   });
   handle('bridge:save', async input => {
     const result = store.save(input);
@@ -163,18 +195,26 @@ app.whenReady().then(async () => {
     }
     return { ...patcher.inspect(directory, { tolerant: true }), running: antigravityRunning() };
   });
-  handle('bridge:prepare', directory => {
-    currentPlan = patcher.prepare(directory);
+  handle('bridge:prepare', (directory, options) => {
+    const allowUntestedVersion = Boolean(options && typeof options === 'object' && options.allowUntestedVersion === true);
+    currentPlan = patcher.prepare(directory, allowUntestedVersion ? { allowUntestedVersion: true } : undefined);
     try { watchdog?.configure({ installDir: currentPlan.installDir }); } catch { /* Optional watcher only. */ }
     return currentPlan;
   });
-  handle('bridge:apply', async () => {
+  handle('bridge:apply', async options => {
     if (!currentPlan) throw new Error('Prepare the integration first.');
     if (antigravityRunning()) throw new Error(locale('Antigravity работает. Полностью закройте его, включая трей.', 'Antigravity is running. Exit it completely, including the tray.'));
+    const allowUntestedVersion = Boolean(options && typeof options === 'object' && options.allowUntestedVersion === true);
+    if (currentPlan.untestedVersion === true && !allowUntestedVersion) {
+      throw new Error(`Antigravity App ${currentPlan.version || 'unknown'} is not a verified version. Explicit confirmation (allowUntestedVersion: true) is required before applying.`);
+    }
+    const untestedDetail = currentPlan.untestedVersion === true
+      ? `\n\nCAUTION: Antigravity ${currentPlan.version} — ${locale(`непроверенная версия (проверены ${patcher.SUPPORTED_VERSIONS.join(' / ')}). Установка на ваш риск.`, `untested version (verified: ${patcher.SUPPORTED_VERSIONS.join(' / ')}). Install at your own risk.`)}`
+      : '';
     if (!await confirm(locale('Установить подготовленное обновление?', 'Install the prepared integration?'),
       `Antigravity ${currentPlan.version}\n${currentPlan.installDir}\n\n` + locale('Проверяются оригинальная резервная копия и контрольные суммы. Программа не закрывает и не запускает Antigravity.',
-        'The original backup and checksums are verified. This program does not close or launch Antigravity.'), locale('Установить', 'Install'))) return { canceled: true };
-    const result = patcher.apply(currentPlan.directory);
+        'The original backup and checksums are verified. This program does not close or launch Antigravity.') + untestedDetail, locale('Установить', 'Install'))) return { canceled: true };
+    const result = patcher.apply(currentPlan.directory, currentPlan.untestedVersion === true ? { allowUntestedVersion: true } : undefined);
     watchdog?.resetDetection();
     return result;
   });
@@ -194,8 +234,7 @@ app.whenReady().then(async () => {
   handle('bridge:integration-settings', () => ({ autoUpdate: integrationAutoUpdate, watchdog: watchdog?.status() || null }));
   handle('bridge:set-integration-auto-update', value => {
     if (typeof value !== 'boolean') throw new Error('Automatic integration update must be a boolean.');
-    integrationAutoUpdate = value;
-    savePreferences();
+    savePreferences({ integrationAutoUpdate: value });
     if (watchdog) {
       watchdog.configure({ autoUpdate: value, installDir: patcher.discoverInstall() || watchdog.installDir });
       if (value) {
@@ -269,14 +308,22 @@ app.whenReady().then(async () => {
     if (!folder) throw new Error('Unknown application folder.');
     return shell.openPath(folder);
   });
-  handle('bridge:open-docs', () => shell.openExternal('https://github.com/seidk3k/antigravity-openai-bridge/tree/main#readme'));
+  handle('bridge:open-system-prompt-file', async () => {
+    const file = getSystemPromptFilePath(CONFIG_DIR);
+    if (!fs.existsSync(file)) {
+      await shell.openPath(CONFIG_DIR);
+      throw new Error(locale('Файл last-system-prompt.txt ещё не создан. Включите сохранение и отправьте запрос.', 'last-system-prompt.txt has not been created yet. Enable saving and send a request.'));
+    }
+    return shell.openPath(file);
+  });
+  handle('bridge:open-docs', () => shell.openExternal('https://github.com/xroneyaa/AGAVA#readme'));
   await window.loadFile(path.join(__dirname, 'index.html'));
   if (integrationAutoUpdate && watchdog) {
     watchdog.start();
     setImmediate(() => { try { watchdog.pollNow(); } catch { /* Poll errors are reported to the UI. */ } });
   }
 }).catch(() => {
-  dialog.showErrorBox('OpenAI Bridge', 'The manager could not start. Your saved profiles and Antigravity installation were not changed.');
+  dialog.showErrorBox('AGAVA', 'The manager could not start. Your saved profiles and Antigravity installation were not changed.');
   app.quit();
 });
 

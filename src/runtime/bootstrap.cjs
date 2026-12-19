@@ -36,7 +36,7 @@ async function beforeStart() {
     defaults.LS_API_SERVER_URL = router.genaiUrl;
     environment = { CLOUD_CODE_URL: router.cloudUrl };
     process.env.CLOUD_CODE_URL = router.cloudUrl;
-    try { atomicWrite(path.join(CONFIG_DIR, 'runtime.json'), JSON.stringify({ version: '0.2.2', pid: process.pid, startedAt: new Date().toISOString() })); }
+    try { atomicWrite(path.join(CONFIG_DIR, 'runtime.json'), JSON.stringify({ version: '1.1.0', pid: process.pid, startedAt: new Date().toISOString() })); }
     catch { console.warn('[OpenAI Bridge] Runtime status could not be saved.'); }
     app.once('will-quit', () => { void router.close(); void relayManager.close(); });
   })().catch(() => { console.warn('[OpenAI Bridge] Integration could not start. Continuing with the original Google routing.'); });

@@ -1,6 +1,8 @@
 'use strict';
 
+const path = require('node:path');
 const { startRelay, RelayError, normalizeRelaySettings, normalizeUpstream } = require('./relay.cjs');
+const { normalizeSystemPromptSettings } = require('./system-prompt.cjs');
 
 function profileId(profile) {
   const id = profile?.profileId || profile?.id;
@@ -8,8 +10,8 @@ function profileId(profile) {
   return id;
 }
 
-// Runtime-owned, in-process only. `directory` is accepted as the manager's
-// configuration identity, not as a place to save route tokens, credentials,
+// Runtime-owned, in-process only. `directory` identifies the configuration and
+// holds local upstream error diagnostics, never route tokens, credentials,
 // PIDs, startup tasks, or discovery files. Another process owns its own relays.
 class RelayManager {
   constructor({ directory, loadProfiles, loadCredentials, settings = {} } = {}) {
@@ -51,8 +53,28 @@ class RelayManager {
     return normalizeRelaySettings({ ...this.settings, ...(profile.relay || {}) });
   }
 
+  systemPromptSettings(profile) {
+    return normalizeSystemPromptSettings({
+      enabled: profile?.systemPromptEnabled,
+      mode: profile?.systemPromptMode,
+      preset: profile?.systemPromptPreset,
+      text: profile?.systemPromptText,
+      preserveIdeBase: profile?.preserveIdeBase,
+      preserveIdeContext: profile?.preserveIdeContext,
+      preserveIdeToolsPrompt: profile?.preserveIdeToolsPrompt,
+      capture: profile?.captureSystemPrompt,
+      directory: this.directory,
+    });
+  }
+
   signature(profile) {
-    return JSON.stringify({ upstream: normalizeUpstream(profile.baseUrl), settings: this.routeSettings(profile) });
+    const apiMode = profile?.apiMode === 'anthropic' ? 'anthropic' : profile?.apiMode === 'responses' ? 'responses' : 'chat';
+    return JSON.stringify({
+      upstream: normalizeUpstream(profile.baseUrl),
+      apiMode,
+      settings: this.routeSettings(profile),
+      systemPrompt: this.systemPromptSettings(profile),
+    });
   }
 
   async ensure(input) {
@@ -75,7 +97,11 @@ class RelayManager {
         if (current?.signature === signature && current.relay.status().running) return { baseUrl: current.relay.url };
         this.relays.delete(id);
         await current?.relay.close();
-        relay = await startRelay({ upstreamBaseUrl: profile.baseUrl, settings: options, credentials: async () => {
+        const apiMode = profile?.apiMode === 'anthropic' ? 'anthropic' : profile?.apiMode === 'responses' ? 'responses' : 'chat';
+        relay = await startRelay({ upstreamBaseUrl: profile.baseUrl, apiMode, settings: options,
+          systemPrompt: this.systemPromptSettings(profile),
+          diagnostics: this.directory ? { directory: path.join(this.directory, 'diagnostics'), profileId: id } : undefined,
+          credentials: async () => {
           if (this.closed) throw new RelayError('closed', 503);
           // Revalidate before unsealing any credential. Changing a profile URL
           // must never send its new credentials to an old server/destination.

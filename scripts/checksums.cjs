@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { version } = require('../package.json');
-const files = fs.readdirSync('release').filter(f => f.startsWith(`Antigravity-OpenAI-Bridge-${version}-`) && /\.(exe|zip)$/.test(f)).sort();
+const files = fs.readdirSync('release').filter(f => (f.startsWith(`AGAVA-${version}-`) || f.startsWith(`Antigravity-OpenAI-Bridge-${version}-`)) && /\.(exe|zip)$/.test(f)).sort();
 if (!files.length) throw new Error(`No release assets found for ${version}. Build this version first.`);
 const content = files.map(file => `${crypto.createHash('sha256').update(fs.readFileSync(path.join('release', file))).digest('hex')}  ${file}`).join('\n') + '\n';
 fs.writeFileSync('release/SHA256SUMS.txt', content);

@@ -7,10 +7,10 @@
   const H = window.BridgeUI;
   const I = window.BridgeI18n;
   const state = {
-    profiles: [], providerPresets: [], customPresets: [], presetMap: new Map(), language: 'ru',
+    profiles: [], providerPresets: [], customPresets: [], presetMap: new Map(), language: 'ru', theme: 'purple',
     editing: null, dirty: false, busy: false, locks: new Map(), secureStorage: true,
     version: '', supportedVersion: '', selected: new Map(), discovery: [],
-    prepared: false, preparedDir: '', plan: null, inspection: null,
+    prepared: false, preparedDir: '', plan: null, inspection: null, cautionConfirmed: false, cautionKey: '',
     report: null, relays: null, compatibility: null, login: null, smart: null, notice: null, formError: null,
     integrationAutoUpdate: false, watchdogEvent: null,
   };
@@ -86,6 +86,7 @@
       for (const [control, wasDisabled] of state.locks) control.disabled = wasDisabled;
       state.locks.clear();
       refreshControls();
+      renderCaution();
       if (active?.isConnected && !active.disabled && document.activeElement === document.body) active.focus();
     }
   }
@@ -127,7 +128,7 @@
       const top = element('div', 'card-top');
       const title = element('div', 'card-title');
       title.append(element('h2', '', profile.name));
-      title.append(element('p', '', `${displayUrl(profile.baseUrl)} · ${profile.apiMode === 'responses' ? 'Responses' : 'Chat Completions'}`));
+      title.append(element('p', '', `${displayUrl(profile.baseUrl)} · ${profile.apiMode === 'anthropic' ? 'Anthropic Messages' : profile.apiMode === 'responses' ? 'Responses' : 'Chat Completions'}`));
       const badges = element('div', 'badges');
       badges.append(element('span', `pill ${profile.enabled === false ? 'off' : ''}`, t(profile.enabled === false ? 'disabled' : 'enabled')),
         element('span', 'small muted', profile.keyHint ? t('savedKey', { hint: profile.keyHint }) : t('noKey')));
@@ -135,6 +136,7 @@
       if (profile.spoofOpenCode === true) badges.append(element('span', 'pill', t('opencodeProfileBadge')));
       if (profile.normalizeCompatState === true) badges.append(element('span', 'pill', t('normalizeCompatBadge')));
       if (profile.localProxyEnabled === true) badges.append(element('span', 'pill', t('localProxyBadge')));
+      if (profile.systemPromptEnabled === true && profile.systemPromptMode !== 'off') badges.append(element('span', 'pill', t('systemPromptBadge')));
       title.append(badges);
       const actions = element('div', 'card-actions');
       const enabled = button(profile.enabled === false ? 'enable' : 'disable', () => void action(async () => {
@@ -225,11 +227,37 @@
       for (const node of $$(`[data-${dataset.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`)}]`, root)) node.setAttribute(attribute, t(node.dataset[dataset]));
     }
   }
+  function renderTheme() {
+    document.documentElement.setAttribute('data-theme', state.theme);
+    $('#theme').value = $('#editor-theme').value = state.theme;
+    for (const swatch of $$('[data-theme-swatch]')) swatch.classList.toggle('active', swatch.dataset.themeSwatch === state.theme);
+  }
+  function changeTheme(value) {
+    const previous = state.theme;
+    if (!H.THEMES.includes(value) || state.busy || value === previous) { renderTheme(); return; }
+    if (!available('setTheme')) { renderTheme(); notify('themeUnavailable', undefined, true); return; }
+    // Appearance is global, not part of the provider draft. Never rebuild editor fields here.
+    state.theme = value;
+    renderTheme();
+    void action(async () => {
+      try {
+        const saved = await call('setTheme', value);
+        if (saved !== value) throw new Error(t('themeSaveFailed'));
+      } catch {
+        state.theme = previous;
+        renderTheme();
+        if ($('#profile-dialog').open) showFormError(['themeSaveFailed']);
+        else notify('themeSaveFailed', undefined, true);
+      }
+    });
+  }
   function renderLanguage() {
     document.documentElement.lang = state.language;
     translate();
+    renderTheme();
     $('#language').value = $('#editor-language').value = state.language;
     $('#app-version').textContent = state.version ? `v${state.version}` : '';
+    document.title = `AGAVA · ${state.version || '1.1.0'}`;
     $('#supported-version').textContent = state.supportedVersion || '—';
     $('#dialog-title').textContent = t(state.editing ? 'editProvider' : 'addProvider');
     updateDraftStatus(); updateKeyHelp(); renderPresetOptions(); updateModelHeadings();
@@ -304,6 +332,12 @@
     const suggestion = row._suggestion;
     note.textContent = `${t(suggestion.source === 'family' ? 'sourceFamily' : 'sourceGeneric')} ${localized(suggestion, 'note')}`;
   }
+  function syncCompaction(row) {
+    const range = row.querySelector('.compaction-percent');
+    row.querySelector('.compaction-percent-value').textContent = `${range.value}%`;
+    range.setAttribute('aria-valuetext', `${range.value}%`);
+    range.disabled = state.busy || !row.querySelector('.early-compaction').checked;
+  }
   function writeModel(row, input) {
     const model = H.modelValues(input);
     row.dataset.id = model.id || '';
@@ -312,6 +346,9 @@
       ['.output-tokens', 'maxOutputTokens'], ['.reasoning-effort', 'reasoningEffort'], ['.token-parameter', 'tokenParameter'],
       ['.parameter-mode', 'parameterMode'], ['.temperature', 'temperature'], ['.top-p', 'topP']]) row.querySelector(selector).value = model[key] ?? '';
     row.querySelector('.supports-images').checked = model.supportsImages === true;
+    row.querySelector('.early-compaction').checked = model.earlyCompaction === true;
+    row.querySelector('.compaction-percent').value = model.compactionPercent;
+    syncCompaction(row);
     row.querySelector('.model-enabled').checked = model.enabled !== false;
     row.querySelector('.model-preset').value = model.presetId || '';
   }
@@ -322,6 +359,8 @@
       maxOutputTokens: row.querySelector('.output-tokens').value.trim() === '' ? undefined : Number(row.querySelector('.output-tokens').value),
       reasoningEffort: row.querySelector('.reasoning-effort').value, tokenParameter: row.querySelector('.token-parameter').value,
       parameterMode: row.querySelector('.parameter-mode').value,
+      earlyCompaction: row.querySelector('.early-compaction').checked,
+      compactionPercent: Number(row.querySelector('.compaction-percent').value),
       temperature: H.optionalNumber(row.querySelector('.temperature').value, 0, 2), topP: H.optionalNumber(row.querySelector('.top-p').value, 0, 1),
       supportsImages: row.querySelector('.supports-images').checked, enabled: row.querySelector('.model-enabled').checked,
       presetId: row.dataset.presetId || undefined,
@@ -331,6 +370,8 @@
     const row = $('#model-template').content.firstElementChild.cloneNode(true);
     row.dataset.existing = String(existing);
     writeModel(row, model); translate(row);
+    row.querySelector('.early-compaction').addEventListener('change', () => syncCompaction(row));
+    row.querySelector('.compaction-percent').addEventListener('input', () => syncCompaction(row));
     row.querySelector('.remove-model').addEventListener('click', () => {
       if (state.busy) return;
       if ($$('.model-form').length < 2) { showFormError(['atLeastOneModel']); return; }
@@ -345,7 +386,8 @@
       if (!suggestion?.values) throw new Error(t('unavailable'));
       const current = readModel(row);
       const values = H.modelValues(suggestion.values);
-      writeModel(row, { ...values, id: current.id, model: current.model, label: current.label, enabled: current.enabled, presetId: undefined });
+      writeModel(row, { ...values, id: current.id, model: current.model, label: current.label, enabled: current.enabled,
+        earlyCompaction: current.earlyCompaction, compactionPercent: current.compactionPercent, presetId: undefined });
       row._suggestion = suggestion; renderModelNote(row); row.querySelector('details').open = true; markDirty();
     }, true));
     row.querySelector('.apply-model-preset').addEventListener('click', () => void action(async () => {
@@ -384,6 +426,14 @@
     $('#relay-timeout').value = relay.timeoutMs / 1000;
     $('#relay-force-stream').checked = relay.forceStream;
     $('#relay-filter-placeholders').checked = relay.filterPlaceholders;
+    const prompt = H.systemPromptInput(profile);
+    $('#system-prompt-enabled').checked = prompt.systemPromptEnabled;
+    $('#system-prompt-mode').value = prompt.systemPromptMode;
+    $('#system-prompt-preset-select').value = prompt.systemPromptPreset;
+    $('#system-prompt-text').value = prompt.systemPromptText;
+    $('#system-prompt-preserve-ide').checked = prompt.preserveIdeBase;
+    $('#system-prompt-capture').checked = prompt.captureSystemPrompt;
+    syncSystemPromptOptions();
     $('#model-fields').replaceChildren();
     (profile.models?.length ? profile.models : [{}]).forEach((model, index) => addModel({ ...H.modelInput(model),
       id: preserveIds ? ids[index] || undefined : model.id }, Boolean(preserveIds ? ids[index] : model.id)));
@@ -393,7 +443,7 @@
     if (state.busy || $('#profile-dialog').open) return;
     state.editing = profile;
     state.dirty = false; state.smart = null; state.formError = null; state.discovery = [];
-    $('#profile-form').reset(); $('#editor-language').value = state.language; $('#preset').value = ''; $('#custom-preset-name').value = '';
+    $('#profile-form').reset(); $('#editor-language').value = state.language; renderTheme(); $('#preset').value = ''; $('#custom-preset-name').value = '';
     $('#discovery-panel').hidden = true; $('#discovered-models').replaceChildren();
     $('#api-key').value = ''; $('#custom-headers').value = ''; $('#clear-key').checked = false;
     populateFields(profile || {}); renderPresetOptions(); updateKeyHelp(); renderSmartPreview(); renderFormError();
@@ -431,6 +481,13 @@
       relay: { enabled: $('#relay-enabled').checked, proxyMode: $('#relay-proxy-mode').value,
         proxyUrl: $('#relay-proxy-url').value.trim(), timeoutMs: Math.round(Number($('#relay-timeout').value) * 1000),
         forceStream: $('#relay-force-stream').checked, filterPlaceholders: $('#relay-filter-placeholders').checked },
+      systemPromptEnabled: $('#system-prompt-enabled').checked,
+      systemPromptMode: $('#system-prompt-mode').value,
+      systemPromptPreset: $('#system-prompt-preset-select').value,
+      systemPromptText: $('#system-prompt-text').value,
+      preserveIdeBase: $('#system-prompt-preserve-ide').checked,
+      preserveIdeContext: $('#system-prompt-preserve-ide').checked,
+      captureSystemPrompt: $('#system-prompt-capture').checked,
     };
     if (secrets) {
       draft.apiKey = $('#api-key').value;
@@ -585,10 +642,41 @@
     return t({ current: 'stateCurrent', upgradable: 'stateUpgradable', replaced: 'stateReplaced', notInstalled: 'stateNotInstalled',
       unsupported: 'stateUnsupported', unreadable: 'stateUnreadable' }[value] || 'stateUnsupported');
   }
+  function renderCaution() {
+    const box = $('#version-caution');
+    const checkbox = $('#caution-confirm');
+    const info = state.inspection;
+    const untested = Boolean(info && info.supported === true && info.untestedVersion === true);
+    if (!box || !checkbox) return;
+    box.hidden = !untested;
+    if (!untested) {
+      state.cautionConfirmed = false;
+      state.cautionKey = '';
+      checkbox.checked = false;
+      checkbox.disabled = true;
+      return;
+    }
+    const key = `${$('#install-dir').value.trim()}|${info.version || ''}`;
+    if (state.cautionKey !== key) {
+      state.cautionKey = key;
+      state.cautionConfirmed = false;
+    }
+    $('#version-caution-text').textContent = t('cautionMessage', {
+      version: info.version || '—',
+      verified: state.supportedVersion || '2.39.0 / 2.41.1',
+    });
+    $('#caution-confirm-label').textContent = t('cautionConfirm', { version: info.version || '—' });
+    checkbox.checked = state.cautionConfirmed;
+    checkbox.disabled = state.busy;
+  }
   function renderInspection() {
     const info = state.inspection;
+    renderCaution();
     if (!info) { $('#install-status').textContent = t('inspectFirst'); return; }
-    $('#install-status').textContent = `Antigravity ${info.version || '—'} · ${t(info.supported ? 'supported' : 'unsupported')}\n` +
+    const compatText = info.supported
+      ? (info.verifiedVersion === true ? t('stateVerified') : info.untestedVersion ? t('stateUntested') : t('supported'))
+      : `${t('unsupported')}${info.layoutError ? `\n${t('unsupportedLayout', { reason: info.layoutError })}` : ''}`;
+    $('#install-status').textContent = `Antigravity ${info.version || '—'} · ${compatText}\n` +
       `${t(info.installed ? 'bridgeInstalled' : 'bridgeNotInstalled', { version: info.bridgeVersion || '—' })}\n` +
       `${t('statusLabel')}: ${stateLabel(info.state)}\n` +
       `${t(info.running === false ? 'appClosed' : 'appRunning')}${info.canUpgrade ? `\n${t('upgradeAvailable')}` : ''}`;
@@ -649,7 +737,13 @@
       panel.append(row);
     }
   }
-  function canPrepare() { return Boolean(state.inspection?.supported && (!state.inspection.installed || state.inspection.canUpgrade)); }
+  function canPrepare() {
+    const info = state.inspection;
+    if (!info?.supported) return false;
+    if (info.installed && !info.canUpgrade) return false;
+    if (info.untestedVersion === true && !state.cautionConfirmed) return false;
+    return true;
+  }
   function canApply() { return state.prepared && state.preparedDir === $('#install-dir').value.trim() && canPrepare() && state.inspection?.running === false; }
   async function inspect() {
     state.inspection = await call('inspect', $('#install-dir').value.trim()); renderInspection(); refreshControls();
@@ -657,6 +751,7 @@
   }
   function invalidatePlan() {
     state.prepared = false; state.preparedDir = ''; state.plan = null; state.inspection = null;
+    state.cautionConfirmed = false; state.cautionKey = '';
     renderPlan(); renderInspection(); refreshControls();
   }
   function relayFor(profile) { return state.relays?.find(item => (item.profileId || item.id) === profile.id); }
@@ -732,12 +827,37 @@
     }
     for (const note of state.login.notes || []) panel.append(element('p', 'small muted spaced', typeof note === 'string' ? I.noteText(state.language, note) : localized(note, 'message') || localized(note, 'text')));
   }
+  function syncSystemPromptOptions() {
+    const enabled = $('#system-prompt-enabled')?.checked === true;
+    const preset = $('#system-prompt-preset-select')?.value || 'custom';
+    const mode = $('#system-prompt-mode')?.value || 'append';
+    const container = $('#system-prompt-options');
+    if (!container) return;
+    container.hidden = !enabled;
+    for (const control of $$('input, select, textarea, button', container)) {
+      if (state.busy) continue;
+      if (control.id === 'open-system-prompt-file') control.disabled = !enabled || !available('openSystemPromptFile');
+      else if (control.id === 'open-system-prompt-folder') control.disabled = !enabled || !available('openFolder');
+      else if (control.id === 'system-prompt-preset') control.disabled = !enabled || preset === 'custom';
+      else if (control.id === 'system-prompt-preserve-ide') {
+        if (preset !== 'custom') control.checked = true;
+        control.disabled = !enabled || preset !== 'custom' || mode !== 'replace';
+      } else control.disabled = !enabled;
+    }
+  }
   function refreshControls() {
     if (state.busy) return;
     for (const [id, method] of [['import-profiles', 'importProfiles'], ['export-profiles', 'exportProfiles'], ['save-preset', 'savePreset'],
       ['refresh-relays', 'relayStatus'], ['open-config', 'openFolder'], ['open-release', 'openFolder'],
+      ['open-system-prompt-file', 'openSystemPromptFile'], ['open-system-prompt-folder', 'openFolder'],
       ['smart-setup', 'smartSetup'], ['run-compatibility', 'compatibility'], ['run-login-doctor', 'loginDoctor'], ['open-support', 'openSupport']]) {
-      const node = $(`#${id}`); node.disabled = !available(method); node.title = available(method) ? '' : t('unavailable');
+      const node = $(`#${id}`); if (!node) continue; node.disabled = !available(method); node.title = available(method) ? '' : t('unavailable');
+    }
+    syncSystemPromptOptions();
+    for (const id of ['theme', 'editor-theme']) {
+      const node = $(`#${id}`);
+      node.disabled = !available('setTheme');
+      node.title = t(available('setTheme') ? 'themeHelp' : 'themeUnavailable');
     }
     const entry = state.presetMap.get($('#preset').value);
     $('#apply-provider-preset').disabled = !entry;
@@ -752,6 +872,7 @@
     $('#integration-auto-update').disabled = !available('setIntegrationAutoUpdate') || state.busy;
     $('#prune-backups').disabled = !available('pruneBackups') || !(state.inspection?.backupChain || []).length;
     for (const row of $$('.model-form')) {
+      syncCompaction(row);
       row.querySelector('.autofill-model').disabled = !available('modelDefaults');
       row.querySelector('.apply-model-preset').disabled = !available('applyModelPreset');
     }
@@ -763,6 +884,8 @@
   });
   $('#language').addEventListener('change', event => changeLanguage(event.target.value));
   $('#editor-language').addEventListener('change', event => changeLanguage(event.target.value));
+  $('#theme').addEventListener('change', event => changeTheme(event.target.value));
+  $('#editor-theme').addEventListener('change', event => changeTheme(event.target.value));
   for (const id of ['profile-search', 'model-filter']) $(`#${id}`).addEventListener('input', () => { state.selected.clear(); renderProfiles(); });
   $('#clear-filters').addEventListener('click', () => { $('#profile-search').value = ''; $('#model-filter').value = 'all'; state.selected.clear(); renderProfiles(); });
   $('#add-profile').addEventListener('click', () => openEditor());
@@ -771,13 +894,34 @@
   $('#cancel-editor').addEventListener('click', () => closeEditor());
   $('#profile-dialog').addEventListener('cancel', event => { event.preventDefault(); closeEditor(); });
   $('#profile-form').addEventListener('input', event => {
-    if (state.busy || ['editor-language', 'preset', 'custom-preset-name', 'discovered-model-select'].includes(event.target.id) || event.target.matches('.model-preset')) return;
+    if (state.busy || ['editor-language', 'editor-theme', 'preset', 'custom-preset-name', 'discovered-model-select'].includes(event.target.id) || event.target.matches('.model-preset')) return;
     const row = event.target.closest('.model-form');
     if (row && !event.target.matches('.model-label, .model-enabled')) { row.dataset.presetId = ''; row.dataset.resolved = ''; row._suggestion = null; renderModelNote(row); }
     markDirty(); refreshControls();
   });
   $('#profile-form').addEventListener('change', event => {
-    if (['relay-proxy-mode'].includes(event.target.id)) refreshControls();
+    if (['relay-proxy-mode', 'system-prompt-enabled', 'system-prompt-mode'].includes(event.target.id)) refreshControls();
+    if (event.target.id === 'system-prompt-preset-select') {
+      const preset = event.target.value;
+      if (preset !== 'custom') {
+        $('#system-prompt-text').value = H.systemPromptPresetText(preset);
+        $('#system-prompt-preserve-ide').checked = true;
+      }
+      markDirty(); refreshControls();
+    }
+  });
+  $('#system-prompt-preset').addEventListener('click', () => {
+    if (state.busy) return;
+    const preset = $('#system-prompt-preset-select').value;
+    if (preset === 'custom') { showFormError(['systemPromptPresetCustomError']); return; }
+    $('#system-prompt-text').value = H.systemPromptPresetText(preset);
+    markDirty(); refreshControls(); notify('systemPromptPresetApplied');
+  });
+  $('#open-system-prompt-file').addEventListener('click', () => void action(() => call('openSystemPromptFile'), true));
+  $('#open-system-prompt-folder').addEventListener('click', () => void action(() => call('openFolder', 'config'), true));
+  $('#caution-confirm').addEventListener('change', event => {
+    state.cautionConfirmed = event.target.checked === true;
+    refreshControls();
   });
   $('#add-model').addEventListener('click', () => { if (state.busy) return; const row = addModel(); markDirty(); row.querySelector('.model-id').focus(); });
   $('#preset').addEventListener('change', renderPresetDescription);
@@ -873,15 +1017,24 @@
   $('#install-dir').addEventListener('input', invalidatePlan);
   $('#inspect').addEventListener('click', () => void action(inspect));
   $('#prepare').addEventListener('click', () => void action(async () => {
-    await inspect(); if (!canPrepare()) throw new Error(t('unsupported'));
-    notify('prepareProgress'); state.plan = await call('prepare', $('#install-dir').value.trim());
+    await inspect();
+    if (!canPrepare()) {
+      if (state.inspection?.untestedVersion === true && !state.cautionConfirmed) throw new Error(t('cautionRequired', { version: state.inspection?.version || '—' }));
+      throw new Error(t('unsupported'));
+    }
+    const options = state.inspection?.untestedVersion === true && state.cautionConfirmed ? { allowUntestedVersion: true } : undefined;
+    notify('prepareProgress'); state.plan = await call('prepare', $('#install-dir').value.trim(), options);
     state.preparedDir = $('#install-dir').value.trim(); state.prepared = true;
     renderPlan(); await inspect(); notify('prepared');
   }));
   $('#apply').addEventListener('click', () => void action(async () => {
-    await inspect(); if (!canApply()) throw new Error(t('appRunning'));
+    await inspect();
+    if (!state.inspection?.supported) throw new Error(t('unsupported'));
+    if (state.inspection?.untestedVersion === true && !state.cautionConfirmed) throw new Error(t('cautionRequired', { version: state.inspection.version || '—' }));
+    if (!canApply()) throw new Error(t('appRunning'));
     if (!window.confirm(t('applyConfirm'))) return;
-    const result = await call('apply');
+    const options = state.inspection?.untestedVersion === true && state.cautionConfirmed ? { allowUntestedVersion: true } : undefined;
+    const result = await call('apply', options);
     if (!result.canceled) { state.prepared = false; state.plan = null; renderPlan(); await inspect(); notify('installed'); }
   }));
   $('#restore').addEventListener('click', () => void action(async () => {
@@ -948,6 +1101,7 @@
     state.providerPresets = Array.isArray(initial.providerPresets) ? initial.providerPresets : [];
     state.customPresets = Array.isArray(initial.customPresets) ? initial.customPresets : [];
     state.language = initial.language === 'en' ? 'en' : 'ru';
+    state.theme = H.normalizeTheme(initial.theme);
     state.version = initial.version || ''; state.supportedVersion = initial.supportedVersion || '';
     state.secureStorage = initial.secureStorage !== false;
     state.integrationAutoUpdate = initial.integrationAutoUpdate === true;

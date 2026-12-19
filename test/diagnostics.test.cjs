@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const { Readable } = require('node:stream');
 const { runDiagnostics } = require('../src/core/diagnostics.cjs');
 const { toChatRequest, toResponsesRequest } = require('../src/core/protocol.cjs');
+const { toAnthropicRequest } = require('../src/core/anthropic-protocol.cjs');
 
 const MARKER = 'BRIDGE_DIAGNOSTIC_OK';
 const ECHO = 'bridge_diagnostic_echo';
@@ -39,6 +40,18 @@ function textFixture(mode, format, text = MARKER) {
     { choices: [{ delta: { content: text.slice(3) } }] },
     { choices: [{ delta: {}, finish_reason: 'stop' }] },
   ]);
+  if (mode === 'anthropic') return format === 'json' ? json({
+    type: 'message', role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text }],
+    usage: { input_tokens: 4, output_tokens: 2 },
+  }) : sse([
+    { type: 'message_start', message: { type: 'message', role: 'assistant', content: [], usage: { input_tokens: 4, output_tokens: 1 } } },
+    { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: text.slice(0, 3) } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: text.slice(3) } },
+    { type: 'content_block_stop', index: 0 },
+    { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 2 } },
+    { type: 'message_stop' },
+  ]);
   return format === 'json' ? json(responsesText(text)) : sse([
     { type: 'response.output_text.delta', output_index: 0, item_id: 'msg-fixture', delta: text.slice(0, 3) },
     { type: 'response.output_text.done', output_index: 0, item_id: 'msg-fixture', text },
@@ -47,6 +60,29 @@ function textFixture(mode, format, text = MARKER) {
 }
 
 function toolFixture(mode, format, preamble = '') {
+  if (mode === 'anthropic') {
+    if (format === 'json') return json({
+      type: 'message', role: 'assistant', stop_reason: 'tool_use',
+      content: [
+        ...(preamble ? [{ type: 'text', text: preamble }] : []),
+        { type: 'tool_use', id: 'call-fixture', name: ECHO, input: { value: 42 } },
+      ],
+    });
+    return sse([
+      { type: 'message_start', message: { type: 'message', role: 'assistant', content: [], usage: { input_tokens: 4, output_tokens: 1 } } },
+      ...(preamble ? [
+        { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+        { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: preamble } },
+        { type: 'content_block_stop', index: 0 },
+      ] : []),
+      { type: 'content_block_start', index: preamble ? 1 : 0, content_block: { type: 'tool_use', id: 'call-fixture', name: ECHO, input: {} } },
+      { type: 'content_block_delta', index: preamble ? 1 : 0, delta: { type: 'input_json_delta', partial_json: '{"value":' } },
+      { type: 'content_block_delta', index: preamble ? 1 : 0, delta: { type: 'input_json_delta', partial_json: '42}' } },
+      { type: 'content_block_stop', index: preamble ? 1 : 0 },
+      { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 3 } },
+      { type: 'message_stop' },
+    ]);
+  }
   if (format === 'json') return json(mode === 'chat' ? chatTool(preamble) : responsesTool(preamble));
   if (mode === 'chat') return sse([
     ...(preamble ? [{ choices: [{ delta: { reasoning_content: 'Private fixture thought.' } }] }, { choices: [{ delta: { content: preamble } }] }] : []),
@@ -70,7 +106,8 @@ function toolFixture(mode, format, preamble = '') {
 function injected(reply, inspect = () => {}) {
   return async (model, native, stream, signal) => {
     const { payload: chat, names } = toChatRequest(native, model, stream);
-    const payload = model.apiMode === 'responses' ? toResponsesRequest(chat) : chat;
+    const payload = model.apiMode === 'anthropic' ? toAnthropicRequest(chat, model)
+      : model.apiMode === 'responses' ? toResponsesRequest(chat) : chat;
     await inspect({ model, native, stream, signal, payload, names });
     return { response: await reply({ model, native, stream, signal, payload, names }), names };
   };
@@ -113,7 +150,7 @@ test('invalid model, kind and injection inputs fail without sending requests', a
 });
 
 test('text validates substantive JSON and SSE output through both existing protocols', async t => {
-  for (const mode of ['chat', 'responses']) for (const format of ['json', 'sse']) await t.test(`${mode} ${format}`, async () => {
+  for (const mode of ['chat', 'responses', 'anthropic']) for (const format of ['json', 'sse']) await t.test(`${mode} ${format}`, async () => {
     const original = { ...MODEL, apiMode: mode };
     const before = structuredClone(original);
     let calls = 0;
@@ -206,13 +243,31 @@ test('truncation and safety finish reasons are reported as failures, not success
     assert.equal(report.checks[0].usage.totalTokenCount, 3);
     assertSafe(report);
   });
+  for (const [reason, finishReason, category] of [['max_tokens', 'MAX_TOKENS', 'incomplete'], ['refusal', 'SAFETY', 'safety']]) await t.test(`anthropic ${reason}`, async () => {
+    const report = await runDiagnostics({ ...MODEL, apiMode: 'anthropic' }, { requestModel: injected(() => json({
+      type: 'message', role: 'assistant', stop_reason: reason,
+      content: [{ type: 'text', text: MARKER }], usage: { input_tokens: 1, output_tokens: 2, total_tokens: 3 },
+    })) });
+    assert.equal(report.ok, false);
+    assert.equal(report.checks[0].finishReason, finishReason);
+    assert.equal(report.checks[0].category, category);
+    assert.equal(report.checks[0].usage.totalTokenCount, 3);
+    assertSafe(report);
+  });
 });
 
 test('a stream must reach its protocol terminal event, not merely text or DONE', async t => {
   for (const [mode, make] of [
     ['chat', () => sse([{ choices: [{ delta: { content: MARKER } }] }])],
     ['responses', () => sse([{ type: 'response.output_text.delta', delta: MARKER }])],
+    ['anthropic', () => sse([
+      { type: 'message_start', message: { type: 'message', role: 'assistant', content: [], usage: {} } },
+      { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: MARKER } },
+    ])],
     ['chat', () => sse([])],
+    ['anthropic', () => sse([])],
+    ['anthropic', () => response(['data: {"type":"error","error":{"message":"' + SECRET + '"}}'], 'text/event-stream')],
     ['responses', () => response([`data: {"error":"${SECRET}"\n\n`], 'text/event-stream')],
   ]) await t.test(mode, async () => {
     const report = await runDiagnostics({ ...MODEL, apiMode: mode }, { requestModel: injected(make) });
@@ -223,7 +278,7 @@ test('a stream must reach its protocol terminal event, not merely text or DONE',
 });
 
 test('tools validates the single declared numeric echo with JSON and SSE in both modes', async t => {
-  for (const mode of ['chat', 'responses']) for (const format of ['json', 'sse']) await t.test(`${mode} ${format}`, async () => {
+  for (const mode of ['chat', 'responses', 'anthropic']) for (const format of ['json', 'sse']) await t.test(`${mode} ${format}`, async () => {
     let calls = 0;
     const report = await runDiagnostics({ ...MODEL, apiMode: mode }, { kind: 'tools', requestModel: injected(() => toolFixture(mode, format), ({ native, payload }) => {
       calls++;
@@ -269,7 +324,7 @@ test('malformed, undeclared and semantically invalid calls never run a tool or t
 });
 
 test('sequence makes at most three requests and preserves preamble, call ID and numeric result history', async t => {
-  for (const mode of ['chat', 'responses']) for (const format of ['json', 'sse']) await t.test(`${mode} ${format}`, async () => {
+  for (const mode of ['chat', 'responses', 'anthropic']) for (const format of ['json', 'sse']) await t.test(`${mode} ${format}`, async () => {
     let calls = 0;
     const signals = [];
     const report = await runDiagnostics({ ...MODEL, apiMode: mode }, { kind: 'sequence', requestModel: injected(({ native, payload, signal }) => {
@@ -295,6 +350,15 @@ test('sequence makes at most three requests and preserves preamble, call ID and 
         assert.equal(assistant.content, 'Проверяю 👋.');
         assert.equal(result.tool_call_id, assistant.tool_calls[0].id);
         assert.equal(result.content, '{"value":42}');
+      } else if (mode === 'anthropic') {
+        assert.equal(payload.max_tokens, 2048);
+        const assistant = payload.messages.find(message => Array.isArray(message.content) && message.content.some(block => block.type === 'tool_use'));
+        const callUse = assistant.content.find(block => block.type === 'tool_use');
+        const result = payload.messages.find(message => message.role === 'user' && Array.isArray(message.content) && message.content.some(block => block.type === 'tool_result'));
+        assert.equal(callUse.id, 'call-fixture');
+        assert.equal(result.content[0].type, 'tool_result');
+        assert.equal(result.content[0].tool_use_id, 'call-fixture');
+        assert.equal(result.content[0].content, '{"value":42}');
       } else {
         assert.equal(payload.store, false);
         const callItem = payload.input.find(item => item.type === 'function_call');
@@ -315,7 +379,7 @@ test('sequence makes at most three requests and preserves preamble, call ID and 
 });
 
 test('sequence requires a visible preamble, not just reasoning or a tool call', async t => {
-  for (const mode of ['chat', 'responses']) for (const format of ['json', 'sse']) await t.test(`${mode} ${format}`, async () => {
+  for (const mode of ['chat', 'responses', 'anthropic']) for (const format of ['json', 'sse']) await t.test(`${mode} ${format}`, async () => {
     let calls = 0;
     const report = await runDiagnostics({ ...MODEL, apiMode: mode }, { kind: 'sequence', requestModel: injected(() => ++calls === 1 ? textFixture(mode, format) : toolFixture(mode, format)) });
     assert.equal(report.ok, false);
