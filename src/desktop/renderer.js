@@ -12,7 +12,7 @@
     version: '', supportedVersion: '', selected: new Map(), discovery: [],
     prepared: false, preparedDir: '', plan: null, inspection: null, cautionConfirmed: false, cautionKey: '',
     report: null, relays: null, compatibility: null, login: null, smart: null, notice: null, formError: null,
-    integrationAutoUpdate: false, watchdogEvent: null,
+    integrationAutoUpdate: false, watchdogEvent: null, debug: false, debugLogsPath: '',
   };
   const t = (key, values) => I.t(state.language, key, values);
   const available = name => typeof window.bridge?.[name] === 'function';
@@ -50,6 +50,12 @@
       .replace(/\bsk-[A-Za-z0-9_-]+/g, '[redacted]')
       .replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/gi, '$1[redacted]@')
       .replace(/(https?:\/\/(?:localhost|127\.\d+\.\d+\.\d+|\[::1\])(?::\d+)?)\/[^\s]*\/v1\b/gi, '$1/[private-route]/v1');
+  }
+  function renderDebugLogs() {
+    const panel = $('#debug-logs-panel');
+    if (!panel) return;
+    panel.hidden = !state.debug;
+    if (state.debug) $('#debug-logs-path').textContent = state.debugLogsPath;
   }
   function notify(key, values, error = false, detail = '') {
     state.notice = { key, values, error, detail };
@@ -257,7 +263,8 @@
     renderTheme();
     $('#language').value = $('#editor-language').value = state.language;
     $('#app-version').textContent = state.version ? `v${state.version}` : '';
-    document.title = `AGAVA · ${state.version || '1.1.0'}`;
+    document.title = `AGAVA · ${state.version || '1.1.0'}${state.debug ? ' [DEBUG]' : ''}`;
+    $('#debug-badge').hidden = !state.debug;
     $('#supported-version').textContent = state.supportedVersion || '—';
     $('#dialog-title').textContent = t(state.editing ? 'editProvider' : 'addProvider');
     updateDraftStatus(); updateKeyHelp(); renderPresetOptions(); updateModelHeadings();
@@ -1077,6 +1084,18 @@
     await call('enableContextMeter'); notify('contextEnabled');
   }));
   $('#docs').addEventListener('click', () => void action(() => call('openDocs')));
+    $('#open-debug-logs').addEventListener('click', () => {
+      if (!state.debug) return;
+      void action(() => call('openFolder', 'debug-logs'));
+    });
+  $('#clear-debug-logs').addEventListener('click', () => {
+    if (!state.debug) return;
+    void action(async () => {
+      if (!await call('confirmClearDebugLogs')) return;
+      await call('clearDebugLogs');
+      notify('debugLogsCleared');
+    });
+  });
   $('#open-config').addEventListener('click', () => void action(() => call('openFolder', 'config')));
   $('#open-release').addEventListener('click', () => void action(() => call('openFolder', 'release')));
   $('#refresh-relays').addEventListener('click', () => void action(refreshRelays));
@@ -1103,6 +1122,12 @@
     state.language = initial.language === 'en' ? 'en' : 'ru';
     state.theme = H.normalizeTheme(initial.theme);
     state.version = initial.version || ''; state.supportedVersion = initial.supportedVersion || '';
+    state.debug = initial.debug === true; state.debugLogsPath = initial.debugLogsPath || '';
+    renderDebugLogs();
+    if (state.debug) {
+      document.title = `AGAVA · ${state.version} [DEBUG]`;
+      $('#debug-badge').hidden = false;
+    }
     state.secureStorage = initial.secureStorage !== false;
     state.integrationAutoUpdate = initial.integrationAutoUpdate === true;
     $('#install-dir').value = initial.installDir || '';

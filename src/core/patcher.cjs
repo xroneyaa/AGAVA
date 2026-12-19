@@ -8,6 +8,12 @@ const { execFileSync } = require('node:child_process');
 const archiveFs = require('./archive-fs.cjs');
 const { parseArchive, readEntry, rewriteArchive } = require('./asar.cjs');
 const { CONFIG_DIR } = require('./config.cjs');
+const { createDebugLogger } = require('./debug-logger.cjs');
+
+const debugLogger = createDebugLogger();
+function logPatcher(event, data = {}, level = 'info') {
+  try { debugLogger.write({ module: 'patcher', level, event, ...data }); } catch { /* Logging must not affect patching. */ }
+}
 
 const SUPPORTED_VERSIONS = ['2.39.0', '2.41.1'];
 const VERIFIED_VERSIONS = SUPPORTED_VERSIONS;
@@ -22,7 +28,7 @@ const RUNTIME_CORE_FILES = Object.freeze([
   'protocol.cjs', 'anthropic-protocol.cjs', 'transport.cjs', 'system-proxy.cjs', 'turn-guard.cjs',
   'session-key.cjs', 'system-prompt.cjs', 'router.cjs', 'relay.cjs', 'relay-manager.cjs',
   'compat-errors.cjs', 'upstream-proxy.cjs', 'dns-router.cjs',
-  'local-proxy.cjs', 'oauth-url.cjs',
+  'local-proxy.cjs', 'oauth-url.cjs', 'debug-logger.cjs',
 ]);
 const BACKUP_PATTERN = /^openai-bridge-backup-([a-f0-9]{16})$/;
 const LOCK_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
@@ -81,9 +87,11 @@ function retryLock(label, fn, options) {
         wrapped.code = error.code;
         wrapped.cause = error;
         wrapped.lockFailure = true;
+        logPatcher('patcher_lock_failure', { label, code: error.code, attempts: attempt + 1 }, 'error');
         throw wrapped;
       }
       const delay = Math.min(retry.maxDelayMs, retry.baseDelayMs * (2 ** attempt));
+      logPatcher('patcher_lock_retry', { label, attempt: attempt + 1, code: error.code, delay }, 'warn');
       if (retry.onRetry) retry.onRetry({ label, attempt: attempt + 1, code: error.code, delay });
       retry.sleep(delay);
       attempt++;
@@ -434,6 +442,7 @@ function prepare(installDir, {
   lockRetry,
   allowUntestedVersion = false,
 } = {}) {
+  logPatcher('patcher_prepare_start', { installDir, allowUntestedVersion });
   const info = inspect(installDir, { lockRetry });
   if (!info.supported) {
     throw new Error(`Cannot patch Antigravity App ${info.version || 'unknown'}: required module layout anchors were not found in app.asar. ${info.layoutError || 'The archive layout is not compatible with the patcher.'}`);
@@ -486,6 +495,7 @@ function prepare(installDir, {
     preparedAt: new Date().toISOString(),
   };
   atomicWriteFile(path.join(directory, 'plan.json'), JSON.stringify(plan, null, 2), lockRetry);
+  logPatcher('patcher_prepare_done', { installDir: info.root, version: info.version, upgradeFrom: upgradeFrom || null, files: summary.files.length });
   return { ...plan, directory };
 }
 
@@ -499,7 +509,8 @@ function apply(directory, {
   allowUntestedVersion = false,
 } = {}) {
   const conflictError = () => new Error('Antigravity is running. Close it yourself when its active work is complete, then apply the prepared integration.');
-  if (runningCheck()) throw conflictError();
+  logPatcher('patcher_apply_start', { directory });
+  if (runningCheck()) { logPatcher('patcher_apply_blocked_running', { directory }, 'warn'); throw conflictError(); }
   const planPath = path.join(directory, 'plan.json');
   const plan = JSON.parse(archiveFs.readFileSync(planPath, 'utf8'));
   if (plan.schemaVersion !== 1 || plan.bridgeVersion !== RUNTIME_VERSION) throw new Error('Unsupported installation plan. Prepare again.');
@@ -548,6 +559,7 @@ function apply(directory, {
   if (cleanupTemps) cleanupStaleTemps(info.root, { stageRoot, maxAgeMs: tempMaxAgeMs, lockRetry });
   let pruned = [];
   try { pruned = pruneBackups(info.root, { keep: keepBackups, lockRetry }).removed; } catch { /* Pruning is best effort after a successful install. */ }
+  logPatcher('patcher_apply_done', { installDir: info.root, version: info.version, backupId: receipt.backupId, pruned: pruned.length });
   return { ...receipt, prunedBackups: pruned };
 }
 

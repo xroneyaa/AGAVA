@@ -14,12 +14,13 @@ function profileId(profile) {
 // holds local upstream error diagnostics, never route tokens, credentials,
 // PIDs, startup tasks, or discovery files. Another process owns its own relays.
 class RelayManager {
-  constructor({ directory, loadProfiles, loadCredentials, settings = {} } = {}) {
+  constructor({ directory, loadProfiles, loadCredentials, settings = {}, debugLogger } = {}) {
     if ((loadProfiles !== undefined && typeof loadProfiles !== 'function') ||
         typeof loadCredentials !== 'function' || !settings || typeof settings !== 'object' || Array.isArray(settings)) {
       throw new RelayError('configuration', 400);
     }
     this.directory = directory;
+    this.debugLogger = debugLogger;
     this.loadProfiles = loadProfiles;
     this.loadCredentials = loadCredentials;
     this.settings = { ...settings };
@@ -99,7 +100,7 @@ class RelayManager {
         await current?.relay.close();
         const apiMode = profile?.apiMode === 'anthropic' ? 'anthropic' : profile?.apiMode === 'responses' ? 'responses' : 'chat';
         relay = await startRelay({ upstreamBaseUrl: profile.baseUrl, apiMode, settings: options,
-          systemPrompt: this.systemPromptSettings(profile),
+          systemPrompt: this.systemPromptSettings(profile), debugLogger: this.debugLogger,
           diagnostics: this.directory ? { directory: path.join(this.directory, 'diagnostics'), profileId: id } : undefined,
           credentials: async () => {
           if (this.closed) throw new RelayError('closed', 503);

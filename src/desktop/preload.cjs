@@ -55,6 +55,8 @@ contextBridge.exposeInMainWorld('bridge', {
   openValidationUrl: url => invoke('bridge:open-validation-url', url),
   openSupport: () => invoke('bridge:open-support'),
   openFolder: key => invoke('bridge:open-folder', key),
+  confirmClearDebugLogs: () => invoke('bridge:debug-logs-confirm-clear'),
+  clearDebugLogs: () => invoke('bridge:debug-logs-clear'),
   openSystemPromptFile: () => invoke('bridge:open-system-prompt-file'),
   openDocs: () => invoke('bridge:open-docs'),
 });

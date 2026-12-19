@@ -9,12 +9,13 @@ function bootstrap(startRouter) {
   const defaults = { LS_CLOUD_CODE_ENDPOINT: 'original-cloud', LS_API_SERVER_URL: 'original-genai' };
   const logs = [];
   const modules = {
-    electron: { app: { isReady: () => true, once: () => {} } },
+    electron: { app: { isReady: () => true, once: () => {}, getPath: () => '.' } },
     'node:path': path,
     './core/config.cjs': { ConfigStore: class { resolvedModels() { throw new Error('Unreadable encrypted profile'); } }, CONFIG_DIR: '.', atomicWrite: () => {} },
     './core/credentials.cjs': { createCredentialStorage: () => ({}) },
     './core/router.cjs': { startRouter },
     './core/relay-manager.cjs': { RelayManager: class { close() {} } },
+    './core/debug-logger.cjs': { createDebugLogger: () => ({ directory: '.', write: () => null }) },
     '../lsDefaults.js': defaults,
   };
   const context = { require: name => modules[name], module: { exports: {} }, process: { env: {}, pid: 1 }, console: { warn: text => logs.push(text) } };

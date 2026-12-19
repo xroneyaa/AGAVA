@@ -26,7 +26,8 @@ async function setup(t, handler, extra = {}) {
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const key = 'fixture-sensitive-api-key-123456';
   const profile = { id: 'diagnostic-fixture', enabled: true, baseUrl: upstream, relay: { enabled: true, proxyMode: 'direct', timeoutMs: 2000 } };
-  const manager = new RelayManager({ directory, loadProfiles: () => [profile],
+  const manager = new RelayManager({ directory, debugLogger: require('../src/core/debug-logger.cjs').createDebugLogger({ directory: path.join(directory, 'debug-logs') }),
+    loadProfiles: () => [profile],
     loadCredentials: () => ({ apiKey: key, headers: { 'x-api-key': 'second-sensitive-key-987654' } }), ...extra });
   t.after(() => manager.close());
   const route = await manager.ensure(profile);
@@ -43,7 +44,8 @@ async function setup(t, handler, extra = {}) {
     req.on('error', reject);
     req.end(JSON.stringify({ model: 'fixture-model', input: 'not logged request text', stream: false }));
   });
-  return { manager, directory, key, request, log: path.join(directory, 'diagnostics/upstream-errors.jsonl') };
+  return { manager, directory, key, request, log: path.join(directory, 'diagnostics/upstream-errors.jsonl'),
+    debugDir: path.join(directory, 'debug-logs') };
 }
 
 test('relay logs the real upstream 400 before masking, redacts saved secrets, and preserves safe client diagnostics', async t => {
@@ -77,6 +79,17 @@ test('relay logs the real upstream 400 before masking, redacts saved secrets, an
   assert.match(error.message, /second\.\.\.7654/);
   assert.doesNotMatch(raw, /fixture-sensitive-api-key-123456|second-sensitive-key-987654|not logged request text/);
   assert.equal(calls, 1); // No replay or fallback.
+  const debugFiles = fs.readdirSync(value.debugDir).filter(name => name.endsWith('.jsonl'));
+  const events = debugFiles.flatMap(name => fs.readFileSync(path.join(value.debugDir, name), 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)));
+  assert.ok(events.some(event => event.event === 'provider_http_error_raw' && event.status === 400));
+  const httpErrorEvent = events.find(event => event.event === 'provider_http_error_raw');
+  assert.equal(httpErrorEvent.requestBody.input, 'not logged request text');
+  assert.match(httpErrorEvent.rawResponse, /Original provider reason: call_A/);
+  assert.doesNotMatch(JSON.stringify(events), /fixture-sensitive-api-key-123456|second-sensitive-key-987654/);
+  const exchange = JSON.parse(fs.readFileSync(path.join(value.debugDir, 'last-error-exchange.json'), 'utf8'));
+  assert.equal(exchange.response.status, 400);
+  assert.match(exchange.response.body, /Original provider reason: call_A/);
+  assert.doesNotMatch(JSON.stringify(exchange), /fixture-sensitive-api-key-123456|second-sensitive-key-987654/);
 });
 
 test('local diagnostics decode compressed provider errors without altering their text', async t => {

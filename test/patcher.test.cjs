@@ -33,6 +33,7 @@ test('ASAR rewrite is readable by Electron tooling and preserves unpacked files'
   const stage = path.join(plan.directory, 'app.asar');
   const patched = parseArchive(stage);
   assert.match(readEntry(patched, 'dist/languageServer.js').toString(), /beforeStart\(\)/);
+  assert.ok(readEntry(patched, 'dist/openai-bridge/core/debug-logger.cjs').equals(fs.readFileSync('src/core/debug-logger.cjs')));
   assert.ok(readEntry(patched, 'dist/openai-bridge/core/turn-guard.cjs').equals(fs.readFileSync('src/core/turn-guard.cjs')));
   assert.ok(readEntry(patched, 'dist/openai-bridge/core/session-key.cjs').equals(fs.readFileSync('src/core/session-key.cjs')));
   assert.ok(readEntry(patched, 'dist/openai-bridge/core/system-proxy.cjs').equals(fs.readFileSync('src/core/system-proxy.cjs')));
@@ -218,7 +219,7 @@ for (const legacy of ['0.1.7','0.1.8']) test(`a ${legacy} installation upgrades 
   const receipt=apply(plan.directory,{runningCheck:()=>false});
   assert.equal(receipt.previousInstalledSha256,old);assert.equal(sha256(f.archive),plan.stagedSha256);
   assert.equal(sha256(path.join(backupDir,`previous-${old.slice(0,16)}.asar`)),old);
-  for(const name of ['relay.cjs','relay-manager.cjs','presets.cjs','transfer.cjs']) assert.ok(readEntry(parseArchive(f.archive),'dist/openai-bridge/core/'+name).equals(fs.readFileSync('src/core/'+name)));
+  for(const name of ['relay.cjs','relay-manager.cjs','presets.cjs','transfer.cjs','debug-logger.cjs']) assert.ok(readEntry(parseArchive(f.archive),'dist/openai-bridge/core/'+name).equals(fs.readFileSync('src/core/'+name)));
   restore(f.install,{runningCheck:()=>false});assert.equal(sha256(f.archive),original);
 });
 

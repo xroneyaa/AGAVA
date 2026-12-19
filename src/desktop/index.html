@@ -10,7 +10,7 @@
 <body>
   <a href="#main" class="skip-link" data-i18n="skip">Skip to content</a>
   <aside class="sidebar">
-    <div class="brand"><img class="brand-icon" src="assets/icon.png" alt="" width="46" height="46"><div><strong>AGAVA</strong><span class="brand-description">Antigravity Gateway for API Virtualization &amp; Access</span></div></div>
+    <div class="brand"><img class="brand-icon" src="assets/icon.png" alt="" width="46" height="46"><div><strong>AGAVA <span id="debug-badge" hidden>[DEBUG]</span></strong><span class="brand-description">Antigravity Gateway for API Virtualization &amp; Access</span></div></div>
     <div class="section-label" data-i18n="workspace">LOCAL WORKSPACE</div>
     <nav aria-label="Main navigation" data-i18n-aria="mainNavigation">
       <button class="nav active" data-page="providers" aria-current="page"><span aria-hidden="true">◈</span><span data-i18n="providers">API providers</span><span id="profile-count" class="count">0</span></button>
@@ -45,6 +45,12 @@
     <section id="diagnostics-page" aria-labelledby="diagnostics-title" hidden>
       <header><div><div class="eyebrow" data-i18n="verify">EXPLICIT, ON-DEMAND CHECKS</div><h1 id="diagnostics-title" data-i18n="diagnostics">Diagnostics</h1><p data-i18n="diagnosticsIntro">Test one saved model. No requests run automatically.</p></div></header>
       <div class="warning-strip" data-i18n="costWarning">Provider tests send real requests and may cost money. Tool checks use only a harmless numeric echo, never local commands or files. Authentication and rate-limit failures stop the checks; no identity or protocol fallback is attempted.</div>
+      <div class="panel debug-logs-panel" id="debug-logs-panel" hidden>
+        <h2 data-i18n="debugLogsTitle">Debug logs</h2>
+        <p class="small muted" data-i18n="debugLogsDescription">Local diagnostic logs may contain provider request and response content. Credentials are masked.</p>
+        <p class="small"><span data-i18n="debugLogsPathLabel">Debug log folder</span>: <code id="debug-logs-path"></code></p>
+        <div class="button-row spaced"><button id="open-debug-logs" data-i18n="openDebugLogs">Open debug log folder</button><button id="clear-debug-logs" data-i18n="clearDebugLogs">Clear debug logs</button></div>
+      </div>
       <div class="panel">
         <div class="form-grid diagnostic-controls">
           <label><span data-i18n="provider">Provider</span><select id="diagnostic-provider"></select></label>

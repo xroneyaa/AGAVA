@@ -7,6 +7,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
+const { createDebugLogger } = require('./debug-logger.cjs');
+
+const debugLogger = createDebugLogger();
+function logOAuth(event, data = {}, level = 'info') {
+  try { debugLogger.write({ module: 'oauth', level, event, ...data }); } catch { /* Logging must not affect OAuth handling. */ }
+}
 
 const WINDOW_BYTES = 4096;
 const MAX_URL_LENGTH = 8192;
@@ -185,8 +191,9 @@ function extractValidationUrl(log) {
     const byteEnd = byteStart + Buffer.byteLength(log.slice(index, index + MARKER.length), 'utf8');
     const window = buffer.subarray(Math.max(0, byteStart - WINDOW_BYTES), Math.min(buffer.length, byteEnd + WINDOW_BYTES)).toString('utf8');
     const url = findInWindow(window);
-    if (url) return url;
+    if (url) { logOAuth('oauth_validation_url_extracted', { host: new URL(url).hostname }); return url; }
   }
+  logOAuth('oauth_validation_url_not_found', { length: log.length }, 'warn');
   return null;
 }
 
@@ -200,7 +207,7 @@ function validationUrlFile({ directory, file } = {}) {
 
 function saveValidationUrl(url, options = {}) {
   const valid = validateValidationUrl(url);
-  if (!valid) return null;
+  if (!valid) { logOAuth('oauth_validation_url_rejected', {}, 'warn'); return null; }
   const target = validationUrlFile(options);
   fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
   const temp = `${target}.${crypto.randomBytes(6).toString('hex')}.tmp`;
@@ -211,6 +218,7 @@ function saveValidationUrl(url, options = {}) {
   } finally {
     if (fs.existsSync(temp)) fs.unlinkSync(temp);
   }
+  logOAuth('oauth_validation_url_saved', { host: new URL(valid).hostname });
   return valid;
 }
 

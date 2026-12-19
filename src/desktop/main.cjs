@@ -4,6 +4,7 @@ const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { ConfigStore, CONFIG_DIR, atomicWrite, endpoint } = require('../core/config.cjs');
+const { createDebugLogger } = require('../core/debug-logger.cjs');
 const { createCredentialStorage } = require('../core/credentials.cjs');
 const patcher = require('../core/patcher.cjs');
 const { IntegrationWatchdog } = require('../core/integration-watchdog.cjs');
@@ -50,6 +51,8 @@ let watchdog;
 let language = 'ru';
 let theme = 'purple';
 let integrationAutoUpdate = false;
+const DEBUG_BUILD = true;
+const debugLogger = createDebugLogger({ appDataPath: app.getPath('appData') });
 const locale = (ru, en) => language === 'ru' ? ru : en;
 const preferencesPath = path.join(CONFIG_DIR, 'manager-preferences.json');
 const antigravityRunning = () => { try { return patcher.isAntigravityRunning(); } catch { return false; } };
@@ -90,6 +93,10 @@ async function confirm(message, detail, accept) {
   return result.response === 1;
 }
 
+async function confirmDebugLogsClear() {
+  return confirm(locale('Очистить все локальные debug-логи?', 'Clear all local debug logs?'), '', locale('Очистить', 'Clear'));
+}
+
 function loadPreferences() {
   try {
     const value = JSON.parse(fs.readFileSync(preferencesPath, 'utf8'));
@@ -104,7 +111,7 @@ app.whenReady().then(async () => {
   loadPreferences();
   store = new ConfigStore(createCredentialStorage());
   presets = new PresetStore(CONFIG_DIR);
-  relayManager = new RelayManager({ directory: CONFIG_DIR, loadProfiles: () => store.list(), loadCredentials: id => {
+  relayManager = new RelayManager({ directory: CONFIG_DIR, debugLogger, loadProfiles: () => store.list(), loadCredentials: id => {
     const profile = store.read().profiles.find(p => p.id === id);
     if (!profile) throw new Error('Provider profile was removed.');
     return store.unseal(profile);
@@ -113,7 +120,7 @@ app.whenReady().then(async () => {
   dnsRouter = new DnsRouter();
   window = new BrowserWindow({ width: 1260, height: 900, minWidth: 960, minHeight: 700,
     backgroundColor: { purple: '#101015', green: '#101410', blue: '#101318' }[theme],
-    title: `AGAVA · ${app.getVersion()}`,
+    title: `AGAVA · ${app.getVersion()}${DEBUG_BUILD ? ' [DEBUG]' : ''}`,
     icon: path.join(__dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
     autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
@@ -125,12 +132,14 @@ app.whenReady().then(async () => {
     installDir: patcher.discoverInstall(),
     autoUpdate: integrationAutoUpdate,
     onEvent: event => {
+      try { debugLogger.write({ module: 'watchdog', event: event.type || 'event', level: event.type === 'error' ? 'error' : 'info', detail: event }); } catch { /* Optional diagnostics. */ }
       if (window && !window.isDestroyed()) window.webContents.send('bridge:integration-event', event);
     },
   });
   handle('bridge:initial', () => ({ profiles: store.list(), secureStorage: store.secureAvailable(),
     installDir: patcher.discoverInstall(), version: app.getVersion(), supportedVersion: patcher.SUPPORTED_VERSIONS.join(' / '),
     providerPresets: providerPresets(), customPresets: presets.list(), language, theme, runtimeVersion: patcher.RUNTIME_VERSION,
+    debug: DEBUG_BUILD, debugLogsPath: debugLogger.directory,
     integrationAutoUpdate, watchdog: watchdog.status() }));
   handle('bridge:set-language', value => {
     if (!['ru', 'en'].includes(value)) throw new Error('Unsupported language.');
@@ -304,9 +313,17 @@ app.whenReady().then(async () => {
   });
   handle('bridge:dns-feedback', (host, ip, answered) => dnsRouter.feedback(host, ip, answered));
   handle('bridge:open-folder', key => {
-    const folder = key === 'config' ? CONFIG_DIR : key === 'release' ? path.dirname(app.getPath('exe')) : null;
+    const folder = key === 'config' ? CONFIG_DIR : key === 'release' ? path.dirname(app.getPath('exe')) : key === 'debug-logs' ? debugLogger.directory : null;
     if (!folder) throw new Error('Unknown application folder.');
     return shell.openPath(folder);
+  });
+  handle('bridge:debug-logs-info', () => ({ directory: debugLogger.directory }));
+  handle('bridge:debug-logs-confirm-clear', () => confirmDebugLogsClear());
+  handle('bridge:debug-logs-clear', () => {
+    const cleared = debugLogger.clear();
+    if (!cleared) throw new Error('Debug logs could not be cleared.');
+    debugLogger.write({ module: 'main', level: 'info', event: 'debug_logs_cleared' });
+    return true;
   });
   handle('bridge:open-system-prompt-file', async () => {
     const file = getSystemPromptFilePath(CONFIG_DIR);
@@ -322,9 +339,17 @@ app.whenReady().then(async () => {
     watchdog.start();
     setImmediate(() => { try { watchdog.pollNow(); } catch { /* Poll errors are reported to the UI. */ } });
   }
-}).catch(() => {
+}).catch(error => {
+  try { debugLogger.write({ module: 'main', level: 'error', event: 'startup_failed', error }); } catch { /* Logging is optional. */ }
   dialog.showErrorBox('AGAVA', 'The manager could not start. Your saved profiles and Antigravity installation were not changed.');
   app.quit();
+});
+
+process.on('uncaughtException', error => {
+  try { debugLogger.write({ module: 'main', level: 'error', event: 'uncaughtException', error }); } catch { /* Logging must not mask the original error. */ }
+});
+process.on('unhandledRejection', reason => {
+  try { debugLogger.write({ module: 'main', level: 'error', event: 'unhandledRejection', error: reason }); } catch { /* Logging must not mask the original rejection. */ }
 });
 
 app.on('before-quit', () => {

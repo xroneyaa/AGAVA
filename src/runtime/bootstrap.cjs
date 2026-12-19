@@ -6,6 +6,7 @@ const { ConfigStore, CONFIG_DIR, atomicWrite } = require('./core/config.cjs');
 const { createCredentialStorage } = require('./core/credentials.cjs');
 const { startRouter } = require('./core/router.cjs');
 const { RelayManager } = require('./core/relay-manager.cjs');
+const { createDebugLogger } = require('./core/debug-logger.cjs');
 
 let pending;
 let router;
@@ -21,7 +22,8 @@ async function beforeStart() {
       try { return store.resolvedModels(); }
       catch { console.warn('[OpenAI Bridge] Custom profiles are unavailable. Google models remain available. Re-enter the provider credentials in the manager.'); return []; }
     };
-    const relayManager = new RelayManager({ directory: CONFIG_DIR,
+    const debugLogger = createDebugLogger({ appDataPath: app.getPath('appData') });
+    const relayManager = new RelayManager({ directory: CONFIG_DIR, debugLogger,
       loadProfiles: () => store.list(),
       loadCredentials: id => {
         const profile = store.read().profiles.find(p => p.id === id);
