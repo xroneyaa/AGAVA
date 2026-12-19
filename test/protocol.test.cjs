@@ -472,3 +472,24 @@ test('text before tool calls and truncated stream errors remain intact', () => {
   truncated.accept({ choices: [{ delta: { content: 'Partial text' } }] });
   assert.throws(() => truncated.end(), error => error.code === 'EPROVIDERTRUNCATED');
 });
+
+test('Responses API enforces contiguous parallel function_call history and rejects ETOOLHISTORY', () => {
+  const request = toResponsesRequest({ model: 'test', stream: false, messages: [
+    { role: 'user', content: 'go' },
+    { role: 'assistant', content: null, tool_calls: [
+      { id: 'a', function: { name: 'read', arguments: '{}' } },
+      { id: 'b', function: { name: 'read', arguments: '{}' } },
+    ] },
+    { role: 'tool', tool_call_id: 'a', content: 'one' },
+    { role: 'tool', tool_call_id: 'b', content: 'two' },
+  ] });
+  assert.deepEqual(request.input.map(item => item.type || item.role), ['user', 'function_call', 'function_call', 'function_call_output', 'function_call_output']);
+  assert.throws(() => toResponsesRequest({ model: 'test', messages: [
+    { role: 'assistant', content: null, tool_calls: [{ id: 'a', function: { name: 'read', arguments: '{}' } }] },
+    { role: 'user', content: 'interrupt' },
+    { role: 'tool', tool_call_id: 'a', content: 'late' },
+  ] }), error => error.code === 'ETOOLHISTORY');
+  assert.throws(() => toResponsesRequest({ model: 'test', messages: [
+    { role: 'tool', tool_call_id: 'orphan', content: 'no call' },
+  ] }), error => error.code === 'ETOOLHISTORY');
+});

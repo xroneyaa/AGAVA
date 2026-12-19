@@ -253,18 +253,38 @@ function toChatRequest(body, model, stream) {
 function toResponsesRequest(chat) {
   const input = [];
   const instructions = [];
+  const pendingCalls = new Set();
+  const pushInput = item => {
+    if (item.type === 'function_call') {
+      if (pendingCalls.has(item.call_id)) {
+        throw protocolError('ETOOLHISTORY', 'Duplicate tool call ID in conversation history.');
+      }
+      pendingCalls.add(item.call_id);
+    } else if (item.type === 'function_call_output') {
+      if (!pendingCalls.has(item.call_id)) {
+        throw protocolError('ETOOLHISTORY', 'Tool result does not match a preceding tool call. Start a new conversation after switching providers.');
+      }
+      pendingCalls.delete(item.call_id);
+    } else if (pendingCalls.size > 0) {
+      throw protocolError('ETOOLHISTORY', 'Incomplete tool call history: missing tool result for a preceding tool call. Start a new conversation after switching providers.');
+    }
+    input.push(item);
+  };
   for (const msg of chat.messages) {
     if (msg.role === 'system') instructions.push(msg.content);
-    else if (msg.role === 'tool') input.push({ type: 'function_call_output', call_id: msg.tool_call_id, output: msg.content });
+    else if (msg.role === 'tool') pushInput({ type: 'function_call_output', call_id: msg.tool_call_id, output: msg.content });
     else {
       if (msg.content) {
         const content = (Array.isArray(msg.content) ? msg.content : [{ type: 'text', text: msg.content }]).map(p => p.type === 'image_url'
           ? { type: 'input_image', image_url: p.image_url.url }
           : { type: msg.role === 'assistant' ? 'output_text' : 'input_text', text: p.text });
-        input.push({ role: msg.role, content });
+        pushInput({ role: msg.role, content });
       }
-      for (const call of msg.tool_calls || []) input.push({ type: 'function_call', call_id: call.id, name: call.function.name, arguments: call.function.arguments });
+      for (const call of msg.tool_calls || []) pushInput({ type: 'function_call', call_id: call.id, name: call.function.name, arguments: call.function.arguments });
     }
+  }
+  if (pendingCalls.size > 0) {
+    throw protocolError('ETOOLHISTORY', 'Incomplete tool call history: missing tool result for a preceding tool call. Start a new conversation after switching providers.');
   }
   const result = { model: chat.model, input, stream: chat.stream, store: false };
   if (instructions.length) result.instructions = instructions.join('\n\n');

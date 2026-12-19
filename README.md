@@ -12,7 +12,7 @@ Electron-менеджер управляет провайдерами, диаг�
 [Скачать](https://github.com/xroneyaa/AGAVA/releases/latest) ·
 [Руководство](docs/usage.md) · [История изменений](CHANGELOG.md) · [MIT](LICENSE)
 
-**Версия 1.1.0 · Windows x64 · Русский / English.** Неофициальный экспериментальный
+**Версия 1.1.1 · Windows x64 · Русский / English.** Неофициальный экспериментальный
 community-форк [xroneyaa/antigravity-openai-bridge](https://github.com/xroneyaa/antigravity-openai-bridge),
 не продукт Google и не официальная BYOK-интеграция. Исходная MIT-атрибуция сохранена.
 Проверенные версии **Antigravity App: 2.39.0 и 2.41.1**. Другие версии Antigravity App
@@ -32,17 +32,21 @@ Pet-проект для личного и разрешённого исполь�
 
 | Файл | Назначение |
 | --- | --- |
-| [AGAVA-1.1.0-windows-x64.exe](https://github.com/xroneyaa/AGAVA/releases/download/v1.1.0/AGAVA-1.1.0-windows-x64.exe) | Portable-менеджер для Windows x64; Node.js пользователю не нужен |
-| [AGAVA-1.1.0-source.zip](https://github.com/xroneyaa/AGAVA/releases/download/v1.1.0/AGAVA-1.1.0-source.zip) | Исходники по разрешающему списку, без пользовательских данных и Google binaries |
-| [SHA256SUMS.txt](https://github.com/xroneyaa/AGAVA/releases/download/v1.1.0/SHA256SUMS.txt) | SHA-256 исполняемого файла и исходного архива |
+| [AGAVA-1.1.1-windows-x64.exe](https://github.com/xroneyaa/AGAVA/releases/download/v1.1.1/AGAVA-1.1.1-windows-x64.exe) | Portable-менеджер для Windows x64; Node.js пользователю не нужен |
+| [AGAVA-1.1.1-source.zip](https://github.com/xroneyaa/AGAVA/releases/download/v1.1.1/AGAVA-1.1.1-source.zip) | Исходники по разрешающему списку, без пользовательских данных и Google binaries |
+| [SHA256SUMS.txt](https://github.com/xroneyaa/AGAVA/releases/download/v1.1.1/SHA256SUMS.txt) | SHA-256 исполняемого файла и исходного архива |
 
 EXE **не подписан цифровой подписью**: Windows может показать предупреждение о
 неизвестном издателе. Логотип и сведения о версии не являются подписью. Проверяйте
 источник и SHA-256; совпадение хеша подтверждает байты, а не доверие к автору.
 Не отключайте защиту Windows или проверки подписи/прав ради запуска.
 
-## Возможности 1.1.0
+## Возможности 1.1.1
 
+- **Исправлен порядок параллельных вызовов инструментов** (HTTP 400 / `ETOOLHISTORY`):
+  все `tool`-ответы одного батча идут строго подряд до пользовательских вложений с
+  картинками, включая случаи, когда `functionResponse` пришли в разных `contents`;
+  добавлена явная проверка tool-истории для OpenAI Responses и Anthropic Messages.
 - **Material You-inspired** интерфейс: фиолетовая (по умолчанию), зелёная и синяя
   тёмные палитры, RU/EN, поиск провайдеров и моделей, фильтр включённых моделей,
   вкладки редактора.
@@ -260,7 +264,7 @@ npm run checksums
 
 ## English essentials
 
-**AGAVA 1.1.0** is an unofficial, experimental MIT fork of xroneyaa's bridge for
+**AGAVA 1.1.1** is an unofficial, experimental MIT fork of xroneyaa's bridge for
 **Antigravity App (verified: 2.39.0 / 2.41.1 on Windows x64; other versions with
 compatible module anchors require explicit CAUTION confirmation)**, not a Google
 product. It adds authorized OpenAI-compatible providers and local models to the native

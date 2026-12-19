@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.1.1 — 2026-12-19 · AGAVA
+
+**AGAVA — Antigravity Gateway for API Virtualization & Access**
+([xroneyaa/AGAVA](https://github.com/xroneyaa/AGAVA)). Release assets:
+`AGAVA-1.1.1-windows-x64.exe` and `SHA256SUMS.txt`.
+
+### Fixed
+
+- **Parallel tool calls history ordering (HTTP 400 / `ETOOLHISTORY`)**: in OpenAI Chat,
+  all tool responses of a batch stay strictly contiguous immediately after
+  `assistant(tool_calls)` before any user image/text attachments, including when
+  `functionResponse` entries arrive in separate `contents` items.
+- **Explicit tool-history validation** for OpenAI Responses (`function_call` /
+  `function_call_output`) and Anthropic Messages (`tool_use` / `tool_result`):
+  orphan or missing tool results now fail explicitly with `ETOOLHISTORY` instead of
+  producing an invalid provider payload.
+
 ## 1.1.0 — 2026-12-19 · AGAVA
 
 **AGAVA — Antigravity Gateway for API Virtualization & Access**
