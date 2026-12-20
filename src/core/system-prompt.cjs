@@ -193,98 +193,6 @@ function isKnownSystemPromptPreset(value) {
   return value === 'inherit' || PRESET_IDS.includes(value) || Object.prototype.hasOwnProperty.call(PRESET_ALIASES, value);
 }
 
-// Matches a model rule against a concrete model id. Exact match wins, then the
-// most specific leading prefix, then a catch-all wildcard, then a suffix pattern.
-// Rules are case-insensitive and the first rule with the same specificity wins.
-function matchModelPromptRule(rules, modelId) {
-  const id = typeof modelId === 'string' ? modelId.trim().toLowerCase() : '';
-  if (!id || !Array.isArray(rules)) return null;
-  let best = null;
-  let bestRank = -1;
-  let bestLength = -1;
-  for (const rule of rules) {
-    if (!rule || rule.enabled === false) continue;
-    const pattern = typeof rule.modelId === 'string' ? rule.modelId.trim().toLowerCase() : '';
-    if (!pattern) continue;
-    let rank = -1;
-    let length = pattern.length;
-    if (pattern === id) { rank = 3; length = pattern.length; }
-    else if (pattern === '*') { rank = 1; length = 0; }
-    else if (pattern.endsWith('*') && !pattern.startsWith('*') && id.startsWith(pattern.slice(0, -1))) { rank = 2; length = pattern.length - 1; }
-    else if (pattern.startsWith('*') && !pattern.endsWith('*') && id.endsWith(pattern.slice(1))) { rank = 0; length = pattern.length - 1; }
-    if (rank > bestRank || (rank === bestRank && length > bestLength)) {
-      best = rule;
-      bestRank = rank;
-      bestLength = length;
-    }
-  }
-  return best;
-}
-
-function mergePromptRule(base, rule) {
-  if (!rule) return base;
-  const rulePreset = rule.preset && rule.preset !== 'inherit' && isKnownSystemPromptPreset(rule.preset)
-    ? normalizeSystemPromptPreset(rule.preset) : base.preset;
-  const mode = rule.mode && rule.mode !== 'inherit' && MODES.includes(rule.mode) ? rule.mode : base.mode;
-  const hasRuleText = typeof rule.text === 'string' && rule.text.length > 0;
-  let preset = rulePreset;
-  let text = base.text;
-  if (hasRuleText) {
-    // A rule with custom text and no explicit preset applies that text as the prompt body.
-    if (!rule.preset || rule.preset === 'inherit') preset = 'custom';
-    text = rule.text;
-  } else if (preset === 'custom' && !base.text) {
-    text = '';
-  } else if (preset !== 'custom' && (!rule.preset || rule.preset === 'inherit') && base.preset !== 'custom') {
-    text = base.text;
-  }
-  return {
-    ...base,
-    enabled: rule.enabled !== false,
-    mode,
-    preset,
-    text: preset === 'custom' ? (hasRuleText ? rule.text : base.text) : (hasRuleText ? rule.text : (base.preset === preset ? base.text : '')),
-    preserveIdeBase: rule.preset === 'custom' && rule.preserveIdeBase === false ? false : (preset === 'custom' ? (rule.preserveIdeBase === false ? false : base.preserveIdeBase) : true),
-    source: 'model-rule',
-    matchedModelId: rule.modelId,
-  };
-}
-
-function resolvePromptForModel(settings, modelId) {
-  const base = settings && typeof settings === 'object' ? settings : {};
-  const scope = base.modelRulesScope || 'any';
-  const rules = (Array.isArray(base.modelRules) ? base.modelRules : []).filter(rule =>
-    rule && typeof rule === 'object' && (!scope || scope === 'any' || !rule.target || rule.target === 'any' || rule.target === scope));
-  if (!rules.length) return base;
-  const id = typeof modelId === 'string' ? modelId.trim().toLowerCase() : '';
-  if (!id) return base;
-  const pattern = rule => typeof rule.modelId === 'string' ? rule.modelId.trim().toLowerCase() : '';
-  const active = rule => rule && rule.enabled !== false && pattern(rule);
-  const catchAll = rules.find(rule => active(rule) && pattern(rule) === '*');
-  const suffix = rules.filter(rule => active(rule) && pattern(rule).startsWith('*') && !pattern(rule).endsWith('*') && id.endsWith(pattern(rule).slice(1)))
-    .sort((a, b) => pattern(b).length - pattern(a).length)[0];
-  const prefix = rules.filter(rule => active(rule) && pattern(rule).endsWith('*') && !pattern(rule).startsWith('*') && id.startsWith(pattern(rule).slice(0, -1)))
-    .sort((a, b) => pattern(b).length - pattern(a).length)[0];
-  const exact = rules.find(rule => active(rule) && pattern(rule) === id);
-  let result = base;
-  for (const rule of [catchAll, suffix, prefix, exact]) {
-    if (rule) result = mergePromptRule(result, rule);
-  }
-  return result;
-}
-
-function scopedModelRules(source, explicitScope) {
-  const rules = Array.isArray(source.modelRules) ? source.modelRules : [];
-  const scope = explicitScope || source.modelRulesScope || 'any';
-  if (!rules.length) return [];
-  if (scope === 'any') return rules;
-  return rules.filter(rule => {
-    if (!rule || typeof rule !== 'object') return false;
-    const target = rule.target || rule.scope || 'any';
-    return target === 'any' || target === scope;
-  });
-}
-
 function normalizeSystemPromptSettings(input = {}) {
   const source = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
   const hasEnabled = source.systemPromptEnabled !== undefined || source.enabled !== undefined;
@@ -318,7 +226,6 @@ function normalizeSystemPromptSettings(input = {}) {
     captureFile: typeof source.captureFile === 'string' && source.captureFile.trim() ? source.captureFile.trim() : null,
     directory: typeof source.directory === 'string' && source.directory.trim() ? source.directory.trim() : null,
     format: typeof source.format === 'string' && source.format.trim() ? source.format.trim() : null,
-    modelRules: scopedModelRules(source),
   };
 }
 
@@ -340,7 +247,7 @@ function normalizeGoogleSystemPromptSettings(input = {}) {
   let enabled;
   if (own('googleSystemPromptEnabled')) enabled = source.googleSystemPromptEnabled === true;
   else if (own('googleEnabled')) enabled = source.googleEnabled === true;
-  else if (own('enabled')) enabled = source.enabled === true;
+  else if (!hasGoogleKey && own('enabled')) enabled = source.enabled === true;
   else enabled = false;
   let modeValue;
   if (own('googleMode')) modeValue = source.googleMode;
@@ -377,12 +284,6 @@ function normalizeGoogleSystemPromptSettings(input = {}) {
     capture: rawCapture === true,
     captureFile: typeof source.captureFile === 'string' && source.captureFile.trim() ? source.captureFile.trim() : null,
     directory: typeof source.directory === 'string' && source.directory.trim() ? source.directory.trim() : null,
-    googleEnabled: enabled === true,
-    googleMode: mode,
-    googleText: text,
-    googlePreserveIdeBase: preserveIdeBase,
-    googlePreset,
-    modelRules: scopedModelRules(source, source.modelRulesScope || 'google'),
   };
 }
 
@@ -462,30 +363,7 @@ function rewriteGooglePayload(clone, finalText) {
 
 function applyGoogleSystemPrompt(payload, inputSettings = {}, options = {}) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return payload;
-  const modelId = options && typeof options === 'object' ? options.modelId : undefined;
-  const source = inputSettings && typeof inputSettings === 'object' && !Array.isArray(inputSettings) ? inputSettings : {};
-  const own = key => Object.prototype.hasOwnProperty.call(source, key);
-  const spreadOverride = own('googlePreset') && (
-    (own('preset') && source.preset !== source.googlePreset) ||
-    (own('text') && source.text !== source.googleText) ||
-    (own('mode') && source.mode !== source.googleMode) ||
-    (own('enabled') && source.enabled !== source.googleEnabled) ||
-    (own('preserveIdeBase') && source.preserveIdeBase !== source.googlePreserveIdeBase)
-  );
-  const rawSettings = normalizeGoogleSystemPromptSettings(spreadOverride ? {
-    ...source,
-    googleEnabled: own('enabled') ? source.enabled === true : source.googleEnabled,
-    googleMode: own('mode') ? source.mode : source.googleMode,
-    googlePreset: own('preset') ? source.preset : source.googlePreset,
-    googleText: own('text') ? source.text : source.googleText,
-    googlePreserveIdeBase: own('preserveIdeBase') ? source.preserveIdeBase : source.googlePreserveIdeBase,
-  } : source);
-  // Group default (Google) sits between the global preset and per-model rules.
-  const settings = resolvePromptForModel({
-    ...rawSettings,
-    modelRules: scopedModelRules(rawSettings, 'google'),
-    modelRulesScope: 'google',
-  }, modelId);
+  const settings = normalizeGoogleSystemPromptSettings(inputSettings);
   if (settings.capture) {
     captureSystemPrompt(payload, settings.directory, settings.captureFile);
   }
@@ -768,8 +646,7 @@ function applySystemPrompt(payload, inputSettings = {}, options = {}) {
   if (isGooglePayload(payload, format)) {
     return applyGoogleSystemPrompt(payload, inputSettings, options);
   }
-  const rawSettings = normalizeSystemPromptSettings({ ...inputSettings, ...(format ? { format } : {}) });
-  const settings = resolvePromptForModel(rawSettings, modelId);
+  const settings = normalizeSystemPromptSettings({ ...inputSettings, ...(format ? { format } : {}) });
   if (settings.capture) {
     captureSystemPrompt(payload, settings.directory, settings.captureFile);
   }
@@ -826,7 +703,4 @@ module.exports = {
   captureSystemPrompt,
   resolvePromptText,
   applySystemPrompt,
-  matchModelPromptRule,
-  resolvePromptForModel,
-  mergePromptRule,
 };

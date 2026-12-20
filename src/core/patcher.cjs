@@ -13,7 +13,7 @@ const { SUPPORTED_ANTIGRAVITY_VERSIONS } = require('./constants.cjs');
 const patternsModule = require('./patterns.cjs');
 const SUPPORTED_VERSIONS = SUPPORTED_ANTIGRAVITY_VERSIONS;
 const VERIFIED_VERSIONS = SUPPORTED_VERSIONS;
-const LEGACY_VERSIONS = ['0.1.0', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.1.7', '0.1.8', '0.2.0', '0.2.2', '0.2.3', '1.0.0', '1.1.0', '1.1.1', '1.2.0', '1.2.1'];
+const LEGACY_VERSIONS = ['0.1.0', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.1.7', '0.1.8', '0.2.0', '0.2.2', '0.2.3', '1.0.0', '1.1.0', '1.1.1', '1.2.0', '1.2.1', '2.0.0'];
 const { RUNTIME_VERSION } = require('./meta.cjs');
 const MARKER = `/* antigravity-openai-bridge:${RUNTIME_VERSION} */`;
 const runtimeVersion = source => /\/\* antigravity-openai-bridge:(\d+\.\d+\.\d+) \*\//.exec(source)?.[1] ?? null;

@@ -233,13 +233,13 @@ test('renderer populates and saves profile relay proxy fields through the existi
 test('renderer shows an error notice when saving Google prompt settings fails and keeps current title version', async () => {
   const bridge = {
     initial: async () => ({ profiles: [], providerPresets: [], customPresets: [], language: 'ru', secureStorage: true,
-      version: '2.0.0', supportedVersion: '2.41.1', installDir: '',
+      version: '2.0.1', supportedVersion: '2.41.1', installDir: '',
       googleSystemPrompt: { enabled: false, mode: 'replace', preset: 'opencode', text: '', preserveIdeBase: true, captureSystemPrompt: false },
       bypass: { proxyEnabled: false, proxyMode: 'custom', proxyUrl: '', injectChildProxyEnv: false, strictProxyNoFallback: false } }),
     setLanguage: async () => 'ru', saveGoogleSystemPrompt: async () => { throw new Error('Disk is full'); },
   };
   const ui = await load(bridge, { uiDir: 'src/core/ui' });
-  assert.equal(ui.document.title, 'AGAVA · 2.0.0');
+  assert.equal(ui.document.title, 'AGAVA · 2.0.1');
   await ui.input('#google-prompt-enabled', true, 'change');
   const notice = ui.find('#notice');
   assert.equal(notice.hidden, false);

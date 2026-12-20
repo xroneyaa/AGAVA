@@ -233,48 +233,8 @@ const GLOBAL_SETTINGS_DEFAULTS = Object.freeze({
     googleText: '',
     googlePreserveIdeBase: true,
     capture: false,
-    modelRules: Object.freeze([]),
   }),
 });
-
-function validatePromptRule(rule, { tolerant = false } = {}) {
-  if (!rule || typeof rule !== 'object' || Array.isArray(rule)) {
-    if (tolerant) return null;
-    throw new Error('System prompt rule must be an object.');
-  }
-  const modelId = typeof rule.modelId === 'string' ? rule.modelId.trim() : '';
-  if (!modelId || modelId.length > 300 || /[\x00-\x1f\x7f]/.test(modelId)) {
-    if (tolerant) return null;
-    throw new Error('System prompt rule requires a valid model ID.');
-  }
-  const rawPreset = rule.preset === undefined ? 'custom' : rule.preset;
-  if (!isKnownSystemPromptPreset(rawPreset)) {
-    if (tolerant) return null;
-    throw new Error('Invalid system prompt preset in rule.');
-  }
-  const preset = normalizeSystemPromptPreset(rawPreset);
-  const text = typeof rule.text === 'string' ? rule.text : '';
-  if (text.length > 200000) {
-    if (tolerant) return null;
-    throw new Error('System prompt rule text is too long (maximum 200000 characters).');
-  }
-  const mode = rule.mode === undefined ? 'inherit' : (['inherit', 'append', 'prepend', 'replace'].includes(rule.mode) ? rule.mode : null);
-  if (!mode) {
-    if (tolerant) return null;
-    throw new Error('Invalid system prompt rule mode.');
-  }
-  const enabled = rule.enabled === undefined ? (preset !== 'inherit') : rule.enabled === true;
-  const target = ['custom', 'google', 'any'].includes(rule.target) ? rule.target : 'any';
-  return {
-    modelId,
-    enabled,
-    preset,
-    text,
-    mode,
-    target,
-    preserveIdeBase: rule.preserveIdeBase !== false,
-  };
-}
 
 function validateGlobalSystemPrompt(input = {}, { tolerant = false } = {}) {
   const source = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
@@ -298,23 +258,14 @@ function validateGlobalSystemPrompt(input = {}, { tolerant = false } = {}) {
   const rawGoogleMode = source.googleMode;
   const googleMode = ['replace', 'prepend', 'append', 'off'].includes(rawGoogleMode) ? (rawGoogleMode === 'off' ? 'replace' : rawGoogleMode) : 'replace';
   if (!tolerant && rawGoogleMode !== undefined && !['replace', 'prepend', 'append', 'off'].includes(rawGoogleMode)) throw new Error('Invalid Google system prompt mode.');
-  const googleText = typeof source.googleText === 'string' ? source.googleText : text;
+  // Never fall back from Google prompt text to Global default text.
+  const googleText = typeof source.googleText === 'string' ? source.googleText : '';
   if (googleText.length > 200000) {
     if (!tolerant) throw new Error('Google system prompt text is too long (maximum 200000 characters).');
   }
   const googlePreserveIdeBase = source.googlePreserveIdeBase !== false;
   const capture = source.capture === true || source.captureSystemPrompt === true;
-  const rawRules = Array.isArray(source.modelRules) ? source.modelRules : [];
-  const seen = new Set();
-  const modelRules = [];
-  for (const raw of rawRules.slice(0, SYSTEM_PROMPT_RULE_LIMIT)) {
-    const rule = validatePromptRule(raw, { tolerant });
-    if (!rule) continue;
-    const key = (rule.target || 'any') + ':' + rule.modelId.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    modelRules.push(rule);
-  }
+  // Legacy global modelRules are silently ignored/dropped on load and save.
   return {
     enabled,
     mode,
@@ -327,7 +278,6 @@ function validateGlobalSystemPrompt(input = {}, { tolerant = false } = {}) {
     googleText,
     googlePreserveIdeBase,
     capture,
-    modelRules,
   };
 }
 
@@ -667,7 +617,7 @@ class ConfigStore {
     const global = globalPrompt || this.readSystemPrompt();
     if (inherit) {
       if (profile?.systemPromptEnabled === false) {
-        return { ...normalizeSystemPromptSettings(global), enabled: false, modelRulesScope: 'custom' };
+        return { ...normalizeSystemPromptSettings(global), enabled: false };
       }
       return normalizeSystemPromptSettings({
         enabled: global.enabled === true && profile?.systemPromptEnabled !== false,
@@ -676,8 +626,6 @@ class ConfigStore {
         text: global.text,
         preserveIdeBase: global.preserveIdeBase,
         capture: profile?.captureSystemPrompt === true || global.capture === true,
-        modelRules: Array.isArray(global.modelRules) ? global.modelRules : [],
-        modelRulesScope: 'custom',
       });
     }
     return normalizeSystemPromptSettings({
@@ -759,7 +707,6 @@ class ConfigStore {
       preserveIdeBase: prompt.preserveIdeBase,
       preserveIdeContext: prompt.preserveIdeBase,
       captureSystemPrompt: prompt.capture,
-      systemPromptModelRules: Array.isArray(prompt.modelRules) ? prompt.modelRules : [],
       relay: validateRelay(profile.relay),
       apiKey: secrets.apiKey,
       headers: { ...headers },
@@ -795,4 +742,4 @@ class ConfigStore {
 }
 
 module.exports = { ConfigStore, CONFIG_DIR, LOGS_DIR, BACKUPS_DIR, RUNTIME_DIR, runtimeDir: dataDirs.runtimeDir, GLOBAL_SETTINGS_DEFAULTS, SYSTEM_PROMPT_RULE_LIMIT, OPENCODE_USER_AGENT, API_MODES, BYPASS_DEFAULTS, BYPASS_MODES, applyOpenCodeProfile, atomicWrite, normalizeBaseUrl, endpoint, validateHeaders, validateModel, validateRelay,
-  validateBypass, readBypassConfig, validatePromptRule, validateGlobalSystemPrompt, validateGlobalSettings, readGlobalSettingsConfig, redactProxyUrl, normalizeProxyUrl };
+  validateBypass, readBypassConfig, validateGlobalSystemPrompt, validateGlobalSettings, readGlobalSettingsConfig, redactProxyUrl, normalizeProxyUrl };

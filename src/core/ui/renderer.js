@@ -16,7 +16,7 @@
     googlePrompt: { enabled: false, mode: 'replace', preset: 'opencode', text: '', preserveIdeBase: true, captureSystemPrompt: false },
     bypass: { proxyEnabled: false, proxyMode: 'custom', proxyUrl: '', injectChildProxyEnv: false, strictProxyNoFallback: false },
     systemPrompt: { enabled: false, mode: 'replace', preset: 'opencode', text: '', preserveIdeBase: true },
-    modelRules: [], debugStatus: null, status: null, embedded: false,
+    debugStatus: null, status: null, embedded: false,
     hotkey: { hotkey: 'F8', hotkeyEnabled: true, defaultHotkey: 'F8', allowedHotkeys: ['F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11'], registered: false, registeredAccelerator: null, focused: false, error: null },
   };
   const t = (key, values) => I.t(state.language, key, values);
@@ -56,10 +56,13 @@
       .replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/gi, '$1[redacted]@')
       .replace(/(https?:\/\/(?:localhost|127\.\d+\.\d+\.\d+|\[::1\])(?::\d+)?)\/[^\s]*\/v1\b/gi, '$1/[private-route]/v1');
   }
-  const overlay = { open: false, active: false, frame: 0, timer: 0, drag: null, reduced: false, theme: null };
+  const overlay = { open: false, active: false, frame: 0, timer: 0, closeTimer: 0, drag: null, dragX: 0, dragY: 0, reduced: false, theme: null };
   function cancelOverlayOpenSchedule() {
     if (overlay.frame) { cancelAnimationFrame(overlay.frame); overlay.frame = 0; }
     if (overlay.timer) { clearTimeout(overlay.timer); overlay.timer = 0; }
+  }
+  function cancelOverlayCloseReset() {
+    if (overlay.closeTimer) { clearTimeout(overlay.closeTimer); overlay.closeTimer = 0; }
   }
   // IDE snapshots are independent of the removed user-selectable theme controls.
   function applyNativeTheme(theme) {
@@ -104,9 +107,23 @@
       root.style.setProperty('--font-family', theme.font);
     }
   }
-  function resetOverlayPosition(shell) {
+  function setOverlayOffset(shell, x, y) {
+    overlay.dragX = x;
+    overlay.dragY = y;
     if (!shell || !shell.style) return;
-    for (const prop of ['left', 'top', 'right', 'bottom', 'transform']) {
+    if (typeof shell.style.setProperty === 'function') {
+      shell.style.setProperty('--drag-x', `${x}px`);
+      shell.style.setProperty('--drag-y', `${y}px`);
+    } else {
+      shell.style['--drag-x'] = `${x}px`;
+      shell.style['--drag-y'] = `${y}px`;
+    }
+  }
+  function resetOverlayPosition(shell) {
+    overlay.dragX = 0;
+    overlay.dragY = 0;
+    if (!shell || !shell.style) return;
+    for (const prop of ['--drag-x', '--drag-y', 'left', 'top', 'right', 'bottom', 'transform']) {
       if (typeof shell.style.removeProperty === 'function') shell.style.removeProperty(prop);
       else delete shell.style[prop];
     }
@@ -120,11 +137,12 @@
     if (!shell || !backdrop) return;
     const open = payload.open !== false, wasOpen = overlay.open;
     overlay.open = open; backdrop.hidden = false;
-    if (open !== wasOpen) cancelOverlayOpenSchedule();
+    if (open !== wasOpen) { cancelOverlayOpenSchedule(); cancelOverlayCloseReset(); }
     shell.classList.toggle('reduced-motion',overlay.reduced);
     if (open && !wasOpen) {
       overlay.drag = null;
       shell.classList.remove('is-dragging');
+      // Always reset position strictly before a new open so the card opens centered.
       resetOverlayPosition(shell);
       shell.classList.remove('is-closing'); void shell.offsetWidth;
       const reveal = () => {
@@ -138,10 +156,19 @@
         overlay.timer = setTimeout(reveal, 50);
       }
     } else if (!open) {
+      // Keep current --drag-x/--drag-y during the close animation so the card closes in place.
       overlay.drag = null;
       shell.classList.remove('is-dragging');
-      resetOverlayPosition(shell);
       shell.classList.add('is-closing'); shell.classList.remove('is-open'); backdrop.classList.remove('is-open');
+      cancelOverlayCloseReset();
+      if (overlay.reduced) {
+        resetOverlayPosition(shell);
+      } else {
+        overlay.closeTimer = setTimeout(() => {
+          overlay.closeTimer = 0;
+          if (!overlay.open) resetOverlayPosition(shell);
+        }, 160);
+      }
     }
   }
   function setupOverlay() {
@@ -152,37 +179,39 @@
     document.addEventListener('keydown',event => {
       if (event.key === 'Escape' && overlay.active && !$('#profile-dialog')?.open) { event.preventDefault(); close(); }
     });
-    const clampPosition = (left, top, width, height) => {
-      const r = shell.getBoundingClientRect();
-      const w = Number.isFinite(width) && width > 0 ? width : (shell.offsetWidth || r.width || 0);
-      const h = Number.isFinite(height) && height > 0 ? height : (shell.offsetHeight || r.height || 0);
-      const maxLeft = Math.max(0, innerWidth - w);
-      const maxTop = Math.max(0, innerHeight - h);
-      shell.style.left = Math.max(0, Math.min(maxLeft, left)) + 'px';
-      shell.style.top = Math.max(0, Math.min(maxTop, top)) + 'px';
-      shell.style.right = 'auto';
-      shell.style.bottom = 'auto';
+    const clampOffset = (dx, dy, baseLeft, baseTop, width, height) => {
+      const minDx = -baseLeft;
+      const maxDx = Math.max(minDx, innerWidth - width - baseLeft);
+      const minDy = -baseTop;
+      const maxDy = Math.max(minDy, innerHeight - height - baseTop);
+      const clampedX = Math.max(minDx, Math.min(maxDx, dx));
+      const clampedY = Math.max(minDy, Math.min(maxDy, dy));
+      setOverlayOffset(shell, clampedX, clampedY);
     };
     shell.addEventListener('pointerdown',event => {
       if (!overlay.active || event.button !== 0) return;
-      if (event.target.closest('button,input,select,textarea,a,label')) return;
-      if (!event.target.closest('.sidebar > .brand, main > section > header')) return;
+      // Allow dragging strictly by the AGAVA icon in the top-left corner of the sidebar.
+      const icon = event.target.closest('.brand-icon');
+      if (!icon || !event.target.closest('.sidebar')) return;
       const r = shell.getBoundingClientRect();
       const w = shell.offsetWidth || r.width;
       const h = shell.offsetHeight || r.height;
       // Account for any active scale transform so dragging starts without a jump.
-      const left = w > 0 && r.width > 0 ? (r.left + r.right - w) / 2 : r.left;
-      const top = h > 0 && r.height > 0 ? (r.top + r.bottom - h) / 2 : r.top;
-      overlay.drag = { id: event.pointerId, x: event.clientX, y: event.clientY, left, top, width: w, height: h };
-      shell.style.transform = 'none';
-      clampPosition(left, top, w, h);
+      const visualLeft = w > 0 && r.width > 0 ? (r.left + r.right - w) / 2 : r.left;
+      const visualTop = h > 0 && r.height > 0 ? (r.top + r.bottom - h) / 2 : r.top;
+      const curX = Number.isFinite(overlay.dragX) ? overlay.dragX : 0;
+      const curY = Number.isFinite(overlay.dragY) ? overlay.dragY : 0;
+      const baseLeft = visualLeft - curX;
+      const baseTop = visualTop - curY;
+      overlay.drag = { id: event.pointerId, x: event.clientX, y: event.clientY, startX: curX, startY: curY, baseLeft, baseTop, width: w, height: h };
+      setOverlayOffset(shell, curX, curY);
       shell.classList.add('is-dragging');
       shell.setPointerCapture?.(event.pointerId);
       event.preventDefault();
     });
     shell.addEventListener('pointermove',event => {
       const d = overlay.drag; if (!d || d.id !== event.pointerId) return;
-      clampPosition(d.left + event.clientX - d.x, d.top + event.clientY - d.y, d.width, d.height);
+      clampOffset(d.startX + event.clientX - d.x, d.startY + event.clientY - d.y, d.baseLeft, d.baseTop, d.width, d.height);
     });
     const stop = () => {
       if (!overlay.drag) return;
@@ -190,10 +219,18 @@
       shell.classList.remove('is-dragging');
     };
     for (const event of ['pointerup','pointercancel','lostpointercapture']) shell.addEventListener(event,stop);
-    window.addEventListener('resize',() => { if (overlay.active && shell.style.left) { const r = shell.getBoundingClientRect(); clampPosition(r.left,r.top, shell.offsetWidth || r.width, shell.offsetHeight || r.height); } });
+    window.addEventListener('resize',() => {
+      if (!overlay.active || (!overlay.dragX && !overlay.dragY)) return;
+      const r = shell.getBoundingClientRect();
+      const w = shell.offsetWidth || r.width;
+      const h = shell.offsetHeight || r.height;
+      const visualLeft = w > 0 && r.width > 0 ? (r.left + r.right - w) / 2 : r.left;
+      const visualTop = h > 0 && r.height > 0 ? (r.top + r.bottom - h) / 2 : r.top;
+      clampOffset(overlay.dragX, overlay.dragY, visualLeft - overlay.dragX, visualTop - overlay.dragY, w, h);
+    });
   }
   const removeOverlayListener = window.bridge?.onOverlayState?.(receiveOverlayState);
-  window.addEventListener('unload',() => { removeOverlayListener?.(); cancelOverlayOpenSchedule(); },{ once: true });
+  window.addEventListener('unload',() => { removeOverlayListener?.(); cancelOverlayOpenSchedule(); cancelOverlayCloseReset(); },{ once: true });
   function notify(key, values, error = false, detail = '') {
     state.notice = { key, values, error, detail };
     renderNotice();
@@ -368,8 +405,6 @@
     $('#google-prompt-text').value = prompt.text || '';
     $('#google-prompt-preserve').checked = prompt.preserveIdeBase !== false;
     $('#google-prompt-capture').checked = prompt.captureSystemPrompt === true || prompt.capture === true;
-    state.modelRules = Array.isArray(prompt.modelRules) ? prompt.modelRules.map(rule => ({ ...rule })) : [];
-    renderRules();
     syncGooglePromptOptions();
   }
   function readGooglePrompt() { return readGooglePromptCombined(); }
@@ -381,8 +416,7 @@
         const incoming = state.googlePrompt;
         state.systemPrompt = { ...state.systemPrompt, googleEnabled: incoming.enabled === true, googleMode: incoming.mode || 'replace',
           googlePreset: incoming.googlePreset || incoming.preset || 'opencode', googleText: incoming.text || '',
-          googlePreserveIdeBase: incoming.preserveIdeBase !== false, capture: incoming.capture === true,
-          modelRules: Array.isArray(incoming.modelRules) ? incoming.modelRules : [] };
+          googlePreserveIdeBase: incoming.preserveIdeBase !== false, capture: incoming.capture === true };
         renderGlobalPrompt();
       }
       if (showNotice) notify('rulesSaved');
@@ -405,76 +439,15 @@
     if (includeCustom) select.append(option('custom', presetLabel('custom')));
     if ([...select.options].some(item => item.value === current)) select.value = current;
   }
-  function renderRules() {
-    const list = $('#google-model-rules');
-    if (!list) return;
-    list.replaceChildren();
-    const rules = Array.isArray(state.modelRules) ? state.modelRules : [];
-    if (!rules.length) { list.append(element('p', 'small muted', t('ruleEmpty'))); return; }
-    rules.forEach((rule, index) => {
-      const row = element('div', 'rule-row');
-      const target = element('select', 'rule-target');
-      target.setAttribute('aria-label', t('ruleTarget'));
-      for (const [value, label] of [['google', t('ruleTargetGoogle')], ['custom', t('ruleTargetCustom')], ['any', t('ruleTargetAny')]]) target.append(option(value, label));
-      target.value = rule.target || 'any';
-      target.addEventListener('change', () => { rule.target = target.value; markRulesDirty(); });
-      const model = element('input', 'rule-model');
-      model.type = 'text'; model.spellcheck = false; model.value = rule.modelId || ''; model.placeholder = 'gemini-2.5-*';
-      model.setAttribute('aria-label', t('ruleModel'));
-      model.addEventListener('input', () => { rule.modelId = model.value; markRulesDirty(); });
-      const preset = element('select', 'rule-preset');
-      preset.setAttribute('aria-label', t('rulePreset'));
-      preset.append(option('inherit', t('ruleModeInherit')));
-      for (const id of ['opencode', 'minimal', 'uncensored', 'surgical-debugger', 'reverse-debug', 'autonomous', 'architect', 'custom']) preset.append(option(id, presetLabel(id)));
-      preset.value = rule.preset || 'custom';
-      preset.addEventListener('change', () => { rule.preset = preset.value; markRulesDirty(); });
-      const mode = element('select', 'rule-mode');
-      mode.setAttribute('aria-label', t('ruleMode'));
-      mode.append(option('inherit', t('ruleModeInherit')), option('replace', t('systemPromptReplace')), option('prepend', t('systemPromptPrepend')), option('append', t('systemPromptAppend')));
-      mode.value = rule.mode || 'inherit';
-      mode.addEventListener('change', () => { rule.mode = mode.value; markRulesDirty(); });
-      const text = element('input', 'rule-text');
-      text.type = 'text'; text.value = rule.text || ''; text.placeholder = t('ruleText');
-      text.setAttribute('aria-label', t('ruleText'));
-      text.addEventListener('input', () => { rule.text = text.value; markRulesDirty(); });
-      const enabled = element('input', 'rule-enabled');
-      enabled.type = 'checkbox'; enabled.checked = rule.enabled !== false;
-      enabled.setAttribute('aria-label', t('ruleEnabled'));
-      enabled.addEventListener('change', () => { rule.enabled = enabled.checked; markRulesDirty(); });
-      const remove = element('button', 'small danger rule-remove', t('ruleRemove'));
-      remove.type = 'button';
-      remove.addEventListener('click', () => { state.modelRules.splice(index, 1); renderRules(); });
-      const scopeWrap = element('label', 'rule-scope');
-      scopeWrap.append(element('span', 'small muted', t('ruleScope')), target);
-      const modelWrap = element('label', 'rule-model-wrap');
-      modelWrap.append(element('span', 'small muted', t('ruleModel')), model);
-      const presetWrap = element('label', 'rule-preset-wrap');
-      presetWrap.append(element('span', 'small muted', t('rulePreset')), preset);
-      const modeWrap = element('label', 'rule-mode-wrap');
-      modeWrap.append(element('span', 'small muted', t('ruleMode')), mode);
-      const textWrap = element('label', 'rule-text-wrap');
-      textWrap.append(element('span', 'small muted', t('ruleText')), text);
-      const enabledWrap = element('label', 'checkbox rule-enabled-wrap');
-      enabledWrap.append(enabled, element('span', '', t('ruleEnabled')));
-      row.append(scopeWrap, modelWrap, presetWrap, modeWrap, textWrap, enabledWrap, remove);
-      list.append(row);
-    });
-  }
-  function markRulesDirty() { /* deliberate explicit save via Save system prompt */ }
   function readGooglePromptCombined() {
-    const rules = (state.modelRules || []).filter(rule => rule && typeof rule.modelId === 'string' && rule.modelId.trim());
     const enabled = $('#google-prompt-enabled') ? $('#google-prompt-enabled').checked : state.googlePrompt.enabled === true;
     const mode = $('#google-prompt-mode') ? $('#google-prompt-mode').value : 'replace';
     const preset = $('#google-prompt-preset') ? $('#google-prompt-preset').value : ($('#google-prompt-default-preset')?.value || 'opencode');
     const textValue = $('#google-prompt-text') ? $('#google-prompt-text').value : '';
     return {
-      enabled, mode, preset, text: textValue,
-      preserveIdeBase: $('#google-prompt-preserve') ? $('#google-prompt-preserve').checked : true,
-      captureSystemPrompt: $('#google-prompt-capture') ? $('#google-prompt-capture').checked : false,
       googleEnabled: enabled, googleMode: mode, googlePreset: preset, googleText: textValue,
       googlePreserveIdeBase: $('#google-prompt-preserve') ? $('#google-prompt-preserve').checked : true,
       capture: $('#google-prompt-capture') ? $('#google-prompt-capture').checked : false,
-      modelRules: rules,
     };
   }
   function renderGlobalPrompt() {
@@ -665,7 +638,7 @@
     fillPresetOptions($('#google-prompt-preset'), { includeCustom: true });
     fillPresetOptions($('#google-prompt-default-preset'), { includeCustom: false });
     fillPresetOptions($('#global-prompt-preset'), { includeCustom: true });
-    renderGlobalPrompt(); renderRules(); renderHotkey();
+    renderGlobalPrompt(); renderHotkey();
     refreshControls(); lockControls();
     if (!initial) {
       renderDiagnosticSelectors(); renderReport(); renderInspection(); renderPlan(); renderRelays();
@@ -1345,11 +1318,6 @@
   });
   $('#open-system-prompt-file').addEventListener('click', () => void action(() => call('openSystemPromptFile'), true));
   $('#open-system-prompt-folder').addEventListener('click', () => void action(() => call('openFolder', 'config'), true));
-  if ($('#add-google-rule')) $('#add-google-rule').addEventListener('click', () => {
-    state.modelRules = Array.isArray(state.modelRules) ? state.modelRules : [];
-    state.modelRules.push({ modelId: '', target: 'google', preset: 'opencode', mode: 'inherit', text: '', enabled: true, preserveIdeBase: true });
-    renderRules();
-  });
   if ($('#save-google-prompt')) $('#save-google-prompt').addEventListener('click', () => void action(() => saveGooglePrompt(true)));
   if ($('#save-global-prompt')) $('#save-global-prompt').addEventListener('click', () => void action(async () => {
     if (!available('saveSystemPrompt')) { notify('actionError', { message: t('unavailable') }, true); return; }
@@ -1367,7 +1335,6 @@
       googleText: typeof current.googleText === 'string' ? current.googleText : '',
       googlePreserveIdeBase: current.googlePreserveIdeBase !== false,
       capture: current.capture === true,
-      modelRules: Array.isArray(current.modelRules) ? current.modelRules : [],
     };
     state.systemPrompt = await call('saveSystemPrompt', incoming);
     renderGlobalPrompt();

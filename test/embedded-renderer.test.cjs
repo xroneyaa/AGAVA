@@ -112,7 +112,7 @@ test('overlay open animation falls back to timer when requestAnimationFrame does
   assert.equal(shell.classList.contains('is-open'), true);
 });
 
-test('overlay resets inline drag position on close and reopen and clamps pointer drag without hijacking controls', () => {
+test('overlay drags strictly by top-left AGAVA icon, closes in place without teleporting, and resets on next open', () => {
   const source = fs.readFileSync(path.join(__dirname, '../src/core/ui/renderer.js'), 'utf8');
   const start = source.indexOf('  function cancelOverlayOpenSchedule(');
   const end = source.indexOf('  const removeOverlayListener =', start);
@@ -123,7 +123,6 @@ test('overlay resets inline drag position on close and reopen and clamps pointer
   };
   const shellListeners = new Map();
   const shellStyle = {
-    left: '40px', top: '30px', right: 'auto', bottom: 'auto', transform: 'none',
     setProperty(k, v) { this[k] = v; },
     removeProperty(k) { delete this[k]; },
   };
@@ -132,8 +131,7 @@ test('overlay resets inline drag position on close and reopen and clamps pointer
     classList: classes(),
     offsetWidth: 900,
     offsetHeight: 700,
-    // Simulate a 0.96 scale transform centered at (640, 400).
-    getBoundingClientRect: () => ({ left: 208, top: 64, right: 1072, bottom: 736, width: 864, height: 672 }),
+    getBoundingClientRect: () => ({ left: 190, top: 50, right: 1090, bottom: 750, width: 900, height: 700 }),
     addEventListener: (name, fn) => {
       if (!shellListeners.has(name)) shellListeners.set(name, []);
       shellListeners.get(name).push(fn);
@@ -141,60 +139,69 @@ test('overlay resets inline drag position on close and reopen and clamps pointer
     setPointerCapture(id) { this.captured = id; },
   };
   const backdrop = { hidden: true, classList: classes(), addEventListener() {} };
+  const timers = [];
   const context = vm.createContext({
     document: { documentElement: { style: { setProperty() {} } }, body: { classList: classes() }, addEventListener() {} },
     window: { matchMedia: () => ({ matches: false }), addEventListener() {} },
-    overlay: { open: false, active: false, frame: 0, timer: 0, drag: null, reduced: false },
+    overlay: { open: false, active: false, frame: 0, timer: 0, closeTimer: 0, drag: null, dragX: 0, dragY: 0, reduced: false },
     $: selector => selector === '#overlay-shell' ? shell : backdrop,
     available: () => false,
     call: async () => {},
     innerWidth: 1280, innerHeight: 800,
     requestAnimationFrame: cb => { cb(); return 1; }, cancelAnimationFrame() {},
-    setTimeout: () => 2, clearTimeout() {},
+    setTimeout: fn => { timers.push(fn); return timers.length; }, clearTimeout() {},
   });
   vm.runInContext(source.slice(start, end), context);
   vm.runInContext('setupOverlay()', context);
 
-  // Opening must clear any stale drag coordinates so shell starts strictly centered.
+  // Opening always resets drag offset to center.
   context.payload = { overlay: true, open: true };
   vm.runInContext('receiveOverlayState(payload)', context);
-  assert.equal(shellStyle.left, undefined);
-  assert.equal(shellStyle.top, undefined);
-  assert.equal(shellStyle.transform, undefined);
+  assert.equal(shellStyle['--drag-x'], undefined);
+  assert.equal(shellStyle['--drag-y'], undefined);
 
   const emit = (name, event) => { for (const fn of shellListeners.get(name) || []) fn(event); };
-  // Clicking interactive controls or labels must NOT initiate dragging.
-  emit('pointerdown', {
-    button: 0, pointerId: 1, clientX: 300, clientY: 100,
-    target: { closest: sel => sel.includes('button') || sel.includes('label') ? {} : null },
-    preventDefault() {},
-  });
-  assert.equal(context.overlay.drag, null);
+  // Clicking headers, sidebar background, or interactive controls must NOT initiate dragging.
+  for (const hit of ['header', 'button', 'label', 'sidebar-only']) {
+    emit('pointerdown', {
+      button: 0, pointerId: 1, clientX: 300, clientY: 100,
+      target: {
+        closest: sel => {
+          if (hit === 'sidebar-only') return sel === '.sidebar' ? {} : null;
+          return sel.includes(hit) ? {} : null;
+        },
+      },
+      preventDefault() {},
+    });
+    assert.equal(context.overlay.drag, null, `must not drag from ${hit}`);
+  }
 
-  // Dragging from header compensates for active scale transform and clamps to viewport.
+  // Dragging from .brand-icon inside .sidebar moves via --drag-x/--drag-y and clamps cleanly.
   emit('pointerdown', {
-    button: 0, pointerId: 2, clientX: 300, clientY: 100,
-    target: { closest: sel => sel.includes('header') ? {} : null },
+    button: 0, pointerId: 2, clientX: 220, clientY: 80,
+    target: { closest: sel => (sel === '.brand-icon' || sel === '.sidebar') ? {} : null },
     preventDefault() {},
   });
   assert.ok(context.overlay.drag);
-  assert.equal(shellStyle.left, '190px');
-  assert.equal(shellStyle.top, '50px');
-  assert.equal(shellStyle.transform, 'none');
-
   emit('pointermove', { pointerId: 2, clientX: 5000, clientY: 5000 });
-  assert.equal(shellStyle.left, '380px');
-  assert.equal(shellStyle.top, '100px');
-
+  assert.equal(shellStyle['--drag-x'], '190px');
+  assert.equal(shellStyle['--drag-y'], '50px');
   emit('pointerup', { pointerId: 2 });
   assert.equal(context.overlay.drag, null);
-  assert.equal(shell.classList.contains('is-dragging'), false);
 
-  // Closing and reopening clears inline drag position back to center.
+  // Closing MUST keep current --drag-x/--drag-y so close animation happens in place (no teleport).
+  timers.length = 0;
   context.payload = { overlay: true, open: false };
   vm.runInContext('receiveOverlayState(payload)', context);
-  assert.equal(shellStyle.left, undefined);
-  assert.equal(shellStyle.top, undefined);
+  assert.equal(shell.classList.contains('is-closing'), true);
+  assert.equal(shellStyle['--drag-x'], '190px');
+  assert.equal(shellStyle['--drag-y'], '50px');
+
+  // After close animation timer fires, position resets back to center for next open.
+  assert.equal(timers.length, 1);
+  timers[0]();
+  assert.equal(shellStyle['--drag-x'], undefined);
+  assert.equal(shellStyle['--drag-y'], undefined);
 });
 
 

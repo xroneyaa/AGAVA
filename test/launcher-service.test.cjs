@@ -9,23 +9,23 @@ const { findAntigravityExecutable, restartAntigravity } = require('../src/core/a
 const { load, parse } = require('./helpers/desktop-dom.cjs');
 
 test('update checker compares versions and selects Windows x64 portable asset from GitHub release payload', async () => {
-  assert.equal(compareVersions('2.0.0', '1.2.1'), 1);
-  assert.equal(compareVersions('v2.0.0', '2.0.0'), 0);
-  assert.equal(compareVersions('1.2.1', '2.0.0'), -1);
+  assert.equal(compareVersions('2.0.1', '1.2.1'), 1);
+  assert.equal(compareVersions('v2.0.1', '2.0.1'), 0);
+  assert.equal(compareVersions('1.2.1', '2.0.1'), -1);
   const payload = { tag_name: 'v2.1.0', name: 'AGAVA 2.1.0', prerelease: false, published_at: '2026-12-20T10:00:00Z', body: 'Notes',
     html_url: 'https://github.com/xroneyaa/AGAVA/releases/tag/v2.1.0',
     assets: [{ name: 'AGAVA-2.1.0-windows-x64.exe', browser_download_url: 'https://github.com/xroneyaa/AGAVA/releases/download/v2.1.0/AGAVA-2.1.0-windows-x64.exe', size: 123 }] };
-  const parsed = parseRelease(payload, '2.0.0');
+  const parsed = parseRelease(payload, '2.0.1');
   assert.equal(parsed.updateAvailable, true);
   assert.equal(parsed.latestVersion, '2.1.0');
   assert.match(parsed.downloadUrl, /AGAVA-2\.1\.0-windows-x64\.exe$/);
-  assert.equal(parseRelease({ ...payload, tag_name: 'v2.0.0' }, '2.0.0').updateAvailable, false);
+  assert.equal(parseRelease({ ...payload, tag_name: 'v2.0.1' }, '2.0.1').updateAvailable, false);
   assert.equal(selectAsset(payload.assets, 'win32').name, 'AGAVA-2.1.0-windows-x64.exe');
-  const offline = await checkForUpdate('2.0.0', { requestImpl: () => { throw new Error('offline'); } });
+  const offline = await checkForUpdate('2.0.1', { requestImpl: () => { throw new Error('offline'); } });
   assert.equal(offline.ok, false);
   assert.equal(offline.updateAvailable, false);
   assert.equal(offline.releasesUrl, 'https://github.com/xroneyaa/AGAVA/releases');
-  const ok = await checkForUpdate('2.0.0', { releaseUrl: 'https://example.invalid/k',
+  const ok = await checkForUpdate('2.0.1', { releaseUrl: 'https://example.invalid/k',
     requestImpl: (url, options, callback) => { const { Readable } = require('node:stream'); const res = Readable.from([Buffer.from(JSON.stringify(payload))]); res.statusCode = 200; callback(res); return { on() {} }; } });
   assert.equal(ok.ok, true);
   assert.equal(ok.updateAvailable, true);
@@ -90,7 +90,7 @@ test('launcher renderer checks installation, prepares/applies with CAUTION confi
   let inspected = { version: '2.50.0', supported: true, layoutSupported: true, verifiedVersion: false, untestedVersion: true, requiresConfirmation: true,
     installed: false, canUpgrade: false, running: false, backupChain: [] };
   const bridge = {
-    initial: track('initial', () => ({ installDir: 'C:\\Antigravity', version: '2.0.0', supportedVersion: '2.39.0 / 2.41.1', language: 'ru', theme: 'purple', dataDirectory: 'C:\\Data', logsDirectory: 'C:\\Data\\logs' })),
+    initial: track('initial', () => ({ installDir: 'C:\\Antigravity', version: '2.0.1', supportedVersion: '2.39.0 / 2.41.1', language: 'ru', theme: 'purple', dataDirectory: 'C:\\Data', logsDirectory: 'C:\\Data\\logs' })),
     setLanguage: track('setLanguage', value => value), setTheme: track('setTheme', value => value),
     chooseInstall: track('chooseInstall', () => 'C:\\Other\\Antigravity'),
     inspect: track('inspect', () => inspected),
@@ -98,11 +98,11 @@ test('launcher renderer checks installation, prepares/applies with CAUTION confi
     apply: track('apply', () => ({ canceled: false })),
     restore: track('restore', () => ({ canceled: false })), restore: track('restore', () => ({ canceled: false })),
     restartAntigravity: track('restartAntigravity', () => ({ restarted: true })),
-    checkUpdate: track('checkUpdate', () => ({ ok: true, updateAvailable: true, latestVersion: '2.1.0', currentVersion: '2.0.0', releaseUrl: 'https://github.com/xroneyaa/AGAVA/releases/tag/v2.1.0', downloadUrl: 'https://github.com/xroneyaa/AGAVA/releases/download/v2.1.0/AGAVA-2.1.0-windows-x64.exe' })),
+    checkUpdate: track('checkUpdate', () => ({ ok: true, updateAvailable: true, latestVersion: '2.1.0', currentVersion: '2.0.1', releaseUrl: 'https://github.com/xroneyaa/AGAVA/releases/tag/v2.1.0', downloadUrl: 'https://github.com/xroneyaa/AGAVA/releases/download/v2.1.0/AGAVA-2.1.0-windows-x64.exe' })),
     openExternalSafe: track('openExternalSafe'), openFolder: track('openFolder'), resetProxySettings: track('resetProxySettings', () => ({ changed: true })),
   };
   const ui = await load(bridge, { uiDir: 'src/desktop' });
-  assert.equal(ui.document.title, 'AGAVA 2.0.0');
+  assert.equal(ui.document.title, 'AGAVA 2.0.1');
   assert.equal(ui.find('#version-caution').hidden, false);
   assert.match(ui.find('#version-caution-text').textContent, /2\.50\.0/);
   assert.equal(ui.find('#prepare').disabled, true);

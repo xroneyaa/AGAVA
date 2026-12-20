@@ -44,7 +44,7 @@
       <footer data-i18n="billing">API usage is billed by your provider. A Google subscription does not include third-party API credits.</footer>
     </section>
     <section id="system-prompt-page" aria-labelledby="system-prompt-title" hidden>
-      <header><div><h1 id="system-prompt-title" data-i18n="systemPromptTab">System prompt</h1><p data-i18n="systemPromptPageIntro">Global presets, Google defaults and per-model rules.</p></div></header>
+      <header><div><h1 id="system-prompt-title" data-i18n="systemPromptTab">System prompt</h1><p data-i18n="systemPromptPageIntro">Built-in Google override and global default for custom AGAVA providers.</p></div></header>
       <div class="panel google-panel" id="google-panel">
         <div class="section-heading"><div><h2 data-i18n="googleTitle">Google (Antigravity models)</h2><p class="small muted" data-i18n="googleHint">Applies to all built-in Google models in Antigravity. Built-in Claude models and service requests are not affected. Google server-side filters remain on the provider side.</p></div></div>
         <label class="checkbox"><input id="google-prompt-enabled" type="checkbox"><span data-i18n="googlePromptEnabled">Override system prompt for built-in Google models</span></label>
@@ -58,15 +58,11 @@
           <label class="checkbox wide"><input id="google-prompt-capture" type="checkbox"><span data-i18n="googleCaptureLabel">Dump last incoming system prompt to last-system-prompt.txt</span></label>
           <div class="button-row wide"><button id="google-open-prompt-file" type="button" data-i18n="openPromptFile">Open last-system-prompt.txt</button><button id="google-open-prompt-folder" type="button" data-i18n="openPromptFolder">Open data folder</button></div>
         </div>
-        <div class="spaced">
-          <div class="section-heading"><div><h3 data-i18n="modelPromptRulesTitle">Per-model prompt rules</h3><p class="small muted" data-i18n="modelPromptRulesHelp">Match a model ID (exact or wildcard like gemini-2.5-*) and override the preset or custom text just for it. Highest priority.</p></div><button id="add-google-rule" type="button" class="small" data-i18n="addRule">Add rule</button></div>
-          <div id="google-model-rules" class="rule-list"></div>
-          <div class="button-row spaced"><button id="save-google-prompt" type="button" class="primary" data-i18n="saveSystemPrompt">Save system prompt</button></div>
-        </div>
+        <div class="button-row spaced"><button id="save-google-prompt" type="button" class="primary" data-i18n="saveSystemPrompt">Save system prompt</button></div>
       </div>
 
       <div class="panel">
-        <div class="section-heading"><div><h2 data-i18n="systemPromptGlobalTitle">Global default</h2><p class="small muted" data-i18n="systemPromptGlobalHelp">Used by custom profiles set to “Inherit global” and as the base for built-in Google models.</p></div></div>
+        <div class="section-heading"><div><h2 data-i18n="systemPromptGlobalTitle">Global default</h2><p class="small muted" data-i18n="systemPromptGlobalHelp">Applies only to custom AGAVA providers/models set to “Inherit global”. Does not affect built-in Google models.</p></div></div>
         <label class="checkbox spaced"><input id="global-prompt-enabled" type="checkbox"><span data-i18n="globalPromptEnabled">Enable global system prompt</span></label>
         <div class="form-grid">
           <label><span data-i18n="systemPromptMode">System prompt mode</span><select id="global-prompt-mode"><option value="replace" data-i18n="systemPromptReplace">Replace · override system prompt</option><option value="prepend" data-i18n="systemPromptPrepend">Prepend · add before original prompt</option><option value="append" data-i18n="systemPromptAppend">Append · add to original prompt</option></select></label>

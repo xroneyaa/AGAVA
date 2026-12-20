@@ -61,7 +61,6 @@ function googleViewFromUnified(systemPrompt, directory) {
     googleText: typeof sp.googleText === 'string' ? sp.googleText : '',
     googlePreserveIdeBase: sp.googlePreserveIdeBase !== false,
     capture: sp.capture === true,
-    modelRules: Array.isArray(sp.modelRules) ? sp.modelRules : [],
     directory,
   });
 }
@@ -73,13 +72,13 @@ function readGoogleSystemPromptSettings(directory = CONFIG_DIR) {
       const document = JSON.parse(fs.readFileSync(configFile, 'utf8').replace(/^\uFEFF/, ''));
       if (document && typeof document === 'object' && document.settings && typeof document.settings.systemPrompt === 'object' && document.settings.systemPrompt !== null) {
         const sp = document.settings.systemPrompt;
-        const hasGoogleFields = ['googleEnabled', 'googlePreset', 'googleMode', 'googleText', 'googlePreserveIdeBase', 'capture'].some(key => Object.prototype.hasOwnProperty.call(sp, key));
+        const hasGoogleFields = ['googleEnabled', 'googlePreset', 'googleMode', 'googleText', 'googlePreserveIdeBase'].some(key => Object.prototype.hasOwnProperty.call(sp, key));
         if (hasGoogleFields) {
           const normalized = googleViewFromUnified(sp, directory);
           return { ...normalized, captureSystemPrompt: normalized.capture };
         }
-        // Legacy 1.2.0/1.2.1 style systemPrompt object stored in config.json.
-        const normalized = normalizeGoogleSystemPromptSettings({ ...sp, directory });
+        // Do NOT leak global prompt settings (enabled/mode/preset/text) into built-in Google models.
+        const normalized = normalizeGoogleSystemPromptSettings({ capture: sp.capture === true, directory });
         return { ...normalized, captureSystemPrompt: normalized.capture };
       }
     }
@@ -111,12 +110,11 @@ function writeGoogleSystemPromptSettings(directory = CONFIG_DIR, input = {}) {
     systemPrompt: {
       ...current.systemPrompt,
       googleEnabled: source.googleEnabled !== undefined ? source.googleEnabled === true : normalized.enabled === true,
-      googleMode: source.googleMode !== undefined ? normalized.mode : normalized.mode,
-      googlePreset: normalized.googlePreset === 'inherit' ? 'opencode' : normalized.googlePreset,
+      googleMode: normalized.mode,
+      googlePreset: normalized.preset === 'inherit' ? 'opencode' : normalized.preset,
       googleText: typeof source.googleText === 'string' ? source.googleText : normalized.text,
       googlePreserveIdeBase: source.googlePreserveIdeBase !== undefined ? source.googlePreserveIdeBase !== false : normalized.preserveIdeBase,
       capture: normalized.capture,
-      modelRules: source.modelRules !== undefined ? normalized.modelRules : current.systemPrompt.modelRules,
     },
   });
   document.settings = next;
@@ -300,7 +298,6 @@ async function providerRequest(model, nativeBody, stream, signal, relayManager) 
       text: model.systemPromptText,
       preserveIdeBase: model.preserveIdeBase,
       capture: model.captureSystemPrompt,
-      modelRules: Array.isArray(model.systemPromptModelRules) ? model.systemPromptModelRules : [],
       directory: CONFIG_DIR,
     });
     if (promptSettings.enabled || promptSettings.capture) {

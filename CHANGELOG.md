@@ -6,6 +6,17 @@
 
 ## English
 
+## [2.0.1] — 2026-12-20
+
+### Changed
+- Removed the per-model prompt rules section from the `System prompt` tab (`index.html`, `renderer.js`, `i18n.js`, `style.css`, and global prompt resolution); legacy `modelRules` in existing `config.json` files are ignored cleanly without errors. Custom provider/model prompt settings in the `API providers` editor remain unchanged.
+- Fully decoupled `Global default` from `Google (Antigravity models)`: the Google block never reads or falls back to `Global default` settings (when Google override is disabled, built-in Google requests stay untouched even if Global is enabled), and `Global default` applies strictly to custom AGAVA providers/models set to `Inherit global`.
+- Updated `patcher.cjs` `LEGACY_VERSIONS` to include `2.0.0` for clean `2.0.0 → 2.0.1` upgrades.
+
+### Fixed
+- Restricted overlay dragging strictly to the AGAVA icon (`.brand-icon`) in the top-left corner of the sidebar, removing grab/drag behavior from headers and other areas.
+- Fixed overlay close animation teleporting back to center after dragging: `--drag-x` / `--drag-y` now stay preserved during the close animation and reset to center only after closing finishes (or right before the next open).
+
 ## [2.0.0] — 2026-12-20
 
 ### Added
@@ -47,6 +58,17 @@
 ---
 
 ## Русский
+
+## [2.0.1] — 2026-12-20
+
+### Изменено
+- Удалена секция правил промпта для моделей со вкладки `System prompt` (`index.html`, `renderer.js`, `i18n.js`, `style.css` и глобальный резолв); старые `modelRules` в существующем `config.json` тихо игнорируются без ошибок. Индивидуальные настройки промпта кастомных провайдеров/моделей во вкладке `API providers` сохранены без изменений.
+- Полностью развязаны блоки `Глобальный по умолчанию` и `Google (модели Antigravity)`: Google-блок никогда не наследует и не использует значения из `Global default` (если Google override выключен, встроенные Google-запросы не модифицируются даже при включённом глобальном промпте), а `Global default` действует строго для кастомных провайдеров/моделей AGAVA с режимом «Наследовать глобальный».
+- В `patcher.cjs` добавлена версия `2.0.0` в `LEGACY_VERSIONS` для чистого апгрейда `2.0.0 → 2.0.1`.
+
+### Исправлено
+- Перетаскивание оверлея ограничено исключительно иконкой AGAVA (`.brand-icon`) в левом верхнем углу сайдбара; с заголовков и остальных областей drag и `cursor: grab` убраны.
+- Исправлен телепорт в центр при закрытии оверлея после перетаскивания: смещения `--drag-x` / `--drag-y` сохраняются на время анимации закрытия и сбрасываются только после её завершения (либо перед новым открытием).
 
 ## [2.0.0] — 2026-12-20
 

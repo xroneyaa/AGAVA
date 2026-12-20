@@ -74,7 +74,7 @@ class RelayManager {
     const inherit = profile?.systemPromptPreset === 'inherit';
     if (inherit) {
       const global = this.globalSystemPrompt();
-      const base = global || { enabled: false, mode: 'replace', preset: 'opencode', text: '', preserveIdeBase: true, modelRules: [] };
+      const base = global || { enabled: false, mode: 'replace', preset: 'opencode', text: '', preserveIdeBase: true };
       if (profile?.systemPromptEnabled === false) {
         return normalizeSystemPromptSettings({ ...base, enabled: false, directory: this.directory });
       }
@@ -85,8 +85,6 @@ class RelayManager {
         text: base.text,
         preserveIdeBase: base.preserveIdeBase,
         capture: profile?.captureSystemPrompt === true || base.capture === true,
-        modelRules: Array.isArray(base.modelRules) ? base.modelRules.filter(rule => rule && (!rule.target || rule.target === 'any' || rule.target === 'custom')) : [],
-        modelRulesScope: 'custom',
         directory: this.directory,
       });
     }
@@ -99,7 +97,6 @@ class RelayManager {
       preserveIdeContext: profile?.preserveIdeContext,
       preserveIdeToolsPrompt: profile?.preserveIdeToolsPrompt,
       capture: profile?.captureSystemPrompt,
-      modelRules: Array.isArray(profile?.systemPromptModelRules) ? profile.systemPromptModelRules : [],
       directory: this.directory,
     });
   }
