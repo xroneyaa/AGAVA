@@ -192,3 +192,91 @@ test('Google Replace strips guidelines, replaces identity, keeps technical IDE s
   );
   assert.equal(JSON.parse(rewritten.toString('utf8')).system_instruction.parts[0].text, 'GENAI_TOP\n\nORIG');
 });
+
+test('global Custom + Replace preserveIdeBase toggles Antigravity XML base vs Raw replacement and stays isolated from Google', t => {
+  const { applySystemPrompt } = require('../src/core/system-prompt.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agava-global-preserve-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new ConfigStore(storage(), dir);
+
+  // Old config without preserveIdeBase defaults safely to true.
+  const oldConfig = {
+    schemaVersion: 1,
+    settings: {
+      debugLogging: false,
+      systemPrompt: {
+        enabled: true, mode: 'replace', preset: 'custom', text: 'GLOBAL_CUSTOM',
+        googleEnabled: false, googleMode: 'replace', googlePreset: 'opencode', googleText: '',
+      },
+    },
+    profiles: [],
+  };
+  fs.writeFileSync(store.file, JSON.stringify(oldConfig));
+  const loadedOld = store.readSystemPrompt();
+  assert.equal(loadedOld.preserveIdeBase, true);
+  assert.equal(loadedOld.googlePreserveIdeBase, true);
+
+  // Save preserveIdeBase: false on Global while Google stays true and disabled.
+  const saved = store.saveSystemPrompt({
+    enabled: true, mode: 'replace', preset: 'custom', text: 'GLOBAL_RAW', preserveIdeBase: false,
+    googleEnabled: true, googleMode: 'replace', googlePreset: 'custom', googleText: 'GOOGLE_KEEP', googlePreserveIdeBase: true,
+  });
+  assert.equal(saved.preserveIdeBase, false);
+  assert.equal(saved.googlePreserveIdeBase, true);
+  assert.equal(store.readSystemPrompt().preserveIdeBase, false);
+  assert.equal(store.readSystemPrompt().googlePreserveIdeBase, true);
+
+  // Inheriting custom profile receives preserveIdeBase: false; Google reader still sees true.
+  const created = store.save({ name: 'CustomAPI', baseUrl: 'https://example.com/v1', models: [{ model: 'gpt-4o' }] }).at(-1);
+  const resolvedFalse = store.resolvedModels().find(m => m.profileId === created.id);
+  assert.equal(resolvedFalse.systemPromptPreset, 'custom');
+  assert.equal(resolvedFalse.systemPromptMode, 'replace');
+  assert.equal(resolvedFalse.preserveIdeBase, false);
+  const manager = new RelayManager({ directory: dir, loadProfiles: () => store.list(), loadCredentials: () => ({ apiKey: '', headers: {} }) });
+  const profileRecord = store.read().profiles.find(p => p.id === created.id);
+  const relaySettingsFalse = manager.systemPromptSettings(profileRecord);
+  assert.equal(relaySettingsFalse.preserveIdeBase, false);
+  assert.equal(readGoogleSystemPromptSettings(dir).preserveIdeBase, true);
+
+  const xmlSystem = [
+    '<identity>Stock Antigravity identity</identity>',
+    '<guidelines>Stock conflicting guidelines</guidelines>',
+    '<artifacts>Keep artifacts</artifacts>',
+    '<subagents>Keep subagents</subagents>',
+    '<user_information>OS: Windows</user_information>',
+  ].join('\n');
+  const chatPayload = {
+    model: 'gpt-4o',
+    messages: [{ role: 'system', content: xmlSystem }, { role: 'user', content: 'Hi' }],
+  };
+
+  // preserveIdeBase: false -> Raw replacement only, no Antigravity base.
+  const rawResult = applySystemPrompt(chatPayload, relaySettingsFalse);
+  assert.equal(rawResult.messages[0].content, 'GLOBAL_RAW');
+  assert.equal(rawResult.messages[0].content.includes('<artifacts>'), false);
+  assert.equal(rawResult.messages[0].content.includes('<subagents>'), false);
+
+  // Flip Global preserveIdeBase back to true -> identity replaced, guidelines stripped, technical base kept.
+  store.saveSystemPrompt({ ...saved, preserveIdeBase: true });
+  const relaySettingsTrue = manager.systemPromptSettings(profileRecord);
+  assert.equal(relaySettingsTrue.preserveIdeBase, true);
+  const keptResult = applySystemPrompt(chatPayload, relaySettingsTrue);
+  assert.ok(keptResult.messages[0].content.startsWith('GLOBAL_RAW'));
+  assert.equal(keptResult.messages[0].content.includes('Stock Antigravity identity'), false);
+  assert.equal(keptResult.messages[0].content.includes('Stock conflicting guidelines'), false);
+  assert.ok(keptResult.messages[0].content.includes('<artifacts>Keep artifacts</artifacts>'));
+  assert.ok(keptResult.messages[0].content.includes('<subagents>Keep subagents</subagents>'));
+  assert.ok(keptResult.messages[0].content.includes('<user_information>OS: Windows</user_information>'));
+
+  // Google request stays unaffected by Global preserveIdeBase: false.
+  store.saveSystemPrompt({ ...saved, preserveIdeBase: false, googlePreserveIdeBase: true });
+  const googleOut = applyGoogleSystemPrompt(
+    { model: 'gemini-2.5-pro', request: { systemInstruction: { parts: [{ text: xmlSystem }] }, contents: [] } },
+    store.readSystemPrompt(),
+    { format: 'google-gemini' },
+  );
+  const googleText = googleOut.request.systemInstruction.parts[0].text;
+  assert.ok(googleText.startsWith('GOOGLE_KEEP'));
+  assert.ok(googleText.includes('<artifacts>Keep artifacts</artifacts>'));
+  assert.equal(googleText.includes('Stock conflicting guidelines'), false);
+});

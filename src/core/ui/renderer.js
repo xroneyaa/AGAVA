@@ -468,12 +468,26 @@
       capture: $('#google-prompt-capture') ? $('#google-prompt-capture').checked : false,
     };
   }
+  function syncGlobalPromptOptions() {
+    const enabled = $('#global-prompt-enabled')?.checked === true;
+    const mode = $('#global-prompt-mode')?.value || 'replace';
+    const preset = $('#global-prompt-preset')?.value || 'opencode';
+    const preserve = $('#global-prompt-preserve');
+    if (preserve) {
+      if (preset !== 'custom') preserve.checked = true;
+      preserve.disabled = !enabled || preset !== 'custom' || mode !== 'replace';
+    }
+    const preserveRow = $('#global-prompt-preserve-row');
+    if (preserveRow) preserveRow.hidden = preset !== 'custom' || mode !== 'replace';
+  }
   function renderGlobalPrompt() {
     const sp = state.systemPrompt || {};
     const enable = $('#global-prompt-enabled'); if (enable) enable.checked = sp.enabled === true;
     const mode = $('#global-prompt-mode'); if (mode) mode.value = ['append', 'prepend', 'replace'].includes(sp.mode) ? sp.mode : 'replace';
     const preset = $('#global-prompt-preset'); if (preset) preset.value = sp.preset || 'opencode';
     const text = $('#global-prompt-text'); if (text) text.value = sp.text || '';
+    const preserve = $('#global-prompt-preserve'); if (preserve) preserve.checked = sp.preserveIdeBase !== false;
+    syncGlobalPromptOptions();
   }
   function renderStatus() {
     const status = state.status || state.debugStatus || {};
@@ -1346,7 +1360,9 @@
       mode: ['append', 'prepend', 'replace'].includes($('#global-prompt-mode')?.value) ? $('#global-prompt-mode').value : 'replace',
       preset: $('#global-prompt-preset')?.value || 'opencode',
       text: $('#global-prompt-text')?.value || '',
-      preserveIdeBase: current.preserveIdeBase !== false,
+      preserveIdeBase: ($('#global-prompt-preset')?.value || 'opencode') === 'custom' && $('#global-prompt-preserve')
+        ? $('#global-prompt-preserve').checked
+        : true,
       googleEnabled: current.googleEnabled === true,
       googleMode: current.googleMode || 'replace',
       googlePreset: current.googlePreset || 'opencode',
@@ -1358,6 +1374,12 @@
     renderGlobalPrompt();
     notify('globalSaved');
   }));
+  $('#global-prompt-enabled')?.addEventListener('change', syncGlobalPromptOptions);
+  $('#global-prompt-mode')?.addEventListener('change', syncGlobalPromptOptions);
+  $('#global-prompt-preset')?.addEventListener('change', event => {
+    if (event.target.value !== 'custom' && $('#global-prompt-preserve')) $('#global-prompt-preserve').checked = true;
+    syncGlobalPromptOptions();
+  });
   if ($('#open-global-prompt-file')) $('#open-global-prompt-file').addEventListener('click', () => void action(() => call('openSystemPromptFile'), true));
   if ($('#status-refresh')) $('#status-refresh').addEventListener('click', () => void action(refreshStatus));
   if ($('#status-open-data')) $('#status-open-data').addEventListener('click', () => void action(() => call('openFolder', 'data')));

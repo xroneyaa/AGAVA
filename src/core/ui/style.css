@@ -97,6 +97,10 @@ textarea { resize: vertical; }
 label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--label); }
 label small { color: var(--muted); font-size: 12px; line-height: 1.55; }
 .checkbox { flex-direction: row; align-items: center; gap: 8px; }
+.checkbox-copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.checkbox-copy > small { display: block; margin: 0; line-height: 1.45; }
+label.checkbox:has(.checkbox-copy) { align-items: flex-start; }
+label.checkbox:has(.checkbox-copy) > input[type="checkbox"] { margin-top: 2px; }
 .sidebar {
   width: 248px; flex-shrink: 0; border-right: 1px solid var(--line);
   padding: 20px 16px; height: calc(100vh - 36px); position: sticky; top: 36px;

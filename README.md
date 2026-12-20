@@ -1,6 +1,6 @@
 # AGAVA
 
-Antigravity Gateway for API Virtualization & Access · **2.0.2** · Windows x64 · [GitHub](https://github.com/xroneyaa/AGAVA)
+Antigravity Gateway for API Virtualization & Access · **2.0.3** · Windows x64 · [GitHub](https://github.com/xroneyaa/AGAVA)
 
 [English](#english) · [Русский](#русский)
 
@@ -36,7 +36,7 @@ Default root: `%LOCALAPPDATA%\AGAVA` (override with `AGAVA_DATA_DIR`).
 
 ### Installation & Usage
 
-1. Run `AGAVA-2.0.2-windows-x64.exe` (thin service launcher).
+1. Run `AGAVA-2.0.3-windows-x64.exe` (thin service launcher).
 2. Select the Antigravity folder (auto-detected under `%LOCALAPPDATA%\Programs\Antigravity`), click **Check status**, then **Prepare patch**.
 3. Close Antigravity completely and click **Apply patch**.
 4. Launch Antigravity and open AGAVA via the sidebar button or `F8`.
@@ -93,7 +93,7 @@ AGAVA подключает собственные OpenAI-совместимые 
 
 ### Установка и использование
 
-1. Запустите `AGAVA-2.0.2-windows-x64.exe` (сервисный лаунчер).
+1. Запустите `AGAVA-2.0.3-windows-x64.exe` (сервисный лаунчер).
 2. Выберите папку Antigravity (определяется автоматически в `%LOCALAPPDATA%\Programs\Antigravity`), нажмите **Проверить состояние**, затем **Подготовить патч**.
 3. Полностью закройте Antigravity и нажмите **Установить патч…**.
 4. Запустите Antigravity и откройте AGAVA кнопкой в боковой панели или клавишей `F8`.

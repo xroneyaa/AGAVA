@@ -25,7 +25,7 @@ function mock(overrides = {}) {
     initial: track('initial', () => ({ profiles, providerPresets: [{ id: 'sample', name: 'Sample', nameRu: 'Образец',
       description: '<script>bad</script>', descriptionRu: 'Рекомендация', baseUrl: 'https://preset.invalid/v1', apiMode: 'chat',
       models: [{ ...H.GENERIC_MODEL, model: 'new-model' }] }], customPresets: [], language: 'ru', secureStorage: true,
-      version: '2.0.2', supportedVersion: '2.41.1', installDir: 'C:\\Fixture' })),
+      version: '2.0.3', supportedVersion: '2.41.1', installDir: 'C:\\Fixture' })),
     setLanguage: track('setLanguage'), setTheme: track('setTheme', value => value),
     save: track('save', input => { profiles = [{ ...profiles[0], ...input, revision: 'r2' }]; return profiles; }),
     remove: track('remove', () => []), duplicate: track('duplicate', () => profiles),
@@ -129,7 +129,7 @@ test('model search/status use effective enabled state and parameter validation p
 test('initialization and focus never write profiles or run provider/relay diagnostics', async () => {
   const api = mock(); const ui = await load(api.bridge, { uiDir: 'src/core/ui' });
   assert.equal(ui.document.documentElement.lang, 'ru');
-  assert.equal(ui.document.title, 'AGAVA · 2.0.2');
+  assert.equal(ui.document.title, 'AGAVA · 2.0.3');
   assert.deepEqual(api.calls.map(call => call[0]), ['initial']);
   assert.equal(ui.find('.card-title h2').textContent, fixture().name);
   assert.equal(ui.find('.card-title h2').children.length, 0);

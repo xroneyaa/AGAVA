@@ -151,7 +151,7 @@ test('launcher renderer applies initial IDE theme, updates on refresh and on the
     source: 'preset',
   };
   const bridge = {
-    initial: async () => ({ version: '2.0.2', language: 'ru', installDir: 'C:\\Antigravity', ideTheme: currentTheme }),
+    initial: async () => ({ version: '2.0.3', language: 'ru', installDir: 'C:\\Antigravity', ideTheme: currentTheme }),
     inspect: async () => ({ version: '2.41.1', supported: true, verifiedVersion: true, installed: false, running: false, backupChain: [] }),
     getTheme: async () => ({ theme: { ...currentTheme.theme, background: '#ffffff', foreground: '#1f2328', accent: '#0969da', colorScheme: 'light' }, source: 'preset' }),
     onThemeUpdated: fn => { themeListener = fn; return () => {}; },

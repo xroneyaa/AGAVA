@@ -233,3 +233,58 @@ test('close button sits in scrollable topbar flow and provider modal uses theme 
   assert.equal(fixture.style['--surface-low'], '#f3f3f3');
   assert.equal(fixture.style['--on-error-surface'], '#991b1b');
 });
+
+test('global prompt preserve-base checkbox toggles strictly for Replace + Custom and separates label/hint spacing in both blocks', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../src/core/ui/index.html'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '../src/core/ui/style.css'), 'utf8');
+  const source = fs.readFileSync(path.join(__dirname, '../src/core/ui/renderer.js'), 'utf8');
+
+  // Verify both Google and Global preserve checkboxes use .checkbox-copy with whitespace between label and hint.
+  assert.match(html, /id="google-prompt-preserve-row"[^>]*><input id="google-prompt-preserve" type="checkbox" checked><span class="checkbox-copy"><span data-i18n="googlePreserveLabel">[^<]+<\/span>\s+<small id="google-preserve-help"/);
+  assert.match(html, /id="global-prompt-preserve-row"[^>]*hidden><input id="global-prompt-preserve" type="checkbox" checked><span class="checkbox-copy"><span data-i18n="googlePreserveLabel">[^<]+<\/span>\s+<small id="global-preserve-help"/);
+  assert.match(css, /\.checkbox-copy\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;[^}]*gap:\s*3px;/);
+  assert.match(css, /\.checkbox-copy\s*>\s*small\s*\{[^}]*display:\s*block;/);
+
+  // Execute syncGlobalPromptOptions() directly to verify show/hide/disable/reset behavior.
+  const start = source.indexOf('  function syncGlobalPromptOptions(');
+  const end = source.indexOf('  function renderGlobalPrompt(', start);
+  assert.ok(start >= 0 && end > start, 'syncGlobalPromptOptions exists');
+  const els = {
+    '#global-prompt-enabled': { checked: true },
+    '#global-prompt-mode': { value: 'replace' },
+    '#global-prompt-preset': { value: 'opencode' },
+    '#global-prompt-preserve': { checked: true, disabled: false },
+    '#global-prompt-preserve-row': { hidden: true },
+  };
+  const ctx = vm.createContext({ $: sel => els[sel] || null });
+  vm.runInContext(source.slice(start, end), ctx);
+
+  vm.runInContext('syncGlobalPromptOptions()', ctx);
+  assert.equal(els['#global-prompt-preserve-row'].hidden, true);
+  assert.equal(els['#global-prompt-preserve'].disabled, true);
+  assert.equal(els['#global-prompt-preserve'].checked, true);
+
+  els['#global-prompt-preset'].value = 'custom';
+  vm.runInContext('syncGlobalPromptOptions()', ctx);
+  assert.equal(els['#global-prompt-preserve-row'].hidden, false);
+  assert.equal(els['#global-prompt-preserve'].disabled, false);
+
+  els['#global-prompt-preserve'].checked = false;
+  els['#global-prompt-enabled'].checked = false;
+  vm.runInContext('syncGlobalPromptOptions()', ctx);
+  assert.equal(els['#global-prompt-preserve-row'].hidden, false);
+  assert.equal(els['#global-prompt-preserve'].disabled, true);
+
+  els['#global-prompt-enabled'].checked = true;
+  els['#global-prompt-mode'].value = 'append';
+  vm.runInContext('syncGlobalPromptOptions()', ctx);
+  assert.equal(els['#global-prompt-preserve-row'].hidden, true);
+  assert.equal(els['#global-prompt-preserve'].disabled, true);
+
+  els['#global-prompt-mode'].value = 'replace';
+  els['#global-prompt-preset'].value = 'minimal';
+  vm.runInContext('syncGlobalPromptOptions()', ctx);
+  assert.equal(els['#global-prompt-preserve-row'].hidden, true);
+  assert.equal(els['#global-prompt-preserve'].checked, true);
+  assert.equal(els['#global-prompt-preserve'].disabled, true);
+});

@@ -20,7 +20,7 @@ function embeddedDoc() {
 test('embedded patterns.json passes strict schema validation and includes sidebar anchors', () => {
   const doc = patterns.loadEmbeddedPatterns();
   assert.equal(doc.schemaVersion, 1);
-  assert.equal(doc.version, '2.0.2');
+  assert.equal(doc.version, '2.0.3');
   assert.ok(doc.appAsar.anchors.length >= 5);
   assert.ok(doc.appAsar.anchors.some(anchor => anchor.id === 'start-language-server' && anchor.type === 'literal'));
   assert.ok(doc.appAsar.anchors.some(anchor => anchor.id === 'ls-cloud-code-endpoint' && anchor.type === 'regex'));
@@ -82,7 +82,7 @@ test('patterns store resolves embedded default, caches GitHub updates and falls 
   assert.equal(store.resolve().source, 'embedded');
   // Valid GitHub update is validated and cached locally.
   const next = JSON.parse(JSON.stringify(embedded));
-  next.version = '2.0.2'; next.updatedAt = '2026-12-21T00:00:00.000Z';
+  next.version = '2.0.3'; next.updatedAt = '2026-12-21T00:00:00.000Z';
   next.ui.sidebar.settingsLabels.push('konfiguration');
   fetchImpl = async url => { assert.match(url, /^https:\/\/raw\.githubusercontent\.com\//); return next; };
   store.update = store.update;
@@ -90,23 +90,23 @@ test('patterns store resolves embedded default, caches GitHub updates and falls 
   const updated = await updatedStore.update();
   assert.equal(updated.ok, true, updated.error || 'update failed');
   assert.equal(updated.source, 'github');
-  assert.equal(updated.version, '2.0.2');
+  assert.equal(updated.version, '2.0.3');
   const cached = updatedStore.resolve();
   assert.equal(cached.source, 'cache');
-  assert.equal(cached.version, '2.0.2');
+  assert.equal(cached.version, '2.0.3');
   assert.equal(cached.patterns.ui.sidebar.settingsLabels.includes('konfiguration'), true);
   assert.equal(fs.existsSync(patterns.patternsCacheFile(directory)), true);
   // A fresh store instance reuses the cached valid file.
   const second = patterns.createPatternsStore({ directory, fetchImpl: async () => { throw new Error('offline'); } });
   assert.equal(second.resolve().source, 'cache');
-  assert.equal(second.resolve().version, '2.0.2');
+  assert.equal(second.resolve().version, '2.0.3');
   // Invalid update is rejected and cached file stays untouched.
   const invalidStore = patterns.createPatternsStore({ directory, fetchImpl: async () => ({ ...next, schemaVersion: 99 }) });
   const invalid = await invalidStore.update();
   assert.equal(invalid.ok, false);
   assert.match(invalid.error, /schemaVersion/);
   assert.equal(invalidStore.resolve().source, 'cache');
-  assert.equal(invalidStore.resolve().version, '2.0.2');
+  assert.equal(invalidStore.resolve().version, '2.0.3');
   // Corrupt cache file is ignored and embedded defaults are used.
   fs.writeFileSync(patterns.patternsCacheFile(directory), '{corrupt');
   assert.equal(second.resolve().source, 'embedded');
