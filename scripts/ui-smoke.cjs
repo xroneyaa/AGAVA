@@ -324,11 +324,17 @@ async function nativeSmoke() {
       check($('#global-prompt-preset').options.length >= 8, '8 presets expected');
       check($('#google-prompt-default-preset').options.length >= 7, 'Google default presets expected');
       check(!$('#add-google-rule') && !$('#google-model-rules'), 'Per-model prompt rules section removed');
+      check($('#global-prompt-text').value.trim().length > 0, 'Global default preset text populated on initial load');
       input('#google-prompt-enabled', true, 'change');
       input('#google-prompt-default-preset', 'minimal', 'change');
       $('#save-google-prompt').click(); await idle();
       input('#global-prompt-enabled', true, 'change');
       input('#global-prompt-mode', 'replace', 'change');
+      input('#global-prompt-preset', 'minimal', 'change');
+      check($('#global-prompt-text').value.trim().length > 0 && $('#global-prompt-text').value !== 'Global raw smoke prompt', 'Global default fills built-in preset text on change');
+      const minimalText = $('#global-prompt-text').value;
+      input('#global-prompt-preset', 'uncensored', 'change');
+      check($('#global-prompt-text').value.trim().length > 0 && $('#global-prompt-text').value !== minimalText, 'Global default updates preset text when switching presets');
       input('#global-prompt-preset', 'custom', 'change');
       check(!$('#global-prompt-preserve-row').hidden && !$('#global-prompt-preserve').disabled, 'Global preserve base checkbox visible for Replace + Custom');
       input('#global-prompt-preserve', false, 'change');

@@ -288,3 +288,74 @@ test('global prompt preserve-base checkbox toggles strictly for Replace + Custom
   assert.equal(els['#global-prompt-preserve'].checked, true);
   assert.equal(els['#global-prompt-preserve'].disabled, true);
 });
+
+test('global prompt populates built-in preset text on initial render and on preset change while preserving Custom and manual edits', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../src/core/ui/renderer.js'), 'utf8');
+  const uiHelpers = require('../src/core/ui/ui-helpers.js');
+
+  const startSync = source.indexOf('  function syncGlobalPromptOptions(');
+  const endRender = source.indexOf('  function renderStatus(', startSync);
+  assert.ok(startSync >= 0 && endRender > startSync, 'renderGlobalPrompt exists');
+
+  const listenerStart = source.indexOf("  $('#global-prompt-preset')?.addEventListener('change',");
+  const listenerEnd = source.indexOf("  if ($('#open-global-prompt-file'))", listenerStart);
+  assert.ok(listenerStart >= 0 && listenerEnd > listenerStart, 'global preset change handler exists');
+
+  const listeners = {};
+  const els = {
+    '#global-prompt-enabled': { checked: false, addEventListener(type, fn) { listeners['enabled:' + type] = fn; } },
+    '#global-prompt-mode': { value: 'replace', addEventListener(type, fn) { listeners['mode:' + type] = fn; } },
+    '#global-prompt-preset': { value: 'opencode', addEventListener(type, fn) { listeners['preset:' + type] = fn; } },
+    '#global-prompt-text': { value: '' },
+    '#global-prompt-preserve': { checked: true, disabled: false },
+    '#global-prompt-preserve-row': { hidden: true },
+  };
+  const ctx = vm.createContext({
+    $: sel => els[sel] || null,
+    H: uiHelpers,
+    state: { systemPrompt: { enabled: true, mode: 'replace', preset: 'opencode', text: '', preserveIdeBase: true } },
+  });
+  vm.runInContext(source.slice(startSync, endRender), ctx);
+  vm.runInContext(source.slice(listenerStart, listenerEnd), ctx);
+
+  // Initial load with built-in preset and empty saved text fills the preset text automatically.
+  vm.runInContext('renderGlobalPrompt()', ctx);
+  assert.equal(els['#global-prompt-text'].value, uiHelpers.systemPromptPresetText('opencode'));
+  assert.ok(els['#global-prompt-text'].value.length > 0);
+  assert.equal(els['#global-prompt-preserve-row'].hidden, true);
+
+  // Selecting Minimal / Zero-Fluff immediately replaces textarea with its preset text.
+  els['#global-prompt-preset'].value = 'minimal';
+  listeners['preset:change']({ target: els['#global-prompt-preset'] });
+  assert.equal(els['#global-prompt-text'].value, uiHelpers.systemPromptPresetText('minimal'));
+  assert.ok(els['#global-prompt-text'].value.length > 0);
+  assert.equal(els['#global-prompt-preserve-row'].hidden, true);
+
+  // Selecting Custom keeps existing text and reveals preserve-base checkbox.
+  els['#global-prompt-text'].value = 'User custom global prompt';
+  els['#global-prompt-preset'].value = 'custom';
+  listeners['preset:change']({ target: els['#global-prompt-preset'] });
+  assert.equal(els['#global-prompt-text'].value, 'User custom global prompt');
+  assert.equal(els['#global-prompt-preserve-row'].hidden, false);
+  assert.equal(els['#global-prompt-preserve'].disabled, false);
+
+  // Switching back to a built-in preset fills its text and resets/hides preserve-base.
+  els['#global-prompt-preserve'].checked = false;
+  els['#global-prompt-preset'].value = 'uncensored';
+  listeners['preset:change']({ target: els['#global-prompt-preset'] });
+  assert.equal(els['#global-prompt-text'].value, uiHelpers.systemPromptPresetText('uncensored'));
+  assert.equal(els['#global-prompt-preserve'].checked, true);
+  assert.equal(els['#global-prompt-preserve-row'].hidden, true);
+
+  // Re-rendering with Custom saved text preserves empty or user-written text strictly.
+  ctx.state.systemPrompt = { enabled: true, mode: 'replace', preset: 'custom', text: '', preserveIdeBase: false };
+  vm.runInContext('renderGlobalPrompt()', ctx);
+  assert.equal(els['#global-prompt-text'].value, '');
+  assert.equal(els['#global-prompt-preserve'].checked, false);
+  assert.equal(els['#global-prompt-preserve-row'].hidden, false);
+
+  // Re-rendering with a built-in preset and manually edited saved text does not clobber it.
+  ctx.state.systemPrompt = { enabled: true, mode: 'append', preset: 'architect', text: 'Manual override', preserveIdeBase: true };
+  vm.runInContext('renderGlobalPrompt()', ctx);
+  assert.equal(els['#global-prompt-text'].value, 'Manual override');
+});

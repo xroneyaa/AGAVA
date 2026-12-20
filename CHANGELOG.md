@@ -12,6 +12,7 @@
 - Added the **Preserve Antigravity system base (tools, subagents, artifacts, paths)** checkbox to the **Global default** section of the `System prompt` tab (shown and enabled when `Replace` + `Custom` is selected), allowing custom AGAVA providers/models set to `Inherit global` to toggle between preserving the Antigravity XML base or performing a Raw replacement. Stored separately as `systemPrompt.preserveIdeBase` (default `true` for backward compatibility) and fully isolated from `googlePreserveIdeBase`.
 
 ### Fixed
+- Fixed built-in preset text not populating in the **Global default** `System prompt text` field on initial tab render (when saved text is empty) and on preset dropdown change, while keeping saved `Custom` and manually edited text intact.
 - Fixed missing spacing between the checkbox label and its secondary description text (`пути)При снятии...`) across both **Google (Antigravity models)** and **Global default** blocks (as well as preserve/capture checkboxes in the provider editor modal) in both EN and RU locales.
 
 ## [2.0.2] — 2026-12-20
@@ -83,6 +84,7 @@
 - В блок **Глобальный по умолчанию** на вкладке `System prompt` добавлена рабочая галка **Сохранять системную базу Antigravity (инструменты, субагенты, артефакты, пути)** (показывается и активна при выборе `Replace` + `Свой текст`): для кастомных провайдеров/моделей AGAVA с режимом «Наследовать глобальный» можно сохранять базу Antigravity или выполнять полную Raw-замену. Настройка хранится отдельно в `systemPrompt.preserveIdeBase` (по умолчанию `true` для старых конфигов) и полностью изолирована от `googlePreserveIdeBase`.
 
 ### Исправлено
+- Исправлена подстановка текста встроенного пресета в поле `Текст системного промпта` блока **Глобальный по умолчанию**: текст теперь автоматически подставляется при первичной загрузке вкладки (если сохранённый текст пуст) и сразу при переключении пресета, без затирания `Свой текст` и ручных правок.
 - Исправлен склеенный текст между белой подписью и серой подсказкой (`пути)При снятии...`) у галки сохранения базы в обоих блоках (**Google** и **Глобальный по умолчанию**), а также у аналогичных галок в модалке провайдера, в локалях RU и EN.
 
 ## [2.0.2] — 2026-12-20

@@ -484,8 +484,10 @@
     const sp = state.systemPrompt || {};
     const enable = $('#global-prompt-enabled'); if (enable) enable.checked = sp.enabled === true;
     const mode = $('#global-prompt-mode'); if (mode) mode.value = ['append', 'prepend', 'replace'].includes(sp.mode) ? sp.mode : 'replace';
-    const preset = $('#global-prompt-preset'); if (preset) preset.value = sp.preset || 'opencode';
-    const text = $('#global-prompt-text'); if (text) text.value = sp.text || '';
+    const presetValue = sp.preset || 'opencode';
+    const preset = $('#global-prompt-preset'); if (preset) preset.value = presetValue;
+    const text = $('#global-prompt-text');
+    if (text) text.value = presetValue === 'custom' ? (sp.text || '') : (sp.text || H.systemPromptPresetText(presetValue));
     const preserve = $('#global-prompt-preserve'); if (preserve) preserve.checked = sp.preserveIdeBase !== false;
     syncGlobalPromptOptions();
   }
@@ -1377,7 +1379,12 @@
   $('#global-prompt-enabled')?.addEventListener('change', syncGlobalPromptOptions);
   $('#global-prompt-mode')?.addEventListener('change', syncGlobalPromptOptions);
   $('#global-prompt-preset')?.addEventListener('change', event => {
-    if (event.target.value !== 'custom' && $('#global-prompt-preserve')) $('#global-prompt-preserve').checked = true;
+    const preset = event.target.value;
+    if (preset !== 'custom') {
+      const text = $('#global-prompt-text');
+      if (text) text.value = H.systemPromptPresetText(preset);
+      if ($('#global-prompt-preserve')) $('#global-prompt-preserve').checked = true;
+    }
     syncGlobalPromptOptions();
   });
   if ($('#open-global-prompt-file')) $('#open-global-prompt-file').addEventListener('click', () => void action(() => call('openSystemPromptFile'), true));
