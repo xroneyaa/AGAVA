@@ -69,9 +69,9 @@
     if (!theme || typeof theme !== 'object') return;
     const root = document.documentElement;
     const hexTokens = {
-      background: ['background', 'surface-low'],
+      background: ['background', 'surface-dialog'],
       sidebar: ['surface-sidebar'],
-      panel: ['panel', 'surface-high', 'surface-highest', 'surface-dialog', 'badge'],
+      panel: ['panel', 'surface-low', 'surface-high', 'surface-highest', 'badge'],
       input: ['surface-inset'],
       button: ['button'],
       buttonHover: ['button-hover'],
@@ -102,7 +102,25 @@
       }
     }
     if (!isSafeColor(theme.accentOutline) && isSafeColor(theme.accent)) root.style.setProperty('--accent-outline', theme.accent);
-    if (theme.colorScheme === 'light' || theme.colorScheme === 'dark') root.style.colorScheme = theme.colorScheme;
+    if (theme.colorScheme === 'light') {
+      root.style.colorScheme = 'light';
+      root.style.setProperty('--scrim', 'rgba(15, 23, 42, 0.38)');
+      root.style.setProperty('--on-error-surface', '#991b1b');
+      root.style.setProperty('--error-surface', 'rgba(220, 38, 38, 0.08)');
+      root.style.setProperty('--error-outline', 'rgba(220, 38, 38, 0.32)');
+      root.style.setProperty('--on-warning-surface', '#92400e');
+      root.style.setProperty('--warning-surface', 'rgba(217, 119, 6, 0.08)');
+      root.style.setProperty('--warning-outline', 'rgba(217, 119, 6, 0.32)');
+    } else if (theme.colorScheme === 'dark') {
+      root.style.colorScheme = 'dark';
+      root.style.setProperty('--scrim', 'rgba(5, 7, 10, 0.72)');
+      root.style.setProperty('--on-error-surface', '#ffd2d6');
+      root.style.setProperty('--error-surface', 'rgba(240, 113, 120, 0.1)');
+      root.style.setProperty('--error-outline', 'rgba(240, 113, 120, 0.4)');
+      root.style.setProperty('--on-warning-surface', '#f0d6a8');
+      root.style.setProperty('--warning-surface', 'rgba(229, 192, 123, 0.08)');
+      root.style.setProperty('--warning-outline', 'rgba(229, 192, 123, 0.35)');
+    }
     if (typeof theme.font === 'string' && theme.font.length <= 240 && !/[;{}<>\\]|url\(/i.test(theme.font) && theme.font.trim()) {
       root.style.setProperty('--font-family', theme.font);
     }

@@ -64,10 +64,10 @@ function backup(f, changes = {}, { patched = false, suffix = '' } = {}) {
 function deferred() { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; }
 function status(overrides = {}) {
   return {
-    source: 'embedded', schemaVersion: 1, version: '2.0.1', updatedAt: '2026-12-19T00:00:00.000Z',
+    source: 'embedded', schemaVersion: 1, version: '2.0.2', updatedAt: '2026-12-19T00:00:00.000Z',
     fetchedAt: null, busy: null, phase: null, error: null, lastDump: null,
     selection: { mode: 'embedded', filePath: '' },
-    activePatternSource: { mode: 'embedded', ok: true, error: null, filePath: '', fileName: '', version: '2.0.1', schemaVersion: 1, updatedAt: '2026-12-19T00:00:00.000Z' },
+    activePatternSource: { mode: 'embedded', ok: true, error: null, filePath: '', fileName: '', version: '2.0.2', schemaVersion: 1, updatedAt: '2026-12-19T00:00:00.000Z' },
     latestDumpFile: null,
     ...overrides,
   };
@@ -140,10 +140,10 @@ test('dump source discovers only through supplied discovery, rejects non-Antigra
 
 test('launcher dump explicitly disables hub discovery and returns compact broken anchor IDs', async () => {
   let options; const phases = [];
-  const result = await performDump({ dumpsDirectory: 'fixture-dumps', patterns: {}, agavaVersion: '2.0.1' }, phase => phases.push(phase), {
+  const result = await performDump({ dumpsDirectory: 'fixture-dumps', patterns: {}, agavaVersion: '2.0.2' }, phase => phases.push(phase), {
     selectArchive: () => ({ archivePath: 'fixture.asar', archiveSource: 'current', backupId: null }),
     dumpImpl: async value => { options = value; return { ...dumpResult(), archivePath: 'fixture.asar',
-      checks: [{ id: 'a', status: 'ok' }, { id: 'b', status: 'missing' }, { id: 'c', status: 'ambiguous' }], patternsVersion: '2.0.1', schemaVersion: 1 }; },
+      checks: [{ id: 'a', status: 'ok' }, { id: 'b', status: 'missing' }, { id: 'c', status: 'ambiguous' }], patternsVersion: '2.0.2', schemaVersion: 1 }; },
   });
   assert.equal(options.hubSourceText, ''); assert.equal(Object.hasOwn(options, 'hubUrl'), false);
   assert.deepEqual(phases, ['selecting', 'scanning']); assert.deepEqual(result.brokenAnchorIds, ['b', 'c']);
@@ -171,7 +171,7 @@ test('pattern source selector resolves embedded, latest valid dump and custom fi
 
   // Write invalid JSON, report JSON, older draft and newer draft.
   const base = patterns.loadEmbeddedPatterns();
-  const oldDraft = { ...structuredClone(base), version: '2.0.1' };
+  const oldDraft = { ...structuredClone(base), version: '2.0.2' };
   const newDraft = { ...structuredClone(base), version: '2.0.2' };
   const oldPath = path.join(dumpsDir, 'patterns-draft-2026-12-19-old.json');
   const newPath = path.join(dumpsDir, 'patterns-draft-2026-12-20-new.json');
@@ -212,14 +212,14 @@ test('dedicated worker writes only synthetic report/draft while main event loop 
   const f = fixture(t); const b = backup(f); const before = fs.readFileSync(f.archivePath); const embedded = fs.readFileSync(patterns.embeddedPatternsFile());
   const progress = []; let returned = false;
   const pending = runDumpWorker({ installDir: f.installDir, backupsDirectory: f.backupRoot, dumpsDirectory: f.dumps,
-    patterns: patterns.loadEmbeddedPatterns(), agavaVersion: '2.0.1' }, phase => progress.push(phase)).then(value => { returned = true; return value; });
+    patterns: patterns.loadEmbeddedPatterns(), agavaVersion: '2.0.2' }, phase => progress.push(phase)).then(value => { returned = true; return value; });
   await new Promise(resolve => setImmediate(resolve)); assert.equal(returned, false);
   const result = await pending;
   assert.equal(result.archiveSource, 'backup'); assert.equal(result.archivePath, b.archivePath);
   assert.ok(progress.includes('scanning')); assert.equal(result.summary.total, patterns.loadEmbeddedPatterns().appAsar.anchors.length);
   for (const file of [result.reportPath, result.draftPath]) { assert.equal(path.dirname(file), f.dumps); assert.equal(fs.existsSync(file), true); }
   const report = JSON.parse(fs.readFileSync(result.reportPath));
-  assert.equal(report.agavaVersion, '2.0.1'); assert.equal(report.archivePath, b.archivePath);
+  assert.equal(report.agavaVersion, '2.0.2'); assert.equal(report.archivePath, b.archivePath);
   assert.deepEqual(fs.readFileSync(f.archivePath), before); assert.deepEqual(fs.readFileSync(patterns.embeddedPatternsFile()), embedded);
 });
 
@@ -322,7 +322,7 @@ test('patterns renderer switches pattern source, browses custom file, updates st
   const calls = [];
   let current = status();
   const bridge = {
-    initial: async () => ({ version: '2.0.1', language: 'ru', installDir: 'C:\\Antigravity' }),
+    initial: async () => ({ version: '2.0.2', language: 'ru', installDir: 'C:\\Antigravity' }),
     patternsStatus: async () => current,
     choosePatternFile: async () => 'C:\\Custom\\patterns.json',
     setPatternSource: async input => {
@@ -367,7 +367,7 @@ test('patterns renderer switches pattern source, browses custom file, updates st
 
 test('patterns renderer renders progress immediately, blocks repeat clicks and uses textContent for untrusted paths', async () => {
   const pending = deferred(); const calls = []; let progress;
-  const bridge = { initial: async () => ({ version: '2.0.1', language: 'ru' }), patternsStatus: async () => status(),
+  const bridge = { initial: async () => ({ version: '2.0.2', language: 'ru' }), patternsStatus: async () => status(),
     dumpPatterns: async options => { calls.push(options); return pending.promise; },
     updatePatterns: async () => status(), resetPatterns: async () => status(), openFolder: async key => calls.push(key),
     onPatternsProgress: listener => { progress = listener; return () => {}; }, setLanguage: async value => value };
@@ -392,7 +392,7 @@ test('patterns renderer renders progress immediately, blocks repeat clicks and u
 
 test('patterns renderer keeps the last dump on update failure, resets source, and disables missing backends', async () => {
   let mode = 'initial';
-  const ui = await load({ initial: async () => ({ version: '2.0.1', language: 'en' }), patternsStatus: async () => status({ source: 'cache', lastDump: dumpResult() }),
+  const ui = await load({ initial: async () => ({ version: '2.0.2', language: 'en' }), patternsStatus: async () => status({ source: 'cache', lastDump: dumpResult() }),
     updatePatterns: async () => { mode = 'failed'; return status({ source: 'cache', lastDump: dumpResult(), updateOk: false, error: 'synthetic offline' }); },
     resetPatterns: async () => { mode = 'reset'; return status({ lastDump: dumpResult() }); },
   }, { uiDir: 'src/desktop' });
@@ -417,9 +417,9 @@ test('sender and main-frame guard reject untrusted patterns IPC before calling t
 });
 
 test('renderer recovers after rejected dump and re-enables existing release links', async () => {
-  const ui = await load({ initial: async () => ({ version: '2.0.1', language: 'en' }), patternsStatus: async () => status(),
+  const ui = await load({ initial: async () => ({ version: '2.0.2', language: 'en' }), patternsStatus: async () => status(),
     dumpPatterns: async () => { throw new Error('synthetic archive locked'); },
-    checkUpdate: async () => ({ ok: true, updateAvailable: true, currentVersion: '2.0.1', latestVersion: '2.1.2', releaseUrl: 'https://github.com/xroneyaa/AGAVA/releases/tag/v2.1.2' }),
+    checkUpdate: async () => ({ ok: true, updateAvailable: true, currentVersion: '2.0.2', latestVersion: '2.1.2', releaseUrl: 'https://github.com/xroneyaa/AGAVA/releases/tag/v2.1.2' }),
     openExternalSafe: async () => {},
   }, { uiDir: 'src/desktop' });
   await ui.click('#check-update');

@@ -329,7 +329,7 @@ test('loopback UI trigger requires POST, loopback host, valid origin and per-ses
 });
 
 test('embedded runtime constants, pill injection code and host attachment are safe without Electron', () => {
-  assert.equal(embedded.RUNTIME_VERSION, '2.0.1');
+  assert.equal(embedded.RUNTIME_VERSION, '2.0.2');
   assert.deepEqual(embedded.HOTKEY_KEYS, ['F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11']);
   assert.equal(embedded.DEFAULT_HOTKEY, 'F8');
   const script = embedded.pillScript({ healthy: true, debug: true, route: 'custom', triggerUrl: 'http://127.0.0.1:1234/agava-ui/abc', triggerToken: 'abc', consoleToken: 'c'.repeat(48), hotkey: 'F8', icon: 'data:image/png;base64,AAAA' });
@@ -596,7 +596,7 @@ test('console trigger channel and HTTP loopback channel share clickId deduplicat
 });
 
 test('pill mounts in the Settings footer row and remains inside the sidebar without Settings', () => {
-  const payload = { version: '2.0.1', enabled: true, healthy: true, hotkey: 'F8', triggerUrl: 'http://127.0.0.1:1/agava-ui/' + 'a'.repeat(48), triggerToken: 'a'.repeat(48) };
+  const payload = { version: '2.0.2', enabled: true, healthy: true, hotkey: 'F8', triggerUrl: 'http://127.0.0.1:1/agava-ui/' + 'a'.repeat(48), triggerToken: 'a'.repeat(48) };
   for (const withSettings of [true, false]) {
     const dom = createFakeDom({ withSettings });
     const context = vm.createContext({

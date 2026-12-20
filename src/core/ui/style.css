@@ -395,7 +395,7 @@ html:has(body.embedded-overlay), body.embedded-overlay { background: transparent
 :root {
   color-scheme: dark;
   --background: #0b0b0d; --surface-sidebar: #121215; --surface-inset: #141418; --surface-low: #141418;
-  --panel: #141418; --surface-high: #18181d; --surface-highest: #202027; --surface-dialog: #141418;
+  --panel: #141418; --surface-high: #18181d; --surface-highest: #202027; --surface-dialog: #0b0b0d;
   --foreground: #f4f4f6; --label: #f4f4f6; --muted: #9a9aa4; --placeholder: #777783;
   --line: rgba(255,255,255,.08); --line-muted: rgba(255,255,255,.06); --outline: rgba(255,255,255,.09); --outline-strong: rgba(255,255,255,.16);
   --accent: #2563eb; --accent-hover: #3b82f6; --on-accent: #ffffff; --on-accent-soft: #ffffff; --link: #60a5fa;
@@ -407,13 +407,14 @@ button, input, select, textarea { font-family: var(--font-family); }
 input, select, textarea { accent-color: var(--accent); }
 .window-shell { display: grid; grid-template-columns: 208px minmax(0,1fr); grid-template-rows: minmax(0,1fr); width: 100%; height: 100vh; background: var(--background); overflow: hidden; }
 .sidebar { position: static; top: auto; width: auto; height: auto; min-height: 0; padding: 16px 8px 12px; background: var(--surface-sidebar); border-right: 1px solid var(--line); }
-main { min-width: 0; min-height: 0; overflow: auto; padding: 28px 24px 24px; width: 100%; background: var(--background); position: relative; }
-main > section > header { margin-bottom: 16px; padding: 2px 40px 0 0; -webkit-app-region: drag; }
+main { min-width: 0; min-height: 0; overflow: auto; padding: 20px 24px 24px; width: 100%; background: var(--background); position: relative; }
+.window-topbar { display: flex; justify-content: flex-end; align-items: center; margin: -6px -4px 6px 0; }
+.window-close { position: static; width: 28px; height: 28px; min-height: 28px; padding: 0; border-radius: 6px; flex-shrink: 0; }
+main > section > header { margin-bottom: 16px; padding: 0; -webkit-app-region: drag; }
 main > section > header h1 { line-height: 1.25; }
 main > section > header button, main > section > header input, main > section > header select, main > section > header a { -webkit-app-region: no-drag; }
 .sidebar > .brand { -webkit-app-region: drag; }
 .sidebar > .brand img, .sidebar > .brand button, .sidebar > nav, .sidebar > .sidebar-bottom { -webkit-app-region: no-drag; }
-.window-close { position: absolute; top: 12px; right: 12px; z-index: 5; width: 30px; height: 30px; min-height: 30px; padding: 0; }
 .nav { min-height: 30px; height: 30px; border-radius: 8px; padding: 0 8px; margin-bottom: 2px; gap: 8px; font-size: 12px; }
 .nav.active { background: var(--selection); color: var(--foreground); box-shadow: none; }
 .nav:not(.active) { color: var(--muted); }
@@ -425,6 +426,17 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 button.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
 .panel { border: 0; border-top: 1px solid var(--line); border-radius: 0; background: transparent; padding: 16px 0; margin-bottom: 0; box-shadow: none; }
 .profile-card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; box-shadow: none; margin-bottom: 10px; }
+dialog { background: var(--surface-dialog); color: var(--foreground); border: 1px solid var(--outline); border-radius: 14px; padding: 20px 22px 0; box-shadow: 0 20px 60px var(--shadow-dialog); }
+dialog::backdrop { background: var(--scrim); }
+.dialog-header h2 { font-size: 18px; font-weight: 600; color: var(--foreground); }
+.dialog-footer { background: var(--surface-dialog); border-top: 1px solid var(--line); padding: 14px 0; margin-top: 18px; }
+.preset-box, .model-form, .subpanel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+.model-form legend { color: var(--muted); font-size: 12px; padding: 0 6px; }
+dialog .editor-tabs { border-bottom: 1px solid var(--line); }
+dialog .tabs button[aria-selected="true"] { background: var(--selection); border-color: var(--accent-outline); color: var(--foreground); }
+dialog input, dialog select, dialog textarea { background: var(--surface-inset); border-color: var(--outline); color: var(--foreground); }
+dialog input:focus, dialog select:focus, dialog textarea:focus { border-color: var(--accent); }
+dialog .warning-strip { border-color: var(--warning-outline); background: var(--warning-surface); color: var(--on-warning-surface); }
 .warning-strip { border-radius: 8px; }
 .overlay-backdrop { background: rgba(0,0,0,.62); }
 .embedded-overlay .window-shell { left: max(12px,calc((100vw - 1080px) / 2)); top: max(12px,calc((100vh - 780px) / 2)); width: min(1080px,calc(100vw - 24px)); height: min(780px,calc(100vh - 24px)); border: 1px solid var(--outline); border-radius: 14px; box-shadow: 0 20px 60px var(--shadow-dialog); opacity: 0; transform-origin: center center; transform: translate3d(var(--drag-x,0px),var(--drag-y,0px),0) scale(.96); transition: transform 170ms cubic-bezier(.16,1,.3,1), opacity 170ms cubic-bezier(.16,1,.3,1); }

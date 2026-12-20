@@ -1,5 +1,5 @@
 'use strict';
-// Native Electron smoke for AGAVA 2.0.1: thin service launcher + embedded settings window.
+// Native Electron smoke for AGAVA 2.0.2: thin service launcher + embedded settings window.
 // Usage: node scripts/ui-smoke.cjs [--app-root <source directory or packaged app.asar>]
 const fs = require('node:fs');
 const path = require('node:path');
@@ -160,17 +160,17 @@ async function nativeSmoke() {
       check(typeof window.bridge?.initial === 'function', 'Launcher preload bridge missing');
       check(typeof require === 'undefined' && typeof process === 'undefined', 'Node leaked to launcher renderer');
       check(document.documentElement.lang === 'ru', 'Russian must be default');
-      check(document.title === 'AGAVA 2.0.1', 'Launcher title/version');
-      check($('#app-version').textContent === 'v2.0.1', 'Launcher version label');
+      check(document.title === 'AGAVA 2.0.2', 'Launcher title/version');
+      check($('#app-version').textContent === 'v2.0.2', 'Launcher version label');
       check(!$('.hint-strip').textContent.match(/undefined/), 'Hint copy missing');
       check($('#prepare').disabled && $('#apply').disabled && $('#restore').disabled, 'Uninspected actions enabled');
       const brandIcon = $('.brand img');
       check(brandIcon && brandIcon.complete && brandIcon.naturalWidth > 0, 'Launcher brand icon failed to load');
       return await bridge.initial();`);
-    assert.equal(launcher.version, '2.0.1');
+    assert.equal(launcher.version, '2.0.2');
     assert.equal(launcher.dataDirectory, path.join(process.env.LOCALAPPDATA, 'AGAVA'));
     assert.equal(launcher.logsDirectory, path.join(process.env.LOCALAPPDATA, 'AGAVA', 'logs'));
-    pass('Launcher preload and authenticated IPC load the 2.0.1 thin service UI without Node exposure; brand icon renders (naturalWidth > 0)');
+    pass('Launcher preload and authenticated IPC load the 2.0.2 thin service UI without Node exposure; brand icon renders (naturalWidth > 0)');
     try {
       const launcherShot = await wc.capturePage();
       if (launcherShot && !launcherShot.isEmpty()) {
@@ -218,7 +218,7 @@ async function nativeSmoke() {
       window.patternsSmokePhases = [];
       bridge.onPatternsProgress(value => window.patternsSmokePhases.push(value.phase));
       return status;`);
-    assert.equal(initialPatterns.version, '2.0.1');
+    assert.equal(initialPatterns.version, '2.0.2');
     await dom(wc, `input('#install-dir', ${JSON.stringify(fixtureInstall)});
       $('#patterns-dump').click();
       check($('#patterns-dump').disabled && $('#patterns-update').disabled && $('#patterns-reset').disabled, 'Dump actions must disable synchronously');
@@ -409,7 +409,7 @@ async function nativeSmoke() {
     await dom(ewc, `$('[data-page="providers"]').click(); await idle();
       check($$('.profile-card').length === 1, 'Compact provider card missing');
       check($('.card-title h2').textContent === 'Synthetic Example Provider', 'Provider name missing');
-      check($('.model-count').textContent === '1/1 models', 'Model counter mismatch: ' + $('.model-count').textContent);
+      check($('.model-count').textContent === '1/1 models active', 'Model counter mismatch: ' + $('.model-count').textContent);
       check($('.provider-toggle-input').checked === true, 'Provider toggle not checked');
       check(!!$('.edit-provider[aria-label]') && !!$('.edit-provider[title]') && !!$('.edit-provider svg'), 'Edit icon missing');
       check(!!$('.duplicate-provider[aria-label]') && !!$('.duplicate-provider svg'), 'Duplicate icon missing');

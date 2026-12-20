@@ -70,8 +70,10 @@ test('custom graphite-purple IDE theme propagates sidebar, surfaces, borders, li
   });
   fixture.receive({ overlay: true, open: true, theme: normalized });
   assert.equal(fixture.style['--background'], '#1a1822');
+  assert.equal(fixture.style['--surface-dialog'], '#1a1822');
   assert.equal(fixture.style['--surface-sidebar'], '#14121b');
   assert.equal(fixture.style['--panel'], '#221f2d');
+  assert.equal(fixture.style['--surface-low'], '#221f2d');
   assert.equal(fixture.style['--surface-inset'], '#181621');
   assert.equal(fixture.style['--button'], '#252131');
   assert.equal(fixture.style['--accent'], '#7c3aed');
@@ -215,4 +217,19 @@ test('embedded HTML has balanced explicit tags after UI cleanup', () => {
     else stack.push(tag);
   }
   assert.deepEqual(stack, [], 'No unclosed tags');
+});
+
+test('close button sits in scrollable topbar flow and provider modal uses theme tokens cleanly', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../src/core/ui/index.html'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '../src/core/ui/style.css'), 'utf8');
+  assert.match(html, /<div class="window-topbar"><button id="window-close"/);
+  assert.doesNotMatch(css, /\.window-close\s*\{[^}]*position:\s*(?:absolute|fixed|sticky)/);
+  assert.match(css, /dialog\s*\{[^}]*background:\s*var\(--surface-dialog\)/);
+  assert.match(css, /\.preset-box,\s*\.model-form,\s*\.subpanel\s*\{[^}]*background:\s*var\(--panel\)/);
+  // Check light theme updates modal scrim and alert tokens too.
+  const fixture = rendererFixture();
+  fixture.receive({ overlay: true, open: true, theme: { background: '#ffffff', panel: '#f3f3f3', foreground: '#202020', colorScheme: 'light' } });
+  assert.equal(fixture.style['--surface-dialog'], '#ffffff');
+  assert.equal(fixture.style['--surface-low'], '#f3f3f3');
+  assert.equal(fixture.style['--on-error-surface'], '#991b1b');
 });

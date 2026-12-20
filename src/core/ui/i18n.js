@@ -174,7 +174,7 @@
     editShort: ['Edit', 'Изменить'],
     duplicateShort: ['Duplicate', 'Дублировать'],
     deleteShort: ['Delete', 'Удалить'],
-    modelCounter: ['{active}/{total} models', '{active}/{total} моделей'],
+    modelCounter: ['{active}/{total} models active', '{active}/{total} моделей активно'],
     addModel: ['Add model', 'Добавить модель'],
     savedPresets: ['Reusable custom presets', 'Собственные пресеты'],
     savedPresetsHelp: ['Save the current visible connection, OpenCode compatibility profile, models, and relay settings only. API keys, custom headers, local IDs, and key hints are excluded. Saving a preset does not save this provider.', 'Сохраняются только текущие видимые настройки подключения, профиль OpenCode, модели и реле. Без ключей, пользовательских заголовков, локальных ID и подсказок ключей. Сохранение пресета не сохраняет профиль.'],

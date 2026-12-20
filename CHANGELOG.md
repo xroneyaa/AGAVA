@@ -6,6 +6,16 @@
 
 ## English
 
+## [2.0.2] — 2026-12-20
+
+### Changed
+- Updated provider card model counter label to include active status: `{active}/{total} models active` (EN) and `{active}/{total} моделей активно` (RU).
+- Added `2.0.1` to `patcher.cjs` `LEGACY_VERSIONS` for clean `2.0.1 → 2.0.2` upgrades.
+
+### Fixed
+- Moved the embedded window close button `×` into a normal-flow top row inside `<main>` (`.window-topbar`) so it aligns cleanly without overlapping `#notice`, headers, or action buttons and scrolls with page content instead of hovering over it.
+- Unified the `Edit provider` / `Add provider` modal surface hierarchy with the main AGAVA window and IDE theme tokens: `--surface-dialog` now follows `--background`, nested `.preset-box` / `.model-form` / `.subpanel` cards follow `--panel`, and light/dark alert and scrim tokens update dynamically on every theme change.
+
 ## [2.0.1] — 2026-12-20
 
 ### Changed
@@ -58,6 +68,16 @@
 ---
 
 ## Русский
+
+## [2.0.2] — 2026-12-20
+
+### Изменено
+- Обновлена подпись счётчика моделей на карточках провайдеров: `{active}/{total} моделей активно` (RU) и `{active}/{total} models active` (EN).
+- В `patcher.cjs` добавлена версия `2.0.1` в `LEGACY_VERSIONS` для чистого апгрейда `2.0.1 → 2.0.2`.
+
+### Исправлено
+- Кнопка закрытия `×` во встроенном окне AGAVA перенесена в нормальный поток в верхнюю строку `<main>` (`.window-topbar`): ровно выровнена, не налезает на `#notice`, заголовки и кнопки и уходит вместе с прокруткой вместо залипания поверх контента.
+- Унифицирован дизайн и адаптация под темы IDE в модальном окне редактирования/добавления провайдера и моделей: `--surface-dialog` привязан к `--background`, вложенные карточки `.preset-box` / `.model-form` / `.subpanel` используют `--panel`, а цвета предупреждений, ошибок и подложки обновляются для тёмных, светлых и кастомных тем.
 
 ## [2.0.1] — 2026-12-20
 

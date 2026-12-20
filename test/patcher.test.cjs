@@ -73,7 +73,7 @@ Module._load = function (request, parent, isMain) {
 const root = ${JSON.stringify(extracted)};
 const meta = require(path.join(root, 'dist', 'openai-bridge', 'core', 'meta.cjs'));
 assert.equal(meta.APP_NAME, 'AGAVA');
-assert.equal(meta.RUNTIME_VERSION, '2.0.1');
+assert.equal(meta.RUNTIME_VERSION, '2.0.2');
 assert.notEqual(meta.RUNTIME_VERSION, '2.41.1');
 const bootstrap = require(path.join(root, 'dist', 'openai-bridge', 'bootstrap.cjs'));
 assert.equal(typeof bootstrap.beforeStart, 'function');
@@ -223,7 +223,7 @@ test('restore refuses to overwrite external application modifications', async t 
   assert.equal(sha256(f.archive), changed);
 });
 
-for (const legacy of ['0.1.0', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.1.7', '0.1.8', '0.2.0', '1.0.0', '1.1.0', '1.2.1', '2.0.0']) test(`a ${legacy} installation prepares its update from a checksum-verified original backup`, async t => {
+for (const legacy of ['0.1.0', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.1.7', '0.1.8', '0.2.0', '1.0.0', '1.1.0', '1.2.1', '2.0.0', '2.0.1']) test(`a ${legacy} installation prepares its update from a checksum-verified original backup`, async t => {
   const f = await fixture(t);
   const originalSha = sha256(f.archive);
   const legacyDirectory = path.join(f.install, 'resources', `openai-bridge-backup-${originalSha.slice(0, 16)}`);
