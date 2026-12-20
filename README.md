@@ -1,6 +1,6 @@
 # AGAVA
 
-**Antigravity Gateway for API Virtualization & Access** — local gateway for connecting OpenAI-compatible and Anthropic-compatible APIs and configuring system prompts in Antigravity.
+Antigravity Gateway for API Virtualization & Access · **2.0.0** · Windows x64 · [GitHub](https://github.com/xroneyaa/AGAVA)
 
 [English](#english) · [Русский](#русский)
 
@@ -8,74 +8,112 @@
 
 ## English
 
-AGAVA is a local Electron manager and loopback gateway that brings OpenAI Chat Completions, OpenAI Responses, and Anthropic Messages providers into Antigravity's native model picker, lets you override system prompts for custom and built-in Google models, and provides a dedicated proxy and sign-in diagnostics on the **Bypass** tab.
+AGAVA connects custom OpenAI-compatible and Anthropic Messages models to Antigravity alongside built-in Google models, adds an embedded settings overlay that adapts to the active IDE theme, provides a safe service launcher for patching/backups/pattern dumps, and gives full control over local routing, diagnostics, system prompts, and early context compaction.
 
 ### Features
 
-- **OpenAI Chat Completions & Responses** and **Anthropic Messages** (`/v1/messages`) support.
-- **System prompt override**: 7 built-in presets (`uncensored`, `opencode`, `minimal`, `surgical-debugger`, `reverse-debug`, `autonomous`, `architect`) plus editable **Custom**, append or replace mode, XML-aware IDE base preservation, and `last-system-prompt.txt` capture.
-- **Google models system prompt override**: unified setting for all built-in Google models in Antigravity (built-in Claude models and service requests stay untouched).
-- **Bypass tab**: dedicated proxy for Antigravity (`http://`, `https://`, `socks5://`, `socks5h://`, custom/system/direct), child-process proxy environment with loopback `NO_PROXY`, strict no-Direct fallback, proxy check with latency, and OAuth / sign-in diagnostics.
-- **Per-profile proxy**: Direct, System Windows, Global (as in Bypass), or a custom proxy URL with optional credentials.
-- **3 color themes**: Purple, Green, Blue; full RU/EN localization.
-- **Diagnostics & local relay**: model checks, relay status, compatibility and sign-in reports.
+- **Custom providers & protocols**: `Chat Completions` (`/chat/completions`), `Responses` (`/responses`), and `Anthropic Messages` (`/v1/messages` with `x-api-key` and `anthropic-version: 2023-06-01`). Supports hosted gateways and local model servers (`http://localhost`, `http://127.0.0.1`, `http://[::1]`).
+- **Embedded overlay & service launcher**: Frameless transparent `WebContentsView` overlay opened strictly centered inside Antigravity via the sidebar button or configurable `F2–F11` hotkey (default `F8`, or button-only mode), with smooth clamped pointer-capture dragging via the header/sidebar top. Falls back cleanly to a guarded, centered `BrowserWindow` when needed. The centered desktop launcher handles integration patching, selectable backup restoration, clean restarts, pattern dumps, pattern source selection, and update checks.
+- **Dynamic IDE theme adaptation**: Both the embedded overlay and the standalone launcher automatically match Antigravity's active theme (dark, light, and custom themes including sidebar, panel, input, button, hover, border, text, link, selection, and accent color tokens). Before patching, the launcher reads Antigravity's theme configuration directly on disk (read-only); after patching, it also syncs with `theme-snapshot.json` cached by the live overlay and falls back to the fresh disk theme whenever the active IDE theme changes.
+- **Minimalist provider cards & search**: Compact cards with enable/disable toggle switch, `{active}/{total}` model counter, and inline SVG icon actions (edit, duplicate with revision check, delete). Search filters by provider name, `model ID`, or `base URL`.
+- **Safe patching, re-patch & restore**: Always builds patches from a checksum-verified clean original `app.asar` backup, prevents double injection, mirrors backup receipts to `%LOCALAPPDATA%\AGAVA\backups`, upgrades any older `0.x`/`1.x` runtime cleanly, and verifies SHA-256 on restore. Verified Antigravity versions: `2.39.0` and `2.41.1`.
+- **Local relay & proxy routing**: Optional per-profile loopback relay with `direct`, `global` (Bypass), `system`, and `custom` proxy modes (`http://`, `https://`, `socks5://`, `socks5h://` with optional credentials masked in UI/exports/logs). Dedicated global proxy for Antigravity Google traffic with optional child env injection (`HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` + loopback `NO_PROXY`) and strict no-fallback mode.
+- **Model checks & model discovery**: Structured `text`, `tools`, and `sequence` checks via the same `router.cjs` request pipeline as live traffic, including temporary relay startup/teardown for disabled profiles. `list-models` decrypts stored API keys and custom headers, omits GET body headers, and respects configured proxy/relay routing. Provider 4xx errors are bounded and redacted before crossing the local relay; context overflow maps to Gemini HTTP `400` / `INVALID_ARGUMENT`.
+- **System prompt management**: Global default prompt, built-in Google model override (`Cloud Code` and `GenAI` lanes, streaming and non-streaming, single- and multi-part `systemInstruction` / `system_instruction`), per-profile inheritance/override, and wildcard per-model rules (`*`, prefix, suffix, exact match). Modes: `Replace`, `Prepend`, and `Append`. In `Replace` mode with IDE base preserved, `<identity>` is replaced and stock `<guidelines>` are stripped while technical Antigravity sections (`<communication_style>`, `<artifacts>`, `<conversation_transcript>`, `<slash_commands>`, `<messaging>`, `<subagents>`, `<skills>`, `<featured_plugins>`, `<user_information>`) are preserved. Built-in presets: `OpenCode Style`, `Minimal / Zero-Fluff`, `Uncensored / Raw`, `Surgical Debugger`, `Reverse Engineering / Deep Debug`, `Autonomous Runner`, `Architect / Safe Refactor`, and `Custom`.
+- **Early compaction (opt-in)**: Per-model experimental native checkpointer budget (`earlyCompaction: false` by default, `compactionPercent` slider `50–95%`, default **`80%`**). Uses local token estimates (`use_model_reported_token_count: false`) and keeps output/summary margins bounded without truncating upstream history.
+- **Encrypted storage & safe transfer**: API keys, custom headers, and proxy credentials are encrypted using OS-backed storage (Windows DPAPI). Safe JSON export/import copies settings without credentials or headers and runs atomically.
+- **Debug logging & pattern tools**: Opt-in `settings.debugLogging` writes rotated, redacted JSONL logs to `%LOCALAPPDATA%\AGAVA\logs`. Launcher includes a read-only `Dump patterns` worker and a persistent pattern source selector (`Built-in (original)`, `Latest dump` from `dumps/`, or a validated custom JSON `File path`) applied during `Prepare` / `Apply`.
 
-### Quick start
+### Data Directories
 
-1. Download the Windows x64 `.exe` from [Releases](https://github.com/xroneyaa/AGAVA/releases/latest).
-2. Open AGAVA, add a provider profile, and save.
-3. Close Antigravity, go to **Integration**, click **Prepare integration**, then **Install prepared integration**.
-4. Restart Antigravity; enabled custom models appear in its model picker.
-5. Optional: on the **Bypass** tab enable the dedicated proxy (for example `http://127.0.0.1:7890`), check it, and restart Antigravity to route its traffic through the proxy without enabling the Windows system proxy.
+Default root: `%LOCALAPPDATA%\AGAVA` (override with `AGAVA_DATA_DIR`).
 
-Supported Antigravity App versions: `2.39.0` and `2.41.1` (other compatible builds can be prepared and installed after explicit confirmation).
+- `config.json` — profiles, encrypted credentials, global Bypass, system prompts, `settings.debugLogging`
+- `backups/` — mirrored verified `app.asar` backups and receipts
+- `logs/` — compact `session-*.jsonl` logs and optional `debug-traffic-*.jsonl`
+- `dumps/` — pattern scan reports and pattern drafts
+- `runtime/` — `runtime.json` and staging directory
 
-### Build from source
+### Installation & Usage
+
+1. Run `AGAVA-2.0.0-windows-x64.exe` (thin service launcher).
+2. Select the Antigravity folder (auto-detected under `%LOCALAPPDATA%\Programs\Antigravity`), click **Check status**, then **Prepare patch**.
+3. Close Antigravity completely and click **Apply patch**.
+4. Launch Antigravity and open AGAVA via the sidebar button or `F8`.
+5. Add a provider profile, configure models/relay/proxy/system prompts, and verify with **Model checks**.
+
+### Build from Source
+
+Requires Node.js 24+ (Windows x64).
 
 ```powershell
-npm ci
+npm install
 npm run check
 npm test
-$env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
+node scripts/ui-smoke.cjs
 npm run build:win
+npm run checksums
 ```
 
-Debug diagnostics build with local JSONL logging: [debug branch](https://github.com/xroneyaa/AGAVA/tree/debug).
+Verify the packaged archive directly:
+
+```powershell
+node scripts/ui-smoke.cjs --app-root release/win-unpacked/resources/app.asar
+```
 
 ---
 
 ## Русский
 
-AGAVA — локальный Electron-менеджер и loopback-шлюз, который подключает провайдеров OpenAI Chat Completions, OpenAI Responses и Anthropic Messages в родной список моделей Antigravity, позволяет подменять системные промпты для пользовательских и встроенных моделей Google, а также даёт отдельный прокси и диагностику входа на вкладке **Обходы**.
+AGAVA подключает собственные OpenAI-совместимые и Anthropic Messages модели в Antigravity рядом со встроенными моделями Google, добавляет встроенный оверлей настроек с адаптацией под любую тему IDE, предоставляет сервисный лаунчер для патча/бэкапов/дампов паттернов и даёт полный контроль над локальной маршрутизацией, проверками моделей, системными промптами и ранним сжатием контекста.
 
 ### Возможности
 
-- Поддержка **OpenAI Chat Completions & Responses** и **Anthropic Messages** (`/v1/messages`).
-- **Подмена системного промпта**: 7 встроенных пресетов (`uncensored`, `opencode`, `minimal`, `surgical-debugger`, `reverse-debug`, `autonomous`, `architect`) + редактируемый **Custom**, режимы append/replace, XML-сохранение базы IDE и дамп в `last-system-prompt.txt`.
-- **Подмена системного промпта для встроенных моделей Google**: единая настройка для всех моделей Google в Antigravity (встроенные модели Claude и служебные запросы не затрагиваются).
-- **Вкладка «Обходы»**: отдельный прокси для Antigravity (`http://`, `https://`, `socks5://`, `socks5h://`, свой/системный/напрямую), проброс прокси в дочерний процесс с `NO_PROXY` для loopback, запрет сброса на Direct, проверка прокси с задержкой и диагностика OAuth / входа.
-- **Прокси в профиле**: напрямую, системный Windows, как в «Обходах» (глобальный) или свой URL прокси с опциональными учётными данными.
-- **3 цветовые темы**: Purple, Green, Blue; полная локализация RU/EN.
-- **Диагностика и локальное реле**: проверки моделей, статус реле, отчёты совместимости и входа.
+- **Провайдеры и протоколы**: `Chat Completions` (`/chat/completions`), `Responses` (`/responses`) и `Anthropic Messages` (`/v1/messages` с `x-api-key` и `anthropic-version: 2023-06-01`). Поддерживаются облачные шлюзы и локальные серверы (`http://localhost`, `http://127.0.0.1`, `http://[::1]`).
+- **Встроенный оверлей и сервисный лаунчер**: Прозрачный безрамочный `WebContentsView`-оверлей, всегда открывается строго по центру внутри Antigravity по кнопке в боковой панели или настраиваемой клавише `F2–F11` (по умолчанию `F8`, либо режим только по кнопке), с плавным перетаскиванием за шапку/верх сайдбара и ограничением по границам окна. При недоступности `WebContentsView` откатывается на защищённый центрированный `BrowserWindow`. Центрированный десктопный лаунчер выполняет патчинг, выбор и восстановление из бэкапа, чистый перезапуск IDE, дампы паттернов, выбор источника паттернов и проверку обновлений.
+- **Адаптация под любую тему IDE**: И встроенный оверлей, и отдельный лаунчер автоматически подхватывают активную тему Antigravity (тёмные, светлые и кастомные — фон, сайдбар, карточки, инпуты, кнопки, hover, границы, текст, ссылки, выделение и акцентный цвет). До патча лаунчер читает конфигурацию темы Antigravity напрямую с диска (read-only), а после патча дополнительно синхронизируется с кэшем живого снимка `theme-snapshot.json` и сбрасывает его при смене темы в IDE.
+- **Минималистичные карточки провайдеров и поиск**: Компактные карточки с тогглом вкл/выкл, счётчиком `{active}/{total}` и инлайн-SVG иконками (редактировать, дублировать с проверкой `revision`, удалить). Поиск работает по имени провайдера, `model ID` и `base URL`.
+- **Безопасный патч, переустановка и откат**: Сборка патча всегда выполняется из проверенного по контрольной сумме чистого бэкапа `app.asar`, без двойной инъекции; копии и квитанции зеркалируются в `%LOCALAPPDATA%\AGAVA\backups`. Поддерживается апгрейд с любой более ранней версии `0.x`/`1.x` и откат с проверкой SHA-256. Проверенные версии Antigravity: `2.39.0` и `2.41.1`.
+- **Локальное реле и прокси**: Необязательное локальное реле на профиль с режимами `direct`, `global` (из «Обходов»), `system` и `custom` (`http://`, `https://`, `socks5://`, `socks5h://` с маскировкой учётных данных в UI/экспорте/логах). Выделенный глобальный прокси для Google-трафика Antigravity с опциональным пробросом `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` и loopback `NO_PROXY`, а также строгим режимом без отката на Direct.
+- **Проверка моделей и загрузка списка**: Структурированные проверки `text`, `tools` и `sequence` через тот же пайплайн `router.cjs`, что и рабочий трафик, включая временный запуск и гарантированную остановку реле для выключенных профилей. Запрос `list-models` расшифровывает сохранённые API-ключи и заголовки, не отправляет лишние `content-type`/`content-length` в GET и учитывает прокси/реле. Ошибки провайдера 4xx обрезаются и маскируются; переполнение контекста мапится в Gemini HTTP `400` / `INVALID_ARGUMENT`.
+- **Управление системными промптами**: Глобальный промпт, подмена для встроенных моделей Google (каналы `Cloud Code` и `GenAI`, streaming и non-streaming, одно- и многочастные `systemInstruction` / `system_instruction`), наследование/переопределение в профилях и правила по маске модели (`*`, префикс, суффикс, точное совпадение). Режимы: `Replace`, `Prepend`, `Append`. В режиме `Replace` с сохранением базы IDE заменяется `<identity>` и вырезается стоковый блок `<guidelines>`, при этом сохраняются технические секции среды (`<communication_style>`, `<artifacts>`, `<conversation_transcript>`, `<slash_commands>`, `<messaging>`, `<subagents>`, `<skills>`, `<featured_plugins>`, `<user_information>`). Встроенные пресеты: `OpenCode Style`, `Minimal / Zero-Fluff`, `Uncensored / Raw`, `Surgical Debugger`, `Reverse Engineering / Deep Debug`, `Autonomous Runner`, `Architect / Safe Refactor` и `Custom`.
+- **Раннее сжатие контекста (opt-in)**: Экспериментальная настройка на модель (`earlyCompaction: false` по умолчанию, слайдер `compactionPercent` `50–95%`, по умолчанию **`80%`**). Использует локальную оценку токенов (`use_model_reported_token_count: false`) без обрезки истории запросов.
+- **Шифрованное хранение и перенос профилей**: Ключи API, пользовательские заголовки и пароли прокси шифруются средствами ОС (Windows DPAPI). Безопасный экспорт/импорт переносит только настройки без ключей и выполняется атомарно.
+- **Отладочное логирование и паттерны**: Переключатель `settings.debugLogging` включает ротируемые JSONL-логи с маскировкой секретов в `%LOCALAPPDATA%\AGAVA\logs`. В лаунчере доступны воркер `Dump patterns` и сохраняемый выбор источника паттернов (`Оригинальные (встроенные)`, `Последний дамп` из `dumps/` или пользовательский JSON `Путь к файлу`), который прокидывается в `Prepare` / `Apply`.
 
-### Быстрый старт
+### Каталоги данных
 
-1. Скачайте Windows x64 `.exe` из [Releases](https://github.com/xroneyaa/AGAVA/releases/latest).
-2. Откройте AGAVA, добавьте профиль провайдера и сохраните.
-3. Закройте Antigravity, перейдите в **Интеграция**, нажмите **Подготовить интеграцию**, затем **Установить подготовленную интеграцию**.
-4. Перезапустите Antigravity — включённые пользовательские модели появятся в списке моделей.
-5. Опционально: на вкладке **Обходы** включите отдельный прокси (например `http://127.0.0.1:7890`), проверьте его и перезапустите Antigravity, чтобы трафик шёл через прокси без системного прокси Windows.
+Корневой каталог по умолчанию: `%LOCALAPPDATA%\AGAVA` (переопределяется через `AGAVA_DATA_DIR`).
 
-Поддерживаемые версии Antigravity App: `2.39.0` и `2.41.1` (другие совместимые сборки можно подготовить и установить после явного подтверждения).
+- `config.json` — профили, зашифрованные ключи, глобальные обходы, системные промпты, `settings.debugLogging`
+- `backups/` — зеркало проверенных бэкапов `app.asar` и квитанций
+- `logs/` — компактные логи `session-*.jsonl` и опциональные `debug-traffic-*.jsonl`
+- `dumps/` — отчёты и черновики паттернов
+- `runtime/` — `runtime.json` и каталог временной сборки
+
+### Установка и использование
+
+1. Запустите `AGAVA-2.0.0-windows-x64.exe` (сервисный лаунчер).
+2. Выберите папку Antigravity (определяется автоматически в `%LOCALAPPDATA%\Programs\Antigravity`), нажмите **Проверить состояние**, затем **Подготовить патч**.
+3. Полностью закройте Antigravity и нажмите **Установить патч…**.
+4. Запустите Antigravity и откройте AGAVA кнопкой в боковой панели или клавишей `F8`.
+5. Создайте профиль провайдера, настройте модели/реле/прокси/системные промпты и проверьте работу через **Проверка моделей**.
 
 ### Сборка из исходников
 
+Требуется Node.js 24+ (Windows x64).
+
 ```powershell
-npm ci
+npm install
 npm run check
 npm test
-$env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
+node scripts/ui-smoke.cjs
 npm run build:win
+npm run checksums
 ```
 
-Отладочная сборка с локальным JSONL-логированием: [ветка debug](https://github.com/xroneyaa/AGAVA/tree/debug).
+Проверка упакованного архива:
+
+```powershell
+node scripts/ui-smoke.cjs --app-root release/win-unpacked/resources/app.asar
+```

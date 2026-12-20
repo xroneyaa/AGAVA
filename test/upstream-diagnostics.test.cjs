@@ -58,7 +58,8 @@ test('relay logs the real upstream 400 before masking, redacts saved secrets, an
   assert.equal(response.status, 400);
   const client = await response.text();
   assert.equal(JSON.parse(client).error.code, 'upstream_http');
-  assert.doesNotMatch(client + JSON.stringify(value.manager.status()), /call_A|Original provider|fixture-sensitive|req_fixture_400/);
+  assert.match(JSON.parse(client).error.message, /invalid_tool_history: Original provider reason: call_A has no output/);
+  assert.doesNotMatch(client + JSON.stringify(value.manager.status()), /fixture-sensitive|second-sensitive|req_fixture_400/);
   const raw = fs.readFileSync(value.log, 'utf8');
   assert.equal(raw.trim().split('\n').length, 1);
   const record = JSON.parse(raw);

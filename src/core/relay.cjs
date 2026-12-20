@@ -1,6 +1,7 @@
 'use strict';
 
 const http = require('node:http');
+const { normalizeProviderError } = require('./compat-errors.cjs');
 const https = require('node:https');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
@@ -13,6 +14,7 @@ const { OPENCODE_USER_AGENT } = require('./config.cjs');
 const { systemProxy } = require('./system-proxy.cjs');
 const { applySystemPrompt, normalizeSystemPromptSettings } = require('./system-prompt.cjs');
 const { createProxyAgents, parseProxyUrl, redactProxyUrl } = require('./net-proxy.cjs');
+const { defaultLogger, redactText, sanitizeHeaders } = require('./logger.cjs');
 
 const BODY_LIMIT = 16 * 1024 * 1024;
 const STREAM_LIMIT = 32 * 1024 * 1024;
@@ -424,7 +426,6 @@ function redactDiagnostic(text, saved, partial = false) {
 }
 
 async function logUpstreamError(diagnostics, response, route, model, saved) {
-  if (!diagnostics?.directory) return;
   const chunks = [];
   let length = 0;
   let truncated = false;
@@ -449,6 +450,8 @@ async function logUpstreamError(diagnostics, response, route, model, saved) {
     }
   } catch { readFailed = true; }
   finally { clearTimeout(deadline); }
+  const body = Buffer.concat(chunks).toString('utf8');
+  if (!diagnostics?.directory) return body;
   try {
     const bounded = value => typeof value === 'string' ? value.slice(0, 512) : undefined;
     const record = {
@@ -469,6 +472,7 @@ async function logUpstreamError(diagnostics, response, route, model, saved) {
     }
     fs.appendFileSync(file, line, { mode: 0o600 });
   } catch { /* A diagnostic disk error must not replace the provider's status. */ }
+  return body;
 }
 
 async function startRelay({ upstreamBaseUrl, credentials = () => ({}), settings = {}, port = 0, diagnostics,
@@ -476,6 +480,15 @@ async function startRelay({ upstreamBaseUrl, credentials = () => ({}), settings 
   const upstream = normalizeUpstream(upstreamBaseUrl);
   const options = normalizeRelaySettings(settings);
   const promptOptions = normalizeSystemPromptSettings(systemPrompt);
+  const debugLog = (entry) => { try { return defaultLogger().write({ module: 'relay', ...entry }, [], { debug: true }); } catch { return null; } };
+  const debugEnabled = () => { try { return defaultLogger().isDebugEnabled(); } catch { return false; } };
+  const logBody = value => {
+    try {
+      const text = Buffer.isBuffer(value) ? value.toString('utf8') : String(value ?? '');
+      if (text.length > 1024 * 1024) return '[body omitted: ' + text.length + ' chars]';
+      try { return JSON.parse(text); } catch { return redactText(text).slice(0, 64 * 1024); }
+    } catch { return undefined; }
+  };
   const profileMode = apiMode === 'anthropic' ? 'anthropic' : apiMode === 'responses' ? 'responses' : 'chat';
   if (typeof credentials !== 'function' || !Number.isSafeInteger(port) || port < 0 || port > 65535 ||
       typeof token !== 'string' || !/^[A-Za-z0-9_-]{16,256}$/.test(token)) throw new RelayError('configuration', 400);
@@ -521,6 +534,9 @@ async function startRelay({ upstreamBaseUrl, credentials = () => ({}), settings 
           Object.keys(req.headers).some(name => name === 'origin' || name.startsWith('sec-fetch-')) ||
           !req.url?.startsWith(prefix + '/')) throw new RelayError('access', 403);
       const route = req.url.slice(prefix.length);
+      const requestId = crypto.randomUUID();
+      const requestStartedAt = Date.now();
+      const debugOn = debugEnabled();
       if (!(req.method === 'GET' && route === '/models') &&
           !(req.method === 'POST' && (route === '/responses' || route === '/chat/completions' || route === '/messages'))) throw new RelayError('route', 404);
       let saved;
@@ -582,11 +598,14 @@ async function startRelay({ upstreamBaseUrl, credentials = () => ({}), settings 
         if (typeof data.model === 'string') model = data.model;
         if (route === '/responses' && options.forceStream) data.stream = true;
         if (routeFormat) {
-          data = applySystemPrompt(data, promptOptions, { format: routeFormat });
+          data = applySystemPrompt(data, promptOptions, { format: routeFormat, modelId: model });
         }
         // Preserve store, tools, prompts, cache keys, sampling parameters, and
         // provider identity exactly as configured except optional system-prompt override.
         body = Buffer.from(JSON.stringify(data));
+        if (debugOn) debugLog({ event: 'relay_request', requestId, route, model: model || null, profileId: options.profileId || null,
+          apiMode: profileMode, headers: sanitizeHeaders(req.headers), body: logBody(data),
+          systemPrompt: { enabled: promptOptions.enabled, mode: promptOptions.mode, preset: promptOptions.preset } });
       } else if (req.headers['transfer-encoding'] || Number(req.headers['content-length'] || 0) > 0) {
         throw new RelayError('request_format', 400);
       }
@@ -594,21 +613,39 @@ async function startRelay({ upstreamBaseUrl, credentials = () => ({}), settings 
       counters[wantsStream ? 'streamed' : 'buffered']++;
       const headers = { ...upstreamHeaders, 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'accept-encoding': 'identity' };
       if (body) headers['content-length'] = String(body.length);
-      response = await openRequest(new URL(upstream + route), {
-        method: req.method, headers, body, signal: controller.signal, timeoutMs: options.timeoutMs,
-        agent: agents[new URL(upstream).protocol], onTimeout: timeout,
-      });
+      const targetUrl = new URL(upstream + route);
+      if (debugOn) debugLog({ event: 'relay_upstream_request', requestId, url: targetUrl.href, method: req.method, model: model || null,
+        profileId: options.profileId || null, proxyMode: options.proxyMode,
+        proxyUrl: redactProxyUrl(options.proxyUrl || (globalProxy?.proxyUrl) || ''), strictProxyNoFallback: globalProxy?.strictProxyNoFallback === true,
+        headers: sanitizeHeaders(headers), body: body ? logBody(body) : undefined });
+      try {
+        response = await openRequest(targetUrl, {
+          method: req.method, headers, body, signal: controller.signal, timeoutMs: options.timeoutMs,
+          agent: agents[new URL(upstream).protocol], onTimeout: timeout,
+        });
+      } catch (error) {
+        if (debugOn) debugLog({ event: 'relay_upstream_error', level: 'error', requestId, url: targetUrl.href, durationMs: Date.now() - requestStartedAt, error });
+        throw error;
+      }
       const status = response.statusCode;
+      if (debugOn) debugLog({ event: 'relay_upstream_response_headers', requestId, url: targetUrl.href, status,
+        durationMs: Date.now() - requestStartedAt, headers: sanitizeHeaders(response.headers) });
       if (status < 200 || status >= 300) {
-        await logUpstreamError(diagnostics, response, route, model, saved);
+        const errorBody = await logUpstreamError(diagnostics, response, route, model, saved);
+        const normalized = normalizeProviderError(status, errorBody, { ...saved, knownSecrets: Object.values(saved || {}) });
         response.destroy();
         const category = status === 401 || status === 403 ? 'upstream_authentication' : status === 429 ? 'upstream_rate_limit'
           : status >= 300 && status < 400 ? 'upstream_redirect' : 'upstream_http';
-        throw new RelayError(category, status >= 400 && status <= 599 ? status : 502);
+        if (debugOn) debugLog({ event: 'relay_upstream_http_error', level: 'error', requestId, status, durationMs: Date.now() - requestStartedAt });
+        const error = new RelayError(category, normalized.status);
+        error.message = normalized.message;
+        error.providerError = { code: normalized.code === 'context_length_exceeded' ? 400 : category, ...(normalized.geminiStatus ? { status: normalized.geminiStatus } : {}), message: normalized.message };
+        throw error;
       }
       const type = String(response.headers['content-type'] || 'application/json');
       const stream = decoded(response);
       const isSSE = type.split(';', 1)[0].trim().toLowerCase() === 'text/event-stream';
+      const captureBody = debugOn && !isSSE && route !== '/responses' ? [] : null;
       // Preserve the 0.1.8 behavior: an active stream is bounded by socket
       // inactivity, not total generation time, including buffered reconstruction.
       if (isSSE) clearTimeout(timer);
@@ -641,8 +678,21 @@ async function startRelay({ upstreamBaseUrl, credentials = () => ({}), settings 
         reply(res, status, result);
       } else {
         res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+        if (captureBody && !req.url.includes('/models')) {
+          let captured = 0;
+          stream.on('data', chunk => {
+            if (captured >= 1024 * 1024) return;
+            captureBody.push(chunk);
+            captured += chunk.length;
+          });
+        }
         await pipeline(stream, res, { signal: controller.signal });
+        if (debugOn && !isSSE) {
+          debugLog({ event: 'relay_response_body', requestId, status, durationMs: Date.now() - requestStartedAt,
+            body: captureBody ? logBody(Buffer.concat(captureBody)) : undefined, bodyOmitted: !captureBody });
+        }
       }
+      if (debugOn) debugLog({ event: 'relay_request_completed', requestId, route, status, durationMs: Date.now() - requestStartedAt });
     } catch (error) {
       response?.destroy();
       let safe = error instanceof RelayError ? error : new RelayError('network');
@@ -654,7 +704,8 @@ async function startRelay({ upstreamBaseUrl, credentials = () => ({}), settings 
       else counters.failures++;
       counters.lastFailure = { category: safe.category, status: safe.status, at: new Date().toISOString() };
       if (!res.headersSent) res.setHeader('connection', 'close');
-      reply(res, safe.status, { error: { code: safe.category, message: safe.message } });
+      if (debugEnabled()) debugLog({ event: 'relay_request_error', level: 'error', requestId, category: safe.category, status: safe.status, error: { name: safe.name, message: safe.message, stack: safe.stack } });
+      reply(res, safe.status, { error: safe.providerError || { code: safe.category, message: safe.message } });
     } finally {
       clearTimeout(timer);
       req.off('aborted', cancel);

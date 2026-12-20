@@ -208,7 +208,7 @@ function extractValidationUrl(log) {
 }
 
 function configDirectory() {
-  return path.join(os.homedir(), '.antigravity-openai-bridge');
+  return require('./data-dir.cjs').dataDir();
 }
 
 function validationUrlFile({ directory, file } = {}) {

@@ -5,8 +5,7 @@ const { readLimited, parseSSE } = require('./transport.cjs');
 const { fromChatResponse, fromResponsesResponse, StreamTranslator } = require('./protocol.cjs');
 const { fromAnthropicResponse, AnthropicStreamTranslator } = require('./anthropic-protocol.cjs');
 const { detectLocationRestriction } = require('./compat-errors.cjs');
-
-const MAX_DURATION_MS = 90000;
+const { DIAGNOSTICS_MAX_DURATION_MS: MAX_DURATION_MS } = require('./constants.cjs');
 const MAX_REQUESTS = 3;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const MAX_OUTPUT_TOKENS = 2048;
@@ -33,6 +32,7 @@ const MESSAGES = Object.freeze({
   preamble_missing: 'Provider did not return visible preamble text before the echo call. No further requests were sent.',
   answer_mismatch: 'Provider did not return the expected answer after the echo result. No further requests were sent.',
   request_limit: 'The diagnostic request limit was reached. No further requests were sent.',
+  configuration: 'The saved provider configuration or credentials could not be used. No provider request was sent.',
 });
 const SUCCESSES = Object.freeze({
   text: 'Requested diagnostic text was returned and validated.',
@@ -69,18 +69,33 @@ function errorStatus(error) {
   return httpStatus(error?.statusCode) ?? httpStatus(error?.status) ?? httpStatus(error?.response?.statusCode);
 }
 
+function errorCategory(error) {
+  const value = error?.category ?? error?.code;
+  if (typeof value !== 'string') return null;
+  if (['authentication', 'upstream_authentication', 'access'].includes(value)) return 'authentication';
+  if (['rate_limit', 'upstream_rate_limit'].includes(value)) return 'rate_limit';
+  if (['timeout', 'canceled'].includes(value)) return 'timeout';
+  if (['network', 'listen'].includes(value)) return 'network';
+  if (['configuration', 'credentials', 'profile_unavailable', 'closed', 'request_format', 'request_size'].includes(value)) return 'configuration';
+  if (['upstream_format', 'upstream_stream', 'upstream_redirect'].includes(value)) return 'protocol';
+  return null;
+}
+
 function classify(error, phase, aborted) {
   if (aborted) return new DiagnosticFailure('timeout');
   if (error instanceof DiagnosticFailure) return error;
   const status = errorStatus(error);
+  const category = errorCategory(error);
   if (status !== undefined) {
     // Structured adapters may attach the already-received error body or a
     // pre-classified location flag; no extra network read happens here.
     if (error?.locationRestricted === true && (status === 400 || status === 403)) return new DiagnosticFailure('location', status);
     const body = error?.body ?? error?.data ?? error?.response?.body ?? error?.response?.data;
     if (typeof body !== 'undefined' && detectLocationRestriction(status, body)) return new DiagnosticFailure('location', status);
+    if (['authentication', 'rate_limit', 'configuration', 'network', 'timeout'].includes(category)) return new DiagnosticFailure(category, status);
     return new DiagnosticFailure(statusCategory(status), status);
   }
+  if (category) return new DiagnosticFailure(category);
   if (error?.name === 'AbortError' || TIMEOUT_CODES.has(error?.code)) return new DiagnosticFailure('timeout');
   if (error?.code === 'EEMPTYPROVIDEROUTPUT') return new DiagnosticFailure('empty_output');
   if (NETWORK_CODES.has(error?.code) || phase === 'request') return new DiagnosticFailure('network');

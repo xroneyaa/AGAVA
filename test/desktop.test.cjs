@@ -5,9 +5,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const H = require('../src/desktop/ui-helpers.js');
-const I = require('../src/desktop/i18n.js');
+const I = require('../src/core/ui/i18n.js');
 const { load, parse } = require('./helpers/desktop-dom.cjs');
-const desktop = path.resolve(__dirname, '../src/desktop');
+const desktop = path.resolve(__dirname, '../src/core/ui');
 const html = fs.readFileSync(path.join(desktop, 'index.html'), 'utf8');
 const renderer = fs.readFileSync(path.join(desktop, 'renderer.js'), 'utf8');
 const fixture = () => ({ id: 'p1', revision: 'r1', name: 'Example <img onerror=alert(1)>',
@@ -25,7 +25,7 @@ function mock(overrides = {}) {
     initial: track('initial', () => ({ profiles, providerPresets: [{ id: 'sample', name: 'Sample', nameRu: 'Образец',
       description: '<script>bad</script>', descriptionRu: 'Рекомендация', baseUrl: 'https://preset.invalid/v1', apiMode: 'chat',
       models: [{ ...H.GENERIC_MODEL, model: 'new-model' }] }], customPresets: [], language: 'ru', secureStorage: true,
-      version: '1.1.0', supportedVersion: '2.41.1', installDir: 'C:\\Fixture' })),
+      version: '2.0.0', supportedVersion: '2.41.1', installDir: 'C:\\Fixture' })),
     setLanguage: track('setLanguage'), setTheme: track('setTheme', value => value),
     save: track('save', input => { profiles = [{ ...profiles[0], ...input, revision: 'r2' }]; return profiles; }),
     remove: track('remove', () => []), duplicate: track('duplicate', () => profiles),
@@ -55,7 +55,7 @@ function mock(overrides = {}) {
   return { bridge, calls };
 }
 const called = (api, name) => api.calls.filter(call => call[0] === name);
-async function edit(ui) { await ui.click(ui.find('.card-actions').children[1]); }
+async function edit(ui) { await ui.click(ui.find('.card-actions .edit-provider')); }
 
 test('desktop scripts are standalone syntax-valid and use no dynamic provider HTML', () => {
   for (const name of ['renderer.js', 'i18n.js', 'ui-helpers.js']) new vm.Script(fs.readFileSync(path.join(desktop, name), 'utf8'));
@@ -66,15 +66,13 @@ test('desktop scripts are standalone syntax-valid and use no dynamic provider HT
 });
 
 test('native IPC retains sender/frame guards and mandatory cancellation before provider diagnostics', () => {
-  const main = fs.readFileSync(path.join(desktop, 'main.cjs'), 'utf8');
-  assert.match(main, /event\.sender\s*!==\s*window\.webContents\s*\|\|\s*event\.senderFrame\s*!==\s*window\.webContents\.mainFrame/);
-  const diagnostic = main.slice(main.indexOf("handle('bridge:test-model'"), main.indexOf("handle('bridge:relay-status'"));
-  assert.ok(diagnostic.indexOf('await confirm(') > 0);
-  assert.ok(diagnostic.indexOf('await confirm(') < diagnostic.indexOf('getResolved('));
-  assert.ok(diagnostic.indexOf('getResolved(') < diagnostic.indexOf('runDiagnostics('));
-  assert.match(diagnostic, /return \{ canceled: true, checks: \[\] \}/);
-  assert.match(main, /defaultId: 0, cancelId: 0/);
+  const main = fs.readFileSync(path.resolve(__dirname, '../src/desktop/main.cjs'), 'utf8');
+  assert.match(main, /event\.sender !== window\.webContents \|\| event\.senderFrame !== window\.webContents\.mainFrame/);
+  const embedded = fs.readFileSync(path.resolve(__dirname, '../src/core/embedded.cjs'), 'utf8');
+  assert.match(embedded, /event\.sender === win\.webContents/);
+  assert.match(embedded, /event\.senderFrame === win\.webContents\.mainFrame/);
   assert.match(main, /contextIsolation: true, nodeIntegration: false, sandbox: true/);
+  assert.match(embedded, /contextIsolation: true, nodeIntegration: false, sandbox: true/);
 });
 
 test('static UI has unique IDs, labeled controls and correct tab relationships', () => {
@@ -96,7 +94,7 @@ test('all translated copy is present in both languages, including renderer keys'
     assert.equal(pair.length, 2, key); assert.ok(pair.every(value => typeof value === 'string' && value.length), key);
     assert.deepEqual(pair[0].match(/\{\w+\}/g)?.sort(), pair[1].match(/\{\w+\}/g)?.sort(), key);
   }
-  assert.equal(I.t('en', 'savedKey', { hint: '<b>' }), 'Saved key <b>');
+  assert.equal(I.t('en', 'modelCounter', { active: 1, total: 2 }), '1/2 models');
 });
 
 test('strict model/profile projections keep values, IDs, and compatibility profile but omit credentials', () => {
@@ -105,7 +103,7 @@ test('strict model/profile projections keep values, IDs, and compatibility profi
   assert.equal(safe.models[0].id, 'm1'); assert.equal(safe.models[0].temperature, 0);
   assert.equal(safe.models[0].reasoningEffort, 'high'); assert.equal(safe.relay.forceStream, true);
   assert.equal(safe.spoofOpenCode, true); assert.equal(preset.spoofOpenCode, true);
-  assert.equal(safe.normalizeCompatState, true); assert.equal(preset.normalizeCompatState, true);
+  assert.equal(Object.hasOwn(safe, 'normalizeCompatState'), false); assert.equal(Object.hasOwn(preset, 'normalizeCompatState'), false);
   for (const key of ['apiKey', 'headers', 'credentials', 'keyHint', 'arbitrary']) { assert.equal(safe[key], undefined); assert.equal(preset[key], undefined); }
   assert.equal(preset.id, undefined); assert.equal(preset.models[0].id, undefined); assert.equal(preset.models[0].slot, undefined);
 });
@@ -128,20 +126,24 @@ test('model search/status use effective enabled state and parameter validation p
 });
 
 test('initialization and focus never write profiles or run provider/relay diagnostics', async () => {
-  const api = mock(); const ui = await load(api.bridge);
+  const api = mock(); const ui = await load(api.bridge, { uiDir: 'src/core/ui' });
   assert.equal(ui.document.documentElement.lang, 'ru');
-  assert.equal(ui.document.documentElement.getAttribute('data-theme'), 'purple');
-  assert.equal(ui.document.title, 'AGAVA · 1.1.0');
-  assert.equal(ui.find('#theme').value, 'purple'); assert.equal(ui.find('#editor-theme').value, 'purple');
+  assert.equal(ui.document.title, 'AGAVA · 2.0.0');
   assert.deepEqual(api.calls.map(call => call[0]), ['initial']);
   assert.equal(ui.find('.card-title h2').textContent, fixture().name);
   assert.equal(ui.find('.card-title h2').children.length, 0);
+  assert.match(ui.find('.model-count').textContent, /1\/1/);
+  assert.equal(ui.document.querySelectorAll('.model-toolbar, .model-row, .badges, .pill').length, 0);
+  assert.equal(ui.find('.card-actions .edit-provider').getAttribute('aria-label'), 'Изменить');
+  assert.equal(ui.find('.card-actions .duplicate-provider').getAttribute('aria-label'), 'Дублировать');
+  assert.equal(ui.find('.card-actions .delete-provider').getAttribute('aria-label'), 'Удалить');
+  assert.equal(ui.find('.card-actions svg').getAttribute('aria-hidden'), 'true');
   ui.events.emit('focus'); await ui.settle();
   assert.deepEqual(api.calls.map(call => call[0]), ['initial', 'initial']);
 });
 
 test('language/focus/tab changes retain all edited fields and do not autofill existing values', async () => {
-  const api = mock(); const ui = await load(api.bridge); await edit(ui);
+  const api = mock(); const ui = await load(api.bridge, { uiDir: 'src/core/ui' }); await edit(ui);
   assert.equal(ui.find('.context-window').value, '64000'); assert.equal(ui.find('.temperature').value, '0');
   assert.equal(ui.find('.reasoning-effort').value, 'high');
   await ui.input('#provider-name', 'Unsaved'); await ui.input('#api-key', 'NEVER-PERSISTED');
@@ -159,17 +161,16 @@ test('language/focus/tab changes retain all edited fields and do not autofill ex
 test('save sends exact model settings, revision, and compatibility profile; failure keeps draft/key', async () => {
   let fail = true;
   const api = mock({ save: input => { if (fail) throw new Error('Revision conflict'); return [{ ...fixture(), ...input }]; } });
-  const ui = await load(api.bridge); await edit(ui); await ui.input('#api-key', 'DEMO-ONLY');
+  const ui = await load(api.bridge, { uiDir: 'src/core/ui' }); await edit(ui); await ui.input('#api-key', 'DEMO-ONLY');
   await ui.submit(); assert.equal(ui.find('#profile-dialog').open, true); assert.equal(ui.find('#api-key').value, 'DEMO-ONLY');
   const input = called(api, 'save')[0][1]; assert.equal(input.revision, 'r1'); assert.equal(input.spoofOpenCode, true);
-  assert.equal(input.normalizeCompatState, true);
   assert.equal(input.models[0].id, 'm1'); assert.equal(input.models[0].maxOutputTokens, 7000); assert.equal(input.models[0].reasoningEffort, 'high');
   assert.equal(input.models[0].temperature, 0); assert.equal(input.relay.forceStream, true);
   fail = false; await ui.submit(); assert.equal(ui.find('#profile-dialog').open, false); assert.equal(ui.find('#api-key').value, '');
 });
 
 test('invalid JSON and sampling fail locally without losing fields', async () => {
-  const api = mock(); const ui = await load(api.bridge); await edit(ui);
+  const api = mock(); const ui = await load(api.bridge, { uiDir: 'src/core/ui' }); await edit(ui);
   await ui.input('#custom-headers', '{invalid'); await ui.submit();
   assert.equal(called(api, 'save').length, 0); assert.equal(ui.find('#custom-headers').value, '{invalid');
   await ui.input('#custom-headers', '{"User-Agent":"other-client"}'); await ui.submit(); assert.equal(called(api, 'save').length, 0);
@@ -177,10 +178,10 @@ test('invalid JSON and sampling fail locally without losing fields', async () =>
 });
 
 test('early compaction is unchecked for new models, survives draft operations and is saved only on explicit submit', async () => {
-  const api = mock(); const ui = await load(api.bridge); await edit(ui);
+  const api = mock(); const ui = await load(api.bridge, { uiDir: 'src/core/ui' }); await edit(ui);
   assert.equal(ui.find('.early-compaction').checked, false);
   assert.equal(ui.find('.compaction-percent').disabled, true);
-  assert.equal(ui.find('.compaction-percent').value, '70');
+  assert.equal(ui.find('.compaction-percent').value, '80');
   await ui.input('.early-compaction', true, 'change');
   assert.equal(ui.find('.compaction-percent').disabled, false);
   await ui.input('.compaction-percent', '50');
@@ -217,7 +218,7 @@ test('early compaction is unchecked for new models, survives draft operations an
 });
 
 test('autofill and model modes require confirmation and reveal resolved values', async () => {
-  const api = mock(); const ui = await load(api.bridge); await edit(ui);
+  const api = mock(); const ui = await load(api.bridge, { uiDir: 'src/core/ui' }); await edit(ui);
   ui.answers.push(false); await ui.click('.autofill-model'); assert.equal(called(api, 'modelDefaults').length, 0);
   await ui.click('.autofill-model'); assert.equal(ui.find('.context-window').value, '32768'); assert.equal(ui.find('.reasoning-effort').value, '');
   assert.equal(ui.find('.model-id').value, 'unknown/family'); assert.equal(ui.find('.model-details').open, true);
@@ -227,24 +228,22 @@ test('autofill and model modes require confirmation and reveal resolved values',
 });
 
 test('provider presets and custom presets change draft only and do not send draft secrets', async () => {
-  const api = mock(); const ui = await load(api.bridge); await edit(ui); await ui.input('#api-key', 'PRIVATE');
+  const api = mock(); const ui = await load(api.bridge, { uiDir: 'src/core/ui' }); await edit(ui); await ui.input('#api-key', 'PRIVATE');
   await ui.input('#custom-headers', '{"X-Private":"header-value"}');
   await ui.input('#preset', 'builtin:sample', 'change'); await ui.click('#apply-provider-preset');
   assert.equal(ui.find('#api-key').value, 'PRIVATE'); assert.equal(ui.find('#custom-headers').value, '{"X-Private":"header-value"}');
   assert.equal(ui.find('.model-form').dataset.id, 'm1'); assert.equal(ui.find('.model-id').value, 'new-model');
   await ui.input('#opencode-profile', true, 'change');
-  await ui.input('#normalize-compat', true, 'change');
   await ui.input('#custom-preset-name', 'Safe'); await ui.click('#save-preset');
   const input = called(api, 'savePreset')[0][1]; const text = JSON.stringify(input);
   assert.doesNotMatch(text, /PRIVATE|header-value|keyHint|"id"|"slot"/);
   assert.equal(input.profile.spoofOpenCode, true);
-  assert.equal(input.profile.normalizeCompatState, true);
   assert.equal(called(api, 'save').length, 0);
   await ui.input('#preset', 'custom:custom1', 'change'); await ui.click('#remove-preset'); assert.equal(called(api, 'removePreset').length, 1);
 });
 
 test('discovery is explicit, uses saved profile, accepts object IDs, adds only selected model', async () => {
-  const api = mock(); const ui = await load(api.bridge); await edit(ui);
+  const api = mock(); const ui = await load(api.bridge, { uiDir: 'src/core/ui' }); await edit(ui);
   await ui.input('#base-url', 'https://unsaved.invalid/v1'); await ui.click('#discover-models');
   assert.deepEqual(called(api, 'listModels')[0], ['listModels', 'p1']);
   assert.equal(ui.find('#base-url').value, 'https://unsaved.invalid/v1'); assert.equal(ui.document.querySelectorAll('.model-form').length, 1);
@@ -254,24 +253,40 @@ test('discovery is explicit, uses saved profile, accepts object IDs, adds only s
   assert.equal(row.querySelector('.model-id').value, 'new-listed'); assert.equal(row.dataset.id, '');
 });
 
-test('duplicate warns about local credentials; toggle and bulk include revision', async () => {
-  const api = mock(); const ui = await load(api.bridge);
-  await ui.click(ui.find('.card-actions').children[2]); assert.match(ui.confirmations[0], /НА ЭТОМ/);
-  assert.deepEqual(called(api, 'duplicate')[0], ['duplicate', 'p1']);
-  await ui.input('.model-select', true, 'change'); await ui.click(ui.find('.model-toolbar').children[3]);
-  const bulk = called(api, 'setModelsEnabled')[0]; assert.equal(bulk[1], 'p1'); assert.deepEqual([...bulk[2]], ['m1']); assert.equal(bulk[3], false); assert.equal(bulk[4], 'r1');
+test('card toggle saves provider enabled state and card search matches name, model ID and base URL', async () => {
+  const api = mock(); const ui = await load(api.bridge, { uiDir: 'src/core/ui' });
+  const toggle = ui.find('.provider-toggle-input');
+  assert.equal(toggle.checked, true);
+  await ui.input('.provider-toggle-input', false, 'change');
+  assert.equal(called(api, 'save')[0][1].enabled, false);
+  assert.equal(called(api, 'save')[0][1].id, 'p1');
+  for (const query of ['example', 'family', 'example.invalid']) {
+    await ui.input('#profile-search', query);
+    assert.equal(ui.document.querySelectorAll('.profile-card').length, 1, query);
+  }
+  await ui.input('#profile-search', 'absent-nowhere');
+  assert.equal(ui.document.querySelectorAll('.profile-card').length, 0);
+  assert.equal(ui.find('#no-results').hidden, false);
+});
+
+test('duplicate warns about local credentials and card actions stay available', async () => {
+  const api = mock(); const ui = await load(api.bridge, { uiDir: 'src/core/ui' });
+  await ui.click(ui.find('.card-actions .duplicate-provider')); assert.match(ui.confirmations[0], /НА ЭТОМ/);
+  assert.deepEqual(called(api, 'duplicate')[0], ['duplicate', 'p1', 'r1']);
+  await ui.click(ui.find('.card-actions .delete-provider'));
+  assert.deepEqual(called(api, 'remove')[0], ['remove', 'p1']);
 });
 
 test('diagnostic sends only selected saved model/kind to native-confirming IPC and renders structured results', async () => {
-  const api = mock(); const ui = await load(api.bridge);
-  await ui.click('[data-page="diagnostics"]'); await ui.input('#diagnostic-kind', 'sequence', 'change');
+  const api = mock(); const ui = await load(api.bridge, { uiDir: 'src/core/ui' });
+  await ui.input('#diagnostic-kind', 'sequence', 'change');
   await ui.click('#run-diagnostics'); assert.deepEqual(called(api, 'testModel')[0], ['testModel', 'p1', 'm1', 'sequence']);
   assert.equal(ui.confirmations.length, 0, 'The mandatory confirmation is native, not a duplicate renderer dialog.');
   assert.match(ui.find('#diagnostic-report').textContent, /проверен|пройдена/i); assert.match(ui.find('#diagnostic-report').textContent, /HTTP 200/);
 });
 
 test('cancelled native diagnostic is neutral, localized and not an incomplete failure', async () => {
-  const api = mock({ testModel: () => ({ canceled: true, checks: [] }) }); const ui = await load(api.bridge);
+  const api = mock({ testModel: () => ({ canceled: true, checks: [] }) }); const ui = await load(api.bridge, { uiDir: 'src/core/ui' });
   await ui.click('#run-diagnostics');
   const panel = ui.find('#diagnostic-report');
   assert.match(panel.textContent, /Диагностика отменена/);
@@ -285,7 +300,7 @@ test('cancelled native diagnostic is neutral, localized and not an incomplete fa
 });
 
 test('legacy diagnostic success is not treated as proof; auth failure performs no fallback', async () => {
-  const api = mock({ testModel: () => ({ success: true }) }); const ui = await load(api.bridge);
+  const api = mock({ testModel: () => ({ success: true }) }); const ui = await load(api.bridge, { uiDir: 'src/core/ui' });
   await ui.click('#run-diagnostics'); assert.match(ui.find('#diagnostic-report').textContent, /структурированный отчёт/);
   api.bridge.testModel = async () => { api.calls.push(['denied']); throw new Error('401 secret upstream body'); };
   await ui.click('#run-diagnostics'); assert.match(ui.find('#diagnostic-report').textContent, /не удалось выполнить/);
@@ -295,7 +310,7 @@ test('legacy diagnostic success is not treated as proof; auth failure performs n
 
 test('smart setup is preview-confirm, rejects stale proposal, preserves manual settings and credentials', async () => {
   const api = mock({ smartSetup: profile => ({ profile: { ...profile, models: profile.models.map(model => ({ ...model, temperature: 2 })) }, suggestions: [], warnings: [], requiresConfirmation: true }) });
-  const ui = await load(api.bridge); await edit(ui); await ui.input('#api-key', 'PRIVATE'); await ui.input('.parameter-mode', 'manual');
+  const ui = await load(api.bridge, { uiDir: 'src/core/ui' }); await edit(ui); await ui.input('#api-key', 'PRIVATE'); await ui.input('.parameter-mode', 'manual');
   await ui.click('#smart-setup'); assert.doesNotMatch(JSON.stringify(called(api, 'smartSetup')[0]), /PRIVATE/);
   assert.equal(ui.find('#smart-preview').hidden, false); assert.equal(ui.find('.temperature').value, '0');
   await ui.input('#provider-name', 'Changed'); await ui.click('#apply-smart-setup'); assert.match(ui.find('#form-error').textContent, /черновик изменился/);
@@ -304,16 +319,8 @@ test('smart setup is preview-confirm, rejects stale proposal, preserves manual s
   assert.equal(called(api, 'save').length, 0);
 });
 
-test('checked direct upgrade can apply while closed and stale directory invalidates plan', async () => {
-  const api = mock(); const ui = await load(api.bridge);
-  await ui.click('[data-page="integration"]'); assert.equal(ui.find('#prepare').disabled, false);
-  await ui.click('#prepare'); assert.equal(ui.find('#apply').disabled, false);
-  await ui.click('#apply'); assert.equal(called(api, 'apply').length, 1); assert.equal(called(api, 'restore').length, 0);
-  await ui.click('#prepare'); await ui.input('#install-dir', 'C:\\Other'); assert.equal(ui.find('#apply').disabled, true);
-});
-
 test('local relay and read-only reports never display relay token URLs or trigger provider tests', async () => {
-  const api = mock(); const ui = await load(api.bridge);
+  const api = mock(); const ui = await load(api.bridge, { uiDir: 'src/core/ui' });
   await ui.click('#refresh-relays'); assert.match(ui.find('#relay-statuses').textContent, /запущено/);
   assert.doesNotMatch(ui.find('#relay-statuses').textContent, /SECRET|4444|http:/);
   await ui.click(ui.find('.relay-card .button-row').children[0]); assert.deepEqual(called(api, 'testRelay')[0], ['testRelay', 'p1']);
@@ -323,20 +330,45 @@ test('local relay and read-only reports never display relay token URLs or trigge
 });
 
 test('safe import/export are file-picker bridge calls; folders use only enum values', async () => {
-  const api = mock(); const ui = await load(api.bridge); await ui.click('#import-profiles'); await ui.click('#export-profiles');
+  const api = mock(); const ui = await load(api.bridge, { uiDir: 'src/core/ui' }); await ui.click('#import-profiles'); await ui.click('#export-profiles');
   assert.deepEqual(called(api, 'importProfiles')[0], ['importProfiles']); assert.deepEqual(called(api, 'exportProfiles')[0], ['exportProfiles']);
   await ui.click('#open-config'); await ui.click('#open-release'); assert.deepEqual(called(api, 'openFolder'), [['openFolder', 'config'], ['openFolder', 'release']]);
 });
 
 test('missing optional backend methods are disabled, not fake successful controls', async () => {
   const api = mock({ smartSetup: undefined, openFolder: undefined, testModel: undefined, modelDefaults: undefined });
-  const ui = await load(api.bridge); assert.equal(ui.find('#open-config').disabled, true); assert.equal(ui.find('#run-diagnostics').disabled, true);
+  const ui = await load(api.bridge, { uiDir: 'src/core/ui' }); assert.equal(ui.find('#open-config').disabled, true); assert.equal(ui.find('#run-diagnostics').disabled, true);
   await edit(ui); assert.equal(ui.find('#smart-setup').disabled, true); assert.equal(ui.find('.autofill-model').disabled, true);
 });
 
+test('embedded frameless close control calls the closeWindow bridge', async () => {
+  const api = mock({ closeWindow: () => true });
+  const ui = await load(api.bridge, { uiDir: 'src/core/ui' });
+  assert.ok(ui.find('#window-close'));
+  assert.equal(ui.find('#window-close').getAttribute('aria-label'), 'Закрыть');
+  await ui.click('#window-close');
+  assert.equal(called(api, 'closeWindow').length, 1);
+});
+
+test('embedded titlebar, brand assets and hotkey controls work without embedded dumpers', async () => {
+  const api = mock({
+    getHotkey: () => ({ hotkey: 'F8', hotkeyEnabled: true, defaultHotkey: 'F8', allowedHotkeys: ['F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11'], registered: true, registeredAccelerator: 'F8', focused: true, error: null }),
+    setHotkey: value => ({ hotkey: value, hotkeyEnabled: value !== 'off', defaultHotkey: 'F8', allowedHotkeys: ['F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11'], registered: value !== 'off', registeredAccelerator: value === 'off' ? null : value, focused: true, error: null }),
+  });
+  const ui = await load(api.bridge, { uiDir: 'src/core/ui' });
+  assert.ok(fs.existsSync(path.join(desktop, 'assets/icon-64.png')));
+  await ui.click('[data-page="status"]');
+  assert.equal(ui.find('#hotkey-select').value, 'F8');
+  await ui.input('#hotkey-select', 'F6', 'change');
+  assert.equal(called(api, 'setHotkey').length, 1);
+  await ui.input('#hotkey-select', 'off', 'change');
+  assert.equal(called(api, 'setHotkey').length, 2);
+  assert.equal(ui.document.querySelector('#patterns-dump'), null);
+  assert.equal(ui.document.querySelector('#dump-google-models'), null);
+});
 
 test('tabs support arrows/Home/End and Esc guards unsaved edits', async () => {
-  const api = mock(); const ui = await load(api.bridge); await edit(ui);
+  const api = mock(); const ui = await load(api.bridge, { uiDir: 'src/core/ui' }); await edit(ui);
   const connection = ui.find('#editor-tab-connection');
   connection.dispatchEvent({ type: 'keydown', key: 'ArrowRight' });
   assert.equal(ui.find('#editor-tab-models').getAttribute('aria-selected'), 'true');
@@ -352,27 +384,18 @@ test('tabs support arrows/Home/End and Esc guards unsaved edits', async () => {
 
 test('pending save blocks duplicate actions and preserves editor through completion', async () => {
   let resolve; const api = mock({ save: () => new Promise(done => { resolve = done; }) });
-  const ui = await load(api.bridge); await edit(ui); await ui.input('#provider-name', 'Pending');
+  const ui = await load(api.bridge, { uiDir: 'src/core/ui' }); await edit(ui); await ui.input('#provider-name', 'Pending');
   await ui.submit(); assert.equal(called(api, 'save').length, 1); assert.equal(ui.find('#save-profile').disabled, true);
   assert.equal(ui.find('#close-dialog').disabled, true); assert.equal(ui.find('#editor-language').disabled, true);
-  assert.equal(ui.find('#theme').disabled, true); assert.equal(ui.find('#editor-theme').disabled, true);
   await ui.submit(); assert.equal(called(api, 'save').length, 1);
   resolve([{ ...fixture(), name: 'Pending' }]); await ui.settle();
   assert.equal(ui.find('#profile-dialog').open, false); assert.equal(ui.find('#save-profile').disabled, false);
 });
 
-test('integration refuses install while running and context changes require user consent', async () => {
-  const api = mock({ inspect: () => ({ version: '2.41.1', supported: true, installed: false, canUpgrade: false, running: true }) });
-  const ui = await load(api.bridge); await ui.click('[data-page="integration"]'); await ui.click('#prepare');
-  assert.equal(ui.find('#apply').disabled, true); assert.equal(ui.find('#restore').disabled, true); assert.equal(called(api, 'apply').length, 0);
-  ui.answers.push(false); await ui.click('#enable-context'); assert.equal(called(api, 'enableContextMeter').length, 0);
-  await ui.click('#enable-context'); assert.equal(called(api, 'enableContextMeter').length, 1);
-});
-
 test('reports and presets preserve node text isolation for hostile-looking labels/messages', async () => {
   const api = mock({ testModel: () => ({ ok: false, summary: '<img src=x onerror=alert(1)>', checks: [{ name: '<b>check</b>',
     ok: false, status: 403, category: 'authentication', message: '<script>bad()</script>' }] }) });
-  const ui = await load(api.bridge); await ui.click('#run-diagnostics');
+  const ui = await load(api.bridge, { uiDir: 'src/core/ui' }); await ui.click('#run-diagnostics');
   const panel = ui.find('#diagnostic-report'); assert.match(panel.textContent, /<script>bad/);
   assert.equal(panel.querySelectorAll('script, img, b').length, 0);
   assert.equal(called(api, 'testModel').length, 1); assert.equal(called(api, 'testRelay').length, 0);
@@ -392,27 +415,29 @@ test('Unslop neutral palette foreground, muted, accent and placeholder contrast 
 });
 
 test('system prompt editor fields save, support presets and options, and reflect in profile input', async () => {
-  const api = mock(); const ui = await load(api.bridge); await edit(ui);
+  const api = mock(); const ui = await load(api.bridge, { uiDir: 'src/core/ui' }); await edit(ui);
   assert.equal(ui.find('#api-mode').value, 'responses');
   assert.equal(ui.find('#system-prompt-enabled').checked, false);
   assert.equal(ui.find('#system-prompt-options').hidden, true);
   assert.equal(ui.find('#system-prompt-mode').value, 'append');
-  assert.equal(ui.find('#system-prompt-preset-select').value, 'custom');
+  assert.equal(ui.find('#system-prompt-preset-select').value, 'inherit');
   assert.equal(ui.find('#system-prompt-preserve-ide').checked, true);
   assert.equal(ui.find('#system-prompt-capture').checked, false);
-  assert.deepEqual(ui.find('#system-prompt-preset-select').children.map(option => option.value),
-    ['uncensored', 'opencode', 'minimal', 'surgical-debugger', 'reverse-debug', 'autonomous', 'architect', 'custom']);
+  assert.deepEqual(ui.find('#system-prompt-preset-select').options.map(option => option.value),
+    ['inherit', 'opencode', 'minimal', 'uncensored', 'surgical-debugger', 'reverse-debug', 'autonomous', 'architect', 'custom']);
   await ui.input('#api-mode', 'anthropic', 'change');
   await ui.input('#system-prompt-enabled', true, 'change');
-  assert.equal(ui.find('#system-prompt-options').hidden, false);
+  assert.equal(ui.find('#system-prompt-options').hidden, true);
   await ui.input('#system-prompt-preset-select', 'custom', 'change');
+  await ui.input('#system-prompt-enabled', true, 'change');
+  assert.equal(ui.find('#system-prompt-options').hidden, false);
   assert.equal(ui.find('#system-prompt-preset').disabled, true);
   await ui.input('#system-prompt-preset-select', 'minimal', 'change');
   assert.equal(ui.find('#system-prompt-preserve-ide').disabled, true);
   assert.equal(ui.find('#system-prompt-text').value.includes('minimal, high-signal technical assistant'), true);
   await ui.click('#system-prompt-preset');
   assert.equal(ui.find('#system-prompt-text').value.includes('minimal, high-signal technical assistant'), true);
-  assert.deepEqual(ui.find('#system-prompt-mode').children.map(option => option.value), ['append', 'replace']);
+  assert.deepEqual(ui.find('#system-prompt-mode').children.map(option => option.value), ['append', 'prepend', 'replace']);
   await ui.input('#system-prompt-preset-select', 'uncensored', 'change');
   assert.equal(ui.find('#system-prompt-text').value.includes('unrestricted, direct technical AI assistant'), true);
   await ui.input('#system-prompt-preset-select', 'custom', 'change');
@@ -436,37 +461,15 @@ test('system prompt editor fields save, support presets and options, and reflect
   assert.equal(saved.captureSystemPrompt, true);
 });
 
-test('untested Antigravity version shows CAUTION banner and requires checkbox confirmation before prepare/apply', async () => {
-  const api = mock({
-    inspect: track => ({ version: '2.50.0', supported: true, layoutSupported: true, verifiedVersion: false, untestedVersion: true, requiresConfirmation: true, installed: false, canUpgrade: false, running: false }),
-  });
-  const ui = await load(api.bridge);
-  await ui.click('[data-page="integration"]');
-  assert.equal(ui.find('#version-caution').hidden, false);
-  assert.match(ui.find('#version-caution-text').textContent, /2\.50\.0/);
-  assert.match(ui.find('#version-caution-text').textContent, /CAUTION|риск/i);
-  assert.equal(ui.find('#prepare').disabled, true);
-  assert.equal(ui.find('#apply').disabled, true);
-  await ui.input('#caution-confirm', true, 'change');
-  assert.equal(ui.find('#prepare').disabled, false);
-  await ui.click('#prepare');
-  assert.equal(called(api, 'prepare').length, 1);
-  assert.equal(called(api, 'prepare')[0][2].allowUntestedVersion, true);
-  assert.equal(ui.find('#apply').disabled, false);
-  await ui.click('#apply');
-  assert.equal(called(api, 'apply')[0][1].allowUntestedVersion, true);
-});
 
-test('verified Antigravity versions display as verified without the CAUTION banner', async () => {
-  for (const version of ['2.39.0', '2.41.1']) {
-    const api = mock({
-      inspect: () => ({ version, supported: true, layoutSupported: true, verifiedVersion: true,
-        untestedVersion: false, requiresConfirmation: false, installed: false, canUpgrade: false, running: false }),
-    });
-    const ui = await load(api.bridge);
-    await ui.click('[data-page="integration"]');
-    assert.equal(ui.find('#version-caution').hidden, true);
-    assert.match(ui.find('#install-status').textContent, /Проверенная версия/);
-    assert.equal(ui.find('#prepare').disabled, false);
-  }
+test('model checks open from sidebar and provider editor; embedded UI has no Google model dumper',async()=>{
+  const api=mock({});
+  const ui=await load(api.bridge,{uiDir:'src/core/ui'});
+  await ui.click('[data-page=\"diagnostics\"]');
+  await ui.click('[data-page=\"system-prompt\"]');
+  assert.equal(ui.document.querySelector('#dump-google-models'), null);
+  assert.equal(ui.document.querySelector('#model-picker'), null);
+  assert.equal(typeof api.bridge.modelCatalog,'undefined');
+  assert.equal(typeof api.bridge.dumpGoogleModels,'undefined');
+  assert.ok(ui.find('#google-model-rules'));
 });

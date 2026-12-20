@@ -32,7 +32,7 @@ function checkpointExperiment(model) {
   // Only native checkpoint metadata changes: never truncate/replay a request or
   // change the provider's configured output/reasoning limits here.
   const percent = Number.isInteger(model.compactionPercent) && model.compactionPercent >= 50 && model.compactionPercent <= 95
-    ? model.compactionPercent : 70;
+    ? model.compactionPercent : 80;
   const limit = early ? Math.max(4096, Math.floor(model.contextWindow * percent / 100)) : model.contextWindow;
   const config = {
     enabled: true,

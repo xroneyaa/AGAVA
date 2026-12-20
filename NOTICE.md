@@ -17,7 +17,7 @@ and XML-aware system prompt replacement with 7 presets + Custom. Version 1.2.0
 builds on 1.0.0, which consolidated the previously unpublished 0.2.3 development
 changes.
 
-AGAVA is **unofficial and experimental**: it is not a Google product, an official
+AGAVA is **experimental**: it is not a Google product, an official
 Antigravity BYOK integration or an upstream release. Attribution does not imply
 endorsement by xroneyaa, Google or any referenced product owner.
 

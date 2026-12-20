@@ -8,10 +8,17 @@ const vm = require('node:vm');
 function bootstrap(startRouter, bypass = null) {
   const defaults = { LS_CLOUD_CODE_ENDPOINT: 'original-cloud', LS_API_SERVER_URL: 'original-genai' };
   const logs = [];
+  const noop = () => {};
+  class ConfigStore { resolvedModels() { throw new Error('Unreadable encrypted profile'); } readBypass() { return bypass || { proxyEnabled: false, proxyMode: 'custom', proxyUrl: '', injectChildProxyEnv: false, strictProxyNoFallback: false }; } }
+  const embedded = {
+    RUNTIME_VERSION: '2.0.0', createLoopbackTriggerToken: () => 'a'.repeat(48),
+    buildRuntimeContext: noop, attachHost: noop, detachHost: noop, toggleEmbeddedWindow: noop,
+  };
   const modules = {
-    electron: { app: { isReady: () => true, once: () => {} } },
+    electron: { app: { isReady: () => true, once: noop, whenReady: async () => {} } },
     'node:path': path,
-    './core/config.cjs': { ConfigStore: class { resolvedModels() { throw new Error('Unreadable encrypted profile'); } readBypass() { return bypass || { proxyEnabled: false, proxyMode: 'custom', proxyUrl: '', injectChildProxyEnv: false, strictProxyNoFallback: false }; } }, CONFIG_DIR: '.', atomicWrite: () => {} },
+    'node:fs': { existsSync: () => false, mkdirSync: noop, readFileSync: () => '{}' },
+    './core/config.cjs': { ConfigStore, CONFIG_DIR: '.', atomicWrite: noop },
     './core/credentials.cjs': { createCredentialStorage: () => ({}) },
     './core/router.cjs': { startRouter },
     './core/relay-manager.cjs': { RelayManager: class { close() {} } },
@@ -24,9 +31,13 @@ function bootstrap(startRouter, bypass = null) {
         return url.href.replace(/\/$/, '');
       } catch { return ''; }
     } },
+    './core/data-dir.cjs': { ensureDataDirs: noop, migrateLegacyData: () => ({ copied: 0, skipped: 0, target: '.' }), runtimeDir: () => '.' },
+    './core/meta.cjs': { RUNTIME_VERSION: '2.0.0' },
+    './core/logger.cjs': { defaultLogger: () => ({ info: noop, warn: noop, error: noop }) },
+    './core/embedded.cjs': embedded,
     '../lsDefaults.js': defaults,
   };
-  const context = { require: name => modules[name], module: { exports: {} }, process: { env: {}, pid: 1 }, console: { warn: text => logs.push(text) } };
+  const context = { require: name => { if (!(name in modules)) throw new Error('Unexpected require ' + name); return modules[name]; }, module: { exports: {} }, process: { env: {}, pid: 1 }, console: { warn: text => logs.push(text) } };
   vm.runInNewContext(fs.readFileSync('src/runtime/bootstrap.cjs', 'utf8'), context);
   return { exported: context.module.exports, defaults, logs };
 }

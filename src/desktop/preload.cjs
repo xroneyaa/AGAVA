@@ -1,58 +1,47 @@
 'use strict';
 
+// Thin service launcher bridge. Only service actions are exposed; all model,
+// proxy, prompt and debug settings live in the embedded AGAVA window.
 const { contextBridge, ipcRenderer } = require('electron');
+
 const invoke = async (channel, ...args) => {
   const result = await ipcRenderer.invoke(channel, ...args);
-  if (!result.ok) throw new Error(result.error);
+  if (!result || result.ok !== true) throw new Error(result && result.error ? result.error : 'AGAVA service request failed.');
   return result.value;
 };
-contextBridge.exposeInMainWorld('bridge', {
+
+const api = {
   initial: () => invoke('bridge:initial'),
-  save: input => invoke('bridge:save', input),
-  remove: id => invoke('bridge:delete', id),
-  duplicate: (id, revision) => invoke('bridge:duplicate', id, revision),
-  setModelsEnabled: (id, models, enabled, revision) => invoke('bridge:set-models-enabled', id, models, enabled, revision),
-  modelDefaults: (id, mode) => invoke('bridge:model-defaults', id, mode),
-  applyModelPreset: (id, model, mode) => invoke('bridge:apply-model-preset', id, model, mode),
-  savePreset: input => invoke('bridge:save-preset', input),
-  removePreset: id => invoke('bridge:remove-preset', id),
-  exportProfiles: () => invoke('bridge:export-profiles'),
-  importProfiles: () => invoke('bridge:import-profiles'),
+  getTheme: () => invoke('bridge:get-theme'),
+  onThemeUpdated: listener => {
+    if (typeof listener !== 'function') throw new TypeError('A theme listener is required.');
+    const handler = (_event, payload) => listener(payload);
+    ipcRenderer.on('bridge:theme-updated', handler);
+    return () => ipcRenderer.removeListener('bridge:theme-updated', handler);
+  },
   setLanguage: language => invoke('bridge:set-language', language),
-  /** @param {'purple'|'green'|'blue'} theme */
-  setTheme: theme => invoke('bridge:set-theme', theme),
-  enableContextMeter: () => invoke('bridge:enable-context'),
   chooseInstall: () => invoke('bridge:choose-install'),
   inspect: directory => invoke('bridge:inspect', directory),
   prepare: (directory, options) => invoke('bridge:prepare', directory, options),
   apply: options => invoke('bridge:apply', options),
-  restore: directory => invoke('bridge:restore', directory),
-  restoreSelected: (directory, backupId) => invoke('bridge:restore', directory, backupId),
-  pruneBackups: (directory, keep) => invoke('bridge:prune-backups', directory, keep),
-  getIntegrationSettings: () => invoke('bridge:integration-settings'),
-  setIntegrationAutoUpdate: value => invoke('bridge:set-integration-auto-update', value),
-  onIntegrationEvent: callback => {
-    const listener = (_event, payload) => callback(payload);
-    ipcRenderer.on('bridge:integration-event', listener);
-    return () => ipcRenderer.removeListener('bridge:integration-event', listener);
-  },
-  listModels: id => invoke('bridge:list-models', id),
-  testModel: (profileId, modelId, kind = 'text') => invoke('bridge:test-model', profileId, modelId, kind),
-  relayStatus: () => invoke('bridge:relay-status'),
-  testRelay: id => invoke('bridge:test-relay', id),
-  stopRelay: id => invoke('bridge:stop-relay', id),
-  smartSetup: profile => invoke('bridge:smart-setup', profile),
-  compatibility: () => invoke('bridge:compatibility'),
-  loginDoctor: () => invoke('bridge:login-doctor'),
-  openValidationUrl: url => invoke('bridge:open-validation-url', url),
-  openSupport: () => invoke('bridge:open-support'),
+  restore: (directory, backupId) => invoke('bridge:restore', directory, backupId),
+  restartAntigravity: directory => invoke('bridge:restart-antigravity', directory),
+  checkUpdate: () => invoke('bridge:check-update'),
+  openExternalSafe: url => invoke('bridge:open-external', url),
   openFolder: key => invoke('bridge:open-folder', key),
-  getGoogleSystemPrompt: () => invoke('bridge:google-system-prompt-get'),
-  saveGoogleSystemPrompt: input => invoke('bridge:google-system-prompt-save', input),
-  getBypass: () => invoke('bridge:bypass-get'),
-  saveBypass: input => invoke('bridge:bypass-save', input),
-  bypassStatus: () => invoke('bridge:bypass-status'),
-  probeProxy: (value, options) => invoke('bridge:proxy-probe', value, options),
-  openSystemPromptFile: () => invoke('bridge:open-system-prompt-file'),
-  openDocs: () => invoke('bridge:open-docs'),
-});
+  resetProxySettings: () => invoke('bridge:reset-proxy-settings'),
+  patternsStatus: () => invoke('bridge:patterns-status'),
+  setPatternSource: source => invoke('bridge:patterns-set-source', source),
+  choosePatternFile: () => invoke('bridge:patterns-choose-file'),
+  dumpPatterns: options => invoke('bridge:patterns-dump', options),
+  updatePatterns: () => invoke('bridge:patterns-update'),
+  resetPatterns: () => invoke('bridge:patterns-reset'),
+  onPatternsProgress: listener => {
+    if (typeof listener !== 'function') throw new TypeError('A patterns progress listener is required.');
+    const handler = (_event, snapshot) => listener(snapshot);
+    ipcRenderer.on('bridge:patterns-progress', handler);
+    return () => ipcRenderer.removeListener('bridge:patterns-progress', handler);
+  },
+};
+
+contextBridge.exposeInMainWorld('bridge', api);

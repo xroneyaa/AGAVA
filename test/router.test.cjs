@@ -184,7 +184,7 @@ test('Google failures are preserved and custom authorization failures never fall
   assert.equal((await googleResponse.json()).error.message, 'Google quota exceeded');
   const customResponse = await fetch(`${router.cloudUrl}/v1internal:generateContent`, { method: 'POST', body: JSON.stringify(nativeBody('bridge-x')) });
   assert.equal(customResponse.status, 401);
-  assert.ok(!(await customResponse.text()).includes('raw secret'));
+  assert.match((await customResponse.json()).error.message, /raw secret/);
   assert.equal(customCalls, 1);
   assert.equal(googleCalls, 1);
 });
@@ -475,7 +475,7 @@ test('HTTP access and quota denials produce status-only diagnostics and no retry
     const router = await startRouter({ loadModels: () => [{ id: 'denied', model: 'm', baseUrl: `${upstream}/v1`, apiMode: 'chat', maxOutputTokens: 8192 }], onDiagnostic: message => diagnostics.push(message) }); t.after(router.close);
     const response = await fetch(`${router.cloudUrl}/v1internal:streamGenerateContent`, { method: 'POST', body: JSON.stringify(nativeBody('bridge-denied')) });
     assert.equal(response.status, status); assert.equal(calls, 1); assert.match(diagnostics[0], new RegExp(`HTTP ${status}`));
-    assert.doesNotMatch(diagnostics[0], /private|http:\/\//); assert.doesNotMatch(await response.text(), /private-denial-detail/);
+    assert.doesNotMatch(diagnostics[0], /private|http:\/\//); assert.match((await response.json()).error.message, /private-denial-detail/);
   }
 });
 

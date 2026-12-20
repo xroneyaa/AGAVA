@@ -306,10 +306,11 @@ test('prepare stages all runtime core modules and their relative dependencies', 
   const f = await fixture(t);
   const plan = patcher.prepare(f.install, { stageRoot: f.stageRoot, lockRetry: FAST_RETRY });
   const staged = parseArchive(path.join(plan.directory, 'app.asar'));
-  for (const required of ['compat-errors.cjs', 'net-proxy.cjs', 'system-proxy.cjs', 'router.cjs', 'relay.cjs', 'relay-manager.cjs', 'transport.cjs']) {
+  for (const required of ['compat-errors.cjs', 'net-proxy.cjs', 'system-proxy.cjs', 'router.cjs', 'relay.cjs', 'relay-manager.cjs', 'transport.cjs',
+    'patterns.cjs', 'pattern-dumper.cjs', 'patterns.json', 'asar.cjs', 'archive-fs.cjs']) {
     assert.equal(patcher.RUNTIME_CORE_FILES.includes(required), true);
   }
-  for (const dead of ['local-proxy.cjs', 'dns-router.cjs', 'upstream-proxy.cjs', 'presets.cjs', 'session-key.cjs', 'oauth-url.cjs']) {
+  for (const dead of ['local-proxy.cjs', 'dns-router.cjs', 'upstream-proxy.cjs', 'session-key.cjs']) {
     assert.equal(patcher.RUNTIME_CORE_FILES.includes(dead), false, dead);
   }
   for (const name of patcher.RUNTIME_CORE_FILES) {
@@ -320,4 +321,44 @@ test('prepare stages all runtime core modules and their relative dependencies', 
     }
   }
   assert.ok(readEntry(staged, 'dist/openai-bridge/bootstrap.cjs').equals(fs.readFileSync('src/runtime/bootstrap.cjs')));
+  for (const asset of ['index.html', 'style.css', 'renderer.js', 'i18n.js', 'ui-helpers.js', 'preload.cjs', 'assets/icon.png', 'assets/icon.ico', 'assets/icon-256.png', 'assets/icon-64.png', 'assets/icon-32.png']) {
+    assert.ok(readEntry(staged, 'dist/openai-bridge/ui/' + asset).equals(fs.readFileSync(path.join('src/core/ui', asset))), asset);
+  }
+});
+
+test('icon assets are non-empty, multi-size ICO contains 256x256, and all copies match new_ico source conversion', () => {
+  const source = fs.readFileSync(path.resolve(__dirname, '../new_ico.jpeg'));
+  assert.ok(source.length > 1000, 'new_ico.jpeg must exist and be readable');
+  const sizes = [16, 24, 32, 48, 64, 128, 256];
+  for (const dir of ['src/desktop/assets', 'src/core/ui/assets']) {
+    const ico = fs.readFileSync(path.join(dir, 'icon.ico'));
+    assert.equal(ico.readUInt16LE(0), 0);
+    assert.equal(ico.readUInt16LE(2), 1);
+    const count = ico.readUInt16LE(4);
+    assert.equal(count, sizes.length);
+    const found = [];
+    for (let i = 0; i < count; i++) {
+      const off = 6 + i * 16;
+      const width = ico[off] === 0 ? 256 : ico[off];
+      const height = ico[off + 1] === 0 ? 256 : ico[off + 1];
+      assert.equal(width, height);
+      const bytes = ico.readUInt32LE(off + 8);
+      const offset = ico.readUInt32LE(off + 12);
+      assert.ok(bytes > 0 && offset + bytes <= ico.length);
+      assert.equal(ico.subarray(offset, offset + 4).toString('hex'), '89504e47', 'ICO entries must embed PNG images');
+      found.push(width);
+    }
+    assert.deepEqual(found.sort((a, b) => a - b), sizes);
+    for (const [name, dim] of [['icon.png', 512], ['icon-256.png', 256], ['icon-64.png', 64], ['icon-32.png', 32]]) {
+      const png = fs.readFileSync(path.join(dir, name));
+      assert.ok(png.length > 100, name + ' must not be empty');
+      assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+      assert.equal(png.readUInt32BE(16), dim, name + ' width');
+      assert.equal(png.readUInt32BE(20), dim, name + ' height');
+    }
+  }
+  // All generated icons match between desktop and embedded UI copies.
+  for (const name of ['icon.ico', 'icon.png', 'icon-256.png', 'icon-64.png', 'icon-32.png']) {
+    assert.ok(fs.readFileSync(path.join('src/desktop/assets', name)).equals(fs.readFileSync(path.join('src/core/ui/assets', name))), name);
+  }
 });

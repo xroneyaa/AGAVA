@@ -8,10 +8,10 @@ const path = require('node:path');
 const { ConfigStore, readBypassConfig } = require('../src/core/config.cjs');
 const { PresetStore } = require('../src/core/presets.cjs');
 const H = require('../src/desktop/ui-helpers.js');
-const I = require('../src/desktop/i18n.js');
+const I = require('../src/core/ui/i18n.js');
 const { load, parse } = require('./helpers/desktop-dom.cjs');
 
-const desktop = path.resolve(__dirname, '../src/desktop');
+const desktop = path.resolve(__dirname, '../src/core/ui');
 const html = fs.readFileSync(path.join(desktop, 'index.html'), 'utf8');
 const renderer = fs.readFileSync(path.join(desktop, 'renderer.js'), 'utf8');
 
@@ -197,7 +197,7 @@ test('renderer populates and saves profile relay proxy fields through the existi
     openSupport: track('openSupport'), enableContextMeter: track('enableContextMeter'), chooseInstall: track('chooseInstall', () => null),
     saveBypass: track('saveBypass', value => value), probeProxy: track('probeProxy', () => ({ ok: true, protocol: 'http', latencyMs: 7 })),
   };
-  const ui = await load(bridge);
+  const ui = await load(bridge, { uiDir: 'src/core/ui' });
   // Bypass tab renders saved settings and active route without credentials leaks.
   await ui.click('[data-page="bypass"]');
   assert.equal(ui.find('#bypass-page').hidden, false);
@@ -218,7 +218,7 @@ test('renderer populates and saves profile relay proxy fields through the existi
   assert.match(ui.find('#bypass-probe-status').textContent, /7\s*мс|7 ms/i);
 
   await ui.click('[data-page="providers"]');
-  await ui.click(ui.find('.card-actions').children[1]);
+  await ui.click(ui.find('.card-actions .edit-provider'));
   assert.equal(ui.find('#relay-proxy-mode').value, 'custom');
   assert.equal(ui.find('#relay-proxy-url').value, 'socks5://user:pass@proxy.example:1080');
   await ui.input('#relay-proxy-mode', 'global', 'change');
@@ -233,13 +233,13 @@ test('renderer populates and saves profile relay proxy fields through the existi
 test('renderer shows an error notice when saving Google prompt settings fails and keeps current title version', async () => {
   const bridge = {
     initial: async () => ({ profiles: [], providerPresets: [], customPresets: [], language: 'ru', secureStorage: true,
-      version: '1.2.1', supportedVersion: '2.41.1', installDir: '',
+      version: '2.0.0', supportedVersion: '2.41.1', installDir: '',
       googleSystemPrompt: { enabled: false, mode: 'replace', preset: 'opencode', text: '', preserveIdeBase: true, captureSystemPrompt: false },
       bypass: { proxyEnabled: false, proxyMode: 'custom', proxyUrl: '', injectChildProxyEnv: false, strictProxyNoFallback: false } }),
     setLanguage: async () => 'ru', saveGoogleSystemPrompt: async () => { throw new Error('Disk is full'); },
   };
-  const ui = await load(bridge);
-  assert.equal(ui.document.title, 'AGAVA · 1.2.1');
+  const ui = await load(bridge, { uiDir: 'src/core/ui' });
+  assert.equal(ui.document.title, 'AGAVA · 2.0.0');
   await ui.input('#google-prompt-enabled', true, 'change');
   const notice = ui.find('#notice');
   assert.equal(notice.hidden, false);

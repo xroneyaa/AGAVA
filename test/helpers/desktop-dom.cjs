@@ -13,6 +13,7 @@ function decode(value) { return value.replace(/&amp;/g, '&').replace(/&lt;/g, '<
 class Node {
   constructor(tag, document) {
     this.tagName = tag.toUpperCase(); this.document = document; this.children = []; this.parentElement = null;
+    this.style = { setProperty(key,value) { this[key] = value; }, removeProperty(key) { delete this[key]; } };
     this.attributes = new Map(); this.dataset = {}; this.listeners = new Map(); this._text = ''; this._value = '';
     this.disabled = false; this.checked = false; this.hidden = false; this.open = false; this.type = ''; this.tabIndex = 0;
     this.classList = {
@@ -127,6 +128,7 @@ class Node {
 function parse(html) {
   const document = new Node('document', null); document.document = document;
   document.createElement = tag => new Node(tag, document);
+  document.createElementNS = (_namespace, tag) => new Node(tag, document);
   const stack = [document];
   for (const token of html.match(/<!--[\s\S]*?-->|<![^>]+>|<[^>]+>|[^<]+/g) || []) {
     if (token.startsWith('<!')) continue;
@@ -147,19 +149,21 @@ function parse(html) {
   return document;
 }
 async function settle() { for (let index = 0; index < 12; index++) await new Promise(resolve => setImmediate(resolve)); }
-async function load(bridge) {
-  const document = parse(fs.readFileSync(path.join(ROOT, 'src/desktop/index.html'), 'utf8'));
+async function load(bridge, options = {}) {
+  const uiDir = options.uiDir ? path.resolve(ROOT, options.uiDir) : path.join(ROOT, 'src/desktop');
+  const document = parse(fs.readFileSync(path.join(uiDir, 'index.html'), 'utf8'));
   const events = new EventEmitter();
   const confirmations = []; const answers = [];
   const window = { document, bridge, confirm: message => { confirmations.push(message); return answers.length ? answers.shift() : true; },
-    addEventListener: (name, fn) => events.on(name, fn) };
-  const context = vm.createContext({ window, document, console, URL, Intl, Date, Map, Set, RangeError, Number, JSON, Object, Array, String });
+    addEventListener: (name, fn) => events.on(name, fn), requestAnimationFrame: fn => setImmediate(fn), cancelAnimationFrame: () => {} };
+  const context = vm.createContext({ window, document, console, URL, Intl, Date, Map, Set, RangeError, Number, JSON, Object, Array, String, requestAnimationFrame: window.requestAnimationFrame, cancelAnimationFrame: window.cancelAnimationFrame,
+    navigator: { clipboard: { writeText: async () => {} } } });
   // UMD globals use globalThis; mirror the browser's window-global relationship.
   for (const name of ['ui-helpers.js', 'i18n.js']) {
-    vm.runInContext(fs.readFileSync(path.join(ROOT, 'src/desktop', name), 'utf8'), context, { filename: name });
+    vm.runInContext(fs.readFileSync(path.join(uiDir, name), 'utf8'), context, { filename: name });
   }
   window.BridgeUI = context.BridgeUI; window.BridgeI18n = context.BridgeI18n;
-  vm.runInContext(fs.readFileSync(path.join(ROOT, 'src/desktop/renderer.js'), 'utf8'), context, { filename: 'renderer.js' });
+  vm.runInContext(fs.readFileSync(path.join(uiDir, 'renderer.js'), 'utf8'), context, { filename: 'renderer.js' });
   await settle();
   const find = selector => { const node = document.querySelector(selector); if (!node) throw new Error(`Missing ${selector}`); return node; };
   return { document, window, confirmations, answers, events, find,

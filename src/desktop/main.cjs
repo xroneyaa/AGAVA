@@ -3,24 +3,18 @@
 const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
-const { ConfigStore, CONFIG_DIR, atomicWrite, endpoint, readBypassConfig } = require('../core/config.cjs');
+const { ConfigStore, CONFIG_DIR, LOGS_DIR, BACKUPS_DIR, runtimeDir, atomicWrite } = require('../core/config.cjs');
 const { createCredentialStorage } = require('../core/credentials.cjs');
 const patcher = require('../core/patcher.cjs');
-const { IntegrationWatchdog } = require('../core/integration-watchdog.cjs');
-const { request, readLimited } = require('../core/transport.cjs');
-const { providerHeaders, providerRequest, readGoogleSystemPromptSettings, writeGoogleSystemPromptSettings } = require('../core/router.cjs');
-const { RelayManager } = require('../core/relay-manager.cjs');
-const { providerPresets, modelDefaults, applyModelPreset, PresetStore } = require('../core/presets.cjs');
-const { runDiagnostics } = require('../core/diagnostics.cjs');
-const { smartSetup } = require('../core/smart-setup.cjs');
-const { auditCompatibility } = require('../core/compatibility.cjs');
-const { diagnoseSignIn } = require('../core/login-doctor.cjs');
-const { validateValidationUrl } = require('../core/oauth-url.cjs');
-const { setContextUsageIndicator } = require('../core/native-settings.cjs');
-const { probeProxy, redactProxyUrl } = require('../core/net-proxy.cjs');
-const { resolveGoogleRouting } = require('../core/system-proxy.cjs');
-const { getSystemPromptFilePath } = require('../core/system-prompt.cjs');
-const { THEMES, normalizeTheme } = require('./ui-helpers.js');
+const { ensureDataDirs, migrateLegacyData, dumpsDir } = require('../core/data-dir.cjs');
+const { defaultLogger } = require('../core/logger.cjs');
+const { checkForUpdate } = require('../core/updater.cjs');
+const { restartAntigravity } = require('../core/antigravity-control.cjs');
+const { createLauncherPatternsService } = require('../core/launcher-patterns.cjs');
+const { normalizePatternSource } = require('../core/patterns.cjs');
+const { readLauncherTheme } = require('../core/launcher-theme.cjs');
+const { redactProxyUrl } = require('../core/net-proxy.cjs');
+const { RUNTIME_VERSION } = require('../core/meta.cjs');
 
 // Keep Chromium state at the pre-AGAVA location for existing packaged installs.
 // Development and explicitly supplied user/session-data paths (including smoke fixtures) stay untouched.
@@ -40,45 +34,41 @@ if (process.platform === 'win32') app.setAppUserModelId('io.github.seidk3k.agava
 
 let window;
 let store;
-let relayManager;
-let presets;
 let currentPlan;
-let watchdog;
+let launcherPatterns;
 let language = 'ru';
-let theme = 'purple';
-let integrationAutoUpdate = false;
-const locale = (ru, en) => language === 'ru' ? ru : en;
+let patternSource = { mode: 'embedded', filePath: '' };
 const preferencesPath = path.join(CONFIG_DIR, 'manager-preferences.json');
 const antigravityRunning = () => { try { return patcher.isAntigravityRunning(); } catch { return false; } };
+const locale = (ru, en) => language === 'ru' ? ru : en;
 function savePreferences(changes) {
-  const next = { language, theme, integrationAutoUpdate, ...changes };
+  const next = { language, patternSource, ...changes };
+  next.patternSource = normalizePatternSource(next.patternSource);
   atomicWrite(preferencesPath, JSON.stringify(next, null, 2));
-  // Commit in-memory preferences only after the atomic write succeeds.
-  ({ language, theme, integrationAutoUpdate } = next);
+  ({ language, patternSource } = next);
+}
+function loadPreferences() {
+  try {
+    const value = JSON.parse(fs.readFileSync(preferencesPath, 'utf8'));
+    language = value?.language === 'en' ? 'en' : 'ru';
+    patternSource = normalizePatternSource(value?.patternSource);
+    // Theme controls were removed from the 2.0.0 UI; use the fixed native background.
+  } catch { /* Default Russian and embedded patterns. */ }
+}
+function log(level, event, data = {}) {
+  try { defaultLogger()[level](event, { module: 'launcher', ...data }); } catch { /* Logging must never block the launcher. */ }
 }
 
 if (!app.requestSingleInstanceLock()) app.quit();
 app.on('second-instance', () => { if (window) { if (window.isMinimized()) window.restore(); window.show(); window.focus(); } });
 
 function handle(channel, fn) {
+  ipcMain.removeHandler(channel);
   ipcMain.handle(channel, async (event, ...args) => {
-    if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) throw new Error('Invalid application window.');
+    if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) throw new Error('Invalid application window.');
     try { return { ok: true, value: await fn(...args) }; }
-    catch (error) { return { ok: false, error: error.message }; }
+    catch (error) { return { ok: false, error: error?.message || String(error) }; }
   });
-}
-
-function getProfile(id) {
-  const profile = store.read().profiles.find(p => p.id === id);
-  if (!profile) throw new Error('Save the profile first.');
-  return { ...profile, ...store.unseal(profile) };
-}
-
-function getResolved(id, modelId) {
-  const profile = getProfile(id);
-  const model = profile.models.find(m => m.id === modelId);
-  if (!model) throw new Error('Save the model first.');
-  return { ...profile, ...model, profileId: profile.id, profileName: profile.name };
 }
 
 async function confirm(message, detail, accept) {
@@ -87,132 +77,88 @@ async function confirm(message, detail, accept) {
   return result.response === 1;
 }
 
-function routingBypass() {
-  const bypass = store.readBypass();
-  if (!bypass.proxyUrl) return bypass;
-  return { ...bypass, proxyUrl: redactProxyUrl(bypass.proxyUrl) };
-}
-
-function routingSummary(bypass) {
-  const routing = resolveGoogleRouting(bypass);
-  if (routing.mode === 'custom' && routing.proxy) {
-    return { mode: 'custom', proxy: redactProxyUrl(routing.proxy), strict: routing.strict === true };
-  }
-  if (routing.mode === 'system' && routing.proxy) {
-    return { mode: 'system', proxy: redactProxyUrl(routing.proxy), strict: false };
-  }
-  return { mode: 'direct', proxy: '', strict: false };
-}
-
-function loadPreferences() {
-  try {
-    const value = JSON.parse(fs.readFileSync(preferencesPath, 'utf8'));
-    language = value?.language === 'en' ? 'en' : 'ru';
-    theme = normalizeTheme(value?.theme);
-    integrationAutoUpdate = value?.integrationAutoUpdate === true;
-  } catch { /* Default Russian and purple; loading never writes preferences or provider configuration. */ }
-}
-
 app.whenReady().then(async () => {
   if (!app.hasSingleInstanceLock()) return;
+  try { ensureDataDirs(); } catch { /* best effort */ }
+  try {
+    const migration = migrateLegacyData();
+    if (migration.copied > 0) log('info', 'legacy_data_migrated', { copied: migration.copied, skipped: migration.skipped });
+  } catch { /* Migration must never block startup. */ }
   loadPreferences();
   store = new ConfigStore(createCredentialStorage());
-  presets = new PresetStore(CONFIG_DIR);
-  relayManager = new RelayManager({ directory: CONFIG_DIR, loadProfiles: () => store.list(), loadCredentials: id => {
-    const profile = store.read().profiles.find(p => p.id === id);
-    if (!profile) throw new Error('Provider profile was removed.');
-    return store.unseal(profile);
-  } });
-  window = new BrowserWindow({ width: 1260, height: 900, minWidth: 960, minHeight: 700,
-    backgroundColor: { purple: '#101015', green: '#101410', blue: '#101318' }[theme],
+  log('info', 'launcher_started', { version: RUNTIME_VERSION });
+
+  const readTheme = () => readLauncherTheme({ dataDirectory: CONFIG_DIR, installDir: patcher.discoverInstall() });
+  const initialTheme = readTheme();
+  window = new BrowserWindow({
+    width: 900, height: 720, minWidth: 720, minHeight: 560, center: true,
+    backgroundColor: initialTheme.theme?.background || '#0b0b0d',
     title: `AGAVA · ${app.getVersion()}`,
     icon: path.join(__dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
     autoHideMenuBar: true,
-    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
+    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, partition: 'agava-launcher' },
+  });
+  try { window.center(); } catch { /* ignore */ }
+  window.on('focus', () => {
+    try {
+      if (!window || window.isDestroyed()) return;
+      const latest = readTheme();
+      if (latest.theme?.background) window.setBackgroundColor(latest.theme.background);
+      window.webContents.send('bridge:theme-updated', latest);
+    } catch { /* ignore */ }
+  });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.webContents.on('will-attach-webview', event => event.preventDefault());
-  window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-  watchdog = new IntegrationWatchdog({
-    installDir: patcher.discoverInstall(),
-    autoUpdate: integrationAutoUpdate,
-    onEvent: event => {
-      if (window && !window.isDestroyed()) window.webContents.send('bridge:integration-event', event);
-    },
+  try {
+    window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+    window.webContents.session.setPermissionCheckHandler(() => false);
+  } catch { /* ignore */ }
+
+  handle('bridge:initial', () => {
+    const migration = { target: CONFIG_DIR };
+    return {
+      installDir: patcher.discoverInstall(),
+      version: RUNTIME_VERSION,
+      supportedVersion: patcher.SUPPORTED_VERSIONS.join(' / '),
+      runtimeVersion: patcher.RUNTIME_VERSION,
+      language,
+      dataDirectory: CONFIG_DIR,
+      logsDirectory: LOGS_DIR,
+      backupsDirectory: BACKUPS_DIR,
+      runtimeDirectory: runtimeDir(),
+      ideTheme: readTheme(),
+    };
   });
-  handle('bridge:initial', () => ({ profiles: store.list(), secureStorage: store.secureAvailable(),
-    installDir: patcher.discoverInstall(), version: app.getVersion(), supportedVersion: patcher.SUPPORTED_VERSIONS.join(' / '),
-    providerPresets: providerPresets(), customPresets: presets.list(), language, theme, runtimeVersion: patcher.RUNTIME_VERSION,
-    googleSystemPrompt: readGoogleSystemPromptSettings(CONFIG_DIR),
-    bypass: routingBypass(),
-    integrationAutoUpdate, watchdog: watchdog.status() }));
+  handle('bridge:get-theme', () => {
+    const latest = readTheme();
+    try { if (window && !window.isDestroyed() && latest.theme?.background) window.setBackgroundColor(latest.theme.background); } catch { /* ignore */ }
+    return latest;
+  });
   handle('bridge:set-language', value => {
     if (!['ru', 'en'].includes(value)) throw new Error('Unsupported language.');
     savePreferences({ language: value });
     return language;
   });
-  handle('bridge:set-theme', value => {
-    if (!THEMES.includes(value)) throw new Error('Unsupported theme.');
-    savePreferences({ theme: value });
-    return theme;
-  });
-  handle('bridge:save', async input => {
-    const result = store.save(input);
-    if (input.id) await relayManager.stop(input.id); // Only this manager's own diagnostic listener.
-    return result;
-  });
-  handle('bridge:delete', async id => { await relayManager.stop(id); return store.remove(id); });
-  handle('bridge:duplicate', (id, revision) => store.duplicate(id, revision));
-  handle('bridge:set-models-enabled', (id, models, enabled, revision) => store.setModelsEnabled(id, models, enabled, revision));
-  handle('bridge:model-defaults', (id, mode) => modelDefaults(id, mode));
-  handle('bridge:apply-model-preset', (id, model, mode) => applyModelPreset(id, model, mode));
-  handle('bridge:save-preset', input => presets.save(input));
-  handle('bridge:remove-preset', id => presets.remove(id));
-  handle('bridge:export-profiles', async () => {
-    const data = store.exportSafe(); // Strictly projected; never exports credentials or headers.
-    const result = await dialog.showSaveDialog(window, { title: locale('Экспорт профилей без ключей', 'Export profiles without keys'),
-      defaultPath: 'bridge-profiles.json', filters: [{ name: 'JSON', extensions: ['json'] }] });
-    if (result.canceled || !result.filePath) return { canceled: true };
-    atomicWrite(result.filePath, JSON.stringify(data, null, 2) + '\n');
-    return { canceled: false, path: result.filePath };
-  });
-  handle('bridge:import-profiles', async () => {
-    const result = await dialog.showOpenDialog(window, { title: locale('Импорт профилей без ключей', 'Import profiles without keys'),
-      properties: ['openFile'], filters: [{ name: 'JSON', extensions: ['json'] }] });
-    if (result.canceled || !result.filePaths[0]) return { canceled: true };
-    const file = result.filePaths[0];
-    if (fs.statSync(file).size > 1024 * 1024) throw new Error('Import exceeds the 1 MB limit.');
-    const input = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
-    if (!await confirm(locale('Добавить импортированные профили?', 'Add imported profiles?'),
-      locale('Существующие профили не заменяются. Ключи и заголовки не импортируются. Проверьте URL перед вводом ключа.',
-        'Existing profiles are not replaced. Keys and headers are not imported. Review provider URLs before entering a key.'), locale('Добавить', 'Add'))) return { canceled: true };
-    return { canceled: false, profiles: store.importSafe(input) };
-  });
-  handle('bridge:smart-setup', input => smartSetup(input));
-  handle('bridge:login-doctor', () => diagnoseSignIn());
-  handle('bridge:open-validation-url', async url => {
-    const valid = validateValidationUrl(url);
-    if (!valid) throw new Error('The verification URL is not a valid Google HTTPS URL.');
-    await shell.openExternal(valid);
-    return true;
-  });
-  handle('bridge:open-support', () => shell.openExternal('https://antigravity.google/support'));
-  handle('bridge:compatibility', () => auditCompatibility({ profiles: store.list() }));
-  handle('bridge:enable-context', () => setContextUsageIndicator(true));
   handle('bridge:choose-install', async () => {
     const result = await dialog.showOpenDialog(window, { title: locale('Папка установки Antigravity', 'Select the Antigravity installation folder'), properties: ['openDirectory'] });
     return result.canceled ? null : result.filePaths[0];
   });
   handle('bridge:inspect', directory => {
-    if (typeof directory === 'string' && directory.trim()) {
-      try { watchdog?.configure({ installDir: directory.trim() }); } catch { /* Optional watcher only. */ }
-    }
-    return { ...patcher.inspect(directory, { tolerant: true }), running: antigravityRunning() };
+    let activePatterns = null;
+    try { activePatterns = launcherPatterns?.resolveForPatch?.().patterns || null; } catch { activePatterns = null; }
+    return { ...patcher.inspect(directory, { tolerant: true, patterns: activePatterns }), running: antigravityRunning() };
   });
   handle('bridge:prepare', (directory, options) => {
     const allowUntestedVersion = Boolean(options && typeof options === 'object' && options.allowUntestedVersion === true);
-    currentPlan = patcher.prepare(directory, allowUntestedVersion ? { allowUntestedVersion: true } : undefined);
-    try { watchdog?.configure({ installDir: currentPlan.installDir }); } catch { /* Optional watcher only. */ }
+    const resolved = launcherPatterns ? launcherPatterns.resolveForPatch() : { patterns: null, patternSource: { mode: 'embedded' } };
+    log('info', 'patch_prepare_requested', { directory: String(directory || ''), patternSource: resolved.patternSource?.mode || 'embedded' });
+    currentPlan = patcher.prepare(directory, {
+      ...(allowUntestedVersion ? { allowUntestedVersion: true } : {}),
+      patterns: resolved.patterns,
+      patternSource: resolved.patternSource,
+    });
+    log('info', 'patch_prepared', { version: currentPlan.version, bridgeVersion: currentPlan.bridgeVersion, patternSource: currentPlan.patternSource?.mode || 'embedded' });
     return currentPlan;
   });
   handle('bridge:apply', async options => {
@@ -226,125 +172,103 @@ app.whenReady().then(async () => {
       ? `\n\nCAUTION: Antigravity ${currentPlan.version} — ${locale(`непроверенная версия (проверены ${patcher.SUPPORTED_VERSIONS.join(' / ')}). Установка на ваш риск.`, `untested version (verified: ${patcher.SUPPORTED_VERSIONS.join(' / ')}). Install at your own risk.`)}`
       : '';
     if (!await confirm(locale('Установить подготовленное обновление?', 'Install the prepared integration?'),
-      `Antigravity ${currentPlan.version}\n${currentPlan.installDir}\n\n` + locale('Проверяются оригинальная резервная копия и контрольные суммы. Программа не закрывает и не запускает Antigravity.',
-        'The original backup and checksums are verified. This program does not close or launch Antigravity.') + untestedDetail, locale('Установить', 'Install'))) return { canceled: true };
+      `Antigravity ${currentPlan.version}\n${currentPlan.installDir}\n\n` + locale('Проверяются оригинальная резервная копия и контрольные суммы.',
+        'The original backup and checksums are verified.') + untestedDetail, locale('Установить', 'Install'))) return { canceled: true };
     const result = patcher.apply(currentPlan.directory, currentPlan.untestedVersion === true ? { allowUntestedVersion: true } : undefined);
-    watchdog?.resetDetection();
+    log('info', 'patch_applied', { version: currentPlan.version, bridgeVersion: result.bridgeVersion });
     return result;
   });
   handle('bridge:restore', async (directory, backupId) => {
     if (antigravityRunning()) throw new Error(locale('Полностью закройте Antigravity перед восстановлением.', 'Close Antigravity completely before restoring.'));
     if (!await confirm(locale('Вернуть оригинальное приложение?', 'Restore the original application?'),
-      locale('Интеграция моста будет удалена. Профили и беседы сохраняются. Проверяется SHA256 резервной копии.',
-        'The bridge integration will be removed. Profiles and conversations are kept. The backup SHA256 is verified.'), locale('Восстановить', 'Restore'))) return { canceled: true };
+      locale('Интеграция AGAVA будет удалена. Профили и беседы сохраняются. Проверяется SHA256 резервной копии.',
+        'The AGAVA integration will be removed. Profiles and conversations are kept. The backup SHA256 is verified.'), locale('Восстановить', 'Restore'))) return { canceled: true };
     const result = patcher.restore(directory, typeof backupId === 'string' && backupId ? { backupId } : undefined);
-    watchdog?.resetDetection();
+    log('info', 'patch_restored', { version: result.version, backupId: result.backupId });
     return result;
   });
-  handle('bridge:prune-backups', (directory, keep) => {
-    const parsed = Number(keep);
-    return patcher.pruneBackups(directory, keep === undefined ? undefined : { keep: Number.isSafeInteger(parsed) ? parsed : 2 });
+  handle('bridge:restart-antigravity', async directory => {
+    const target = typeof directory === 'string' && directory.trim() ? directory.trim() : patcher.discoverInstall();
+    log('info', 'restart_antigravity_requested', { directory: target });
+    const result = await restartAntigravity(target);
+    log('info', 'restart_antigravity_done', { executable: result.executable, killed: result.killed });
+    return result;
   });
-  handle('bridge:integration-settings', () => ({ autoUpdate: integrationAutoUpdate, watchdog: watchdog?.status() || null }));
-  handle('bridge:set-integration-auto-update', value => {
-    if (typeof value !== 'boolean') throw new Error('Automatic integration update must be a boolean.');
-    savePreferences({ integrationAutoUpdate: value });
-    if (watchdog) {
-      watchdog.configure({ autoUpdate: value, installDir: patcher.discoverInstall() || watchdog.installDir });
-      if (value) {
-        watchdog.start();
-        setImmediate(() => { try { watchdog.pollNow(); } catch { /* Poll errors are reported to the UI. */ } });
-      } else watchdog.stop();
-    }
-    return { autoUpdate: integrationAutoUpdate, watchdog: watchdog?.status() || null };
+  handle('bridge:check-update', () => checkForUpdate(RUNTIME_VERSION));
+  handle('bridge:open-external', async rawUrl => {
+    const value = String(rawUrl || '');
+    const allowed = /^https:\/\/(?:github\.com\/xroneyaa\/AGAVA|api\.github\.com\/repos\/xroneyaa\/AGAVA|antigravity\.google)\//i.test(value);
+    if (!allowed) throw new Error('Only AGAVA and Antigravity documentation links can be opened.');
+    await shell.openExternal(value);
+    return true;
   });
-  handle('bridge:list-models', async id => {
-    const profile = getProfile(id);
-    const route = profile.relay?.enabled ? await relayManager.ensure(profile) : {};
-    const response = await request(endpoint(route.baseUrl || profile.baseUrl, 'models'), { method: 'GET', headers: providerHeaders(profile, Buffer.alloc(0)),
-      signal: AbortSignal.timeout(20000), timeoutMs: 20000 });
-    if (response.statusCode !== 200) { response.destroy(); throw new Error(`Model listing returned HTTP ${response.statusCode}. Check access or enter a model ID manually. No retry or fallback was attempted.`); }
-    const data = JSON.parse((await readLimited(response, 4 * 1024 * 1024)).toString('utf8'));
-    if (!Array.isArray(data.data)) throw new Error('Provider did not return an OpenAI-compatible models list. Enter the model ID manually.');
-    return data.data.filter(m => typeof m.id === 'string').map(m => ({ id: m.id,
-      ...(Number.isSafeInteger(m.context_window) && m.context_window >= 4096 && m.context_window <= 4000000 ? { contextWindow: m.context_window } : {}),
-      ...(Number.isSafeInteger(m.max_output_tokens) && m.max_output_tokens >= 256 && m.max_output_tokens <= 2000000 ? { maxOutputTokens: m.max_output_tokens } : {}),
-    })).sort((a, b) => a.id.localeCompare(b.id));
-  });
-  handle('bridge:test-model', async (profileId, modelId, kind = 'text') => {
-    if (!['text', 'tools', 'sequence'].includes(kind)) throw new Error('Invalid diagnostic kind.');
-    if (!await confirm(locale('Запустить диагностику модели?', 'Run model diagnostics?'),
-      locale('Будет отправлено до трёх оплачиваемых API-запросов. Тестовый инструмент только возвращает число, не читает файлы и не выполняет команды.',
-        'Up to three billable API requests will be sent. The dummy tool only returns a number; it never reads files or executes commands.'), locale('Проверить', 'Run test'))) return { canceled: true, checks: [] };
-    const model = getResolved(profileId, modelId);
-    return runDiagnostics(model, { kind, requestModel: (m, body, stream, signal) => providerRequest(m, body, stream, signal, relayManager) });
-  });
-  handle('bridge:relay-status', () => relayManager.status());
-  handle('bridge:test-relay', async id => {
-    const profile = store.list().find(p => p.id === id);
-    if (!profile) throw new Error('Save the profile first.');
-    if (!profile.relay?.enabled) throw new Error('Enable and save the local relay first.');
-    await relayManager.ensure(profile);
-    return relayManager.status(); // Starts only a loopback listener: no external probe.
-  });
-  handle('bridge:stop-relay', id => relayManager.stop(id));
   handle('bridge:open-folder', key => {
-    const folder = key === 'config' ? CONFIG_DIR : key === 'release' ? path.dirname(app.getPath('exe')) : null;
+    const folder = key === 'logs' ? LOGS_DIR : key === 'config' || key === 'data' ? CONFIG_DIR : key === 'backups' ? BACKUPS_DIR
+      : key === 'runtime' ? runtimeDir() : key === 'dumps' ? dumpsDir() : null;
     if (!folder) throw new Error('Unknown application folder.');
+    try { fs.mkdirSync(folder, { recursive: true, mode: 0o700 }); } catch { /* ignore */ }
     return shell.openPath(folder);
   });
-  handle('bridge:google-system-prompt-get', () => readGoogleSystemPromptSettings(CONFIG_DIR));
-  handle('bridge:google-system-prompt-save', input => writeGoogleSystemPromptSettings(CONFIG_DIR, input));
-  handle('bridge:bypass-get', () => routingBypass());
-  handle('bridge:bypass-save', input => {
-    const current = store.readBypass();
-    if (input && typeof input === 'object' && typeof input.proxyUrl === 'string' && current.proxyUrl &&
-        input.proxyUrl.trim() === redactProxyUrl(current.proxyUrl) && /@/.test(current.proxyUrl)) {
-      input = { ...input, proxyUrl: current.proxyUrl };
+  handle('bridge:reset-proxy-settings', () => {
+    const config = store.read();
+    let changed = false;
+    if (config.bypass && typeof config.bypass === 'object') {
+      const b = config.bypass;
+      if (b.proxyEnabled !== false || b.proxyUrl || b.injectChildProxyEnv === true || b.strictProxyNoFallback === true || b.proxyMode !== 'custom') {
+        config.bypass = { proxyEnabled: false, proxyMode: 'custom', proxyUrl: '', injectChildProxyEnv: false, strictProxyNoFallback: false };
+        changed = true;
+      }
     }
-    const saved = store.saveBypass(input);
-    return { ...saved, proxyUrl: redactProxyUrl(saved.proxyUrl) };
-  });
-  handle('bridge:bypass-status', () => {
-    const bypass = routingBypass();
-    return { bypass, route: routingSummary(store.readBypass()) };
-  });
-  handle('bridge:proxy-probe', async (value, options) => {
-    let target = value;
-    const current = store.readBypass();
-    if (typeof target === 'string' && current.proxyUrl && /@/.test(current.proxyUrl) &&
-        target.trim() === redactProxyUrl(current.proxyUrl)) {
-      target = current.proxyUrl;
+    for (const profile of Array.isArray(config.profiles) ? config.profiles : []) {
+      if (profile && profile.relay && typeof profile.relay === 'object') {
+        if (profile.relay.proxyMode && profile.relay.proxyMode !== 'direct' || profile.relay.proxyUrl) {
+          profile.relay = { ...profile.relay, proxyMode: 'direct', proxyUrl: '' };
+          changed = true;
+        }
+      }
     }
-    const probeOptions = options && typeof options === 'object' ? options : {};
-    return probeProxy(target, {
-      timeoutMs: Number.isFinite(probeOptions.timeoutMs) ? probeOptions.timeoutMs : 5000,
-      targetHost: typeof probeOptions.targetHost === 'string' ? probeOptions.targetHost : undefined,
-      targetPort: Number.isInteger(probeOptions.targetPort) ? probeOptions.targetPort : undefined,
-      trace: probeOptions.trace !== false,
+    if (changed) atomicWrite(store.file, JSON.stringify(config, null, 2) + '\n');
+    log('info', 'proxy_settings_reset', { changed });
+    return { changed };
+  });
+
+  launcherPatterns = createLauncherPatternsService({
+    agavaVersion: RUNTIME_VERSION,
+    initialSource: patternSource,
+    onSourceChange: next => savePreferences({ patternSource: next }),
+    onProgress: snapshot => {
+      if (window && !window.isDestroyed()) window.webContents.send('bridge:patterns-progress', snapshot);
+    },
+  });
+  const noPatternArgs = (args, fn) => {
+    if (args.length) throw new Error('This patterns action takes no options.');
+    return fn();
+  };
+  handle('bridge:patterns-status', (...args) => noPatternArgs(args, () => launcherPatterns.status()));
+  handle('bridge:patterns-set-source', (...args) => {
+    if (args.length !== 1) throw new Error('Invalid pattern source arguments.');
+    return launcherPatterns.setSource(args[0]);
+  });
+  handle('bridge:patterns-choose-file', (...args) => noPatternArgs(args, async () => {
+    const result = await dialog.showOpenDialog(window, {
+      title: locale('Выберите файл паттернов (JSON)', 'Select patterns JSON file'),
+      properties: ['openFile'],
+      filters: [{ name: 'JSON', extensions: ['json'] }],
     });
+    return result.canceled || !result.filePaths?.[0] ? null : result.filePaths[0];
+  }));
+  handle('bridge:patterns-dump', (...args) => {
+    if (args.length > 1) throw new Error('Invalid patterns dump arguments.');
+    return launcherPatterns.dump(args[0]);
   });
-  handle('bridge:open-system-prompt-file', async () => {
-    const file = getSystemPromptFilePath(CONFIG_DIR);
-    if (!fs.existsSync(file)) {
-      await shell.openPath(CONFIG_DIR);
-      throw new Error(locale('Файл last-system-prompt.txt ещё не создан. Включите сохранение и отправьте запрос.', 'last-system-prompt.txt has not been created yet. Enable saving and send a request.'));
-    }
-    return shell.openPath(file);
-  });
-  handle('bridge:open-docs', () => shell.openExternal('https://github.com/xroneyaa/AGAVA#readme'));
+  handle('bridge:patterns-update', (...args) => noPatternArgs(args, () => launcherPatterns.update()));
+  handle('bridge:patterns-reset', (...args) => noPatternArgs(args, () => launcherPatterns.reset()));
+
   await window.loadFile(path.join(__dirname, 'index.html'));
-  if (integrationAutoUpdate && watchdog) {
-    watchdog.start();
-    setImmediate(() => { try { watchdog.pollNow(); } catch { /* Poll errors are reported to the UI. */ } });
-  }
-}).catch(() => {
-  dialog.showErrorBox('AGAVA', 'The manager could not start. Your saved profiles and Antigravity installation were not changed.');
+}).catch((error) => {
+  log('error', 'launcher_start_failed', { error: String(error?.message || error) });
+  dialog.showErrorBox('AGAVA', 'The launcher could not start. Your saved profiles and Antigravity installation were not changed.');
   app.quit();
 });
 
-app.on('before-quit', () => {
-  if (watchdog) watchdog.stop();
-  if (relayManager) void relayManager.close();
-});
 app.on('window-all-closed', () => app.quit());

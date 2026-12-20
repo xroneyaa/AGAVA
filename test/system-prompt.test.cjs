@@ -175,7 +175,7 @@ test('replace mode merges multiple system/developer messages and works on Respon
   assert.equal(replacedXml.messages[0].role, 'system');
   assert.equal(replacedXml.messages[0].content.includes('Old identity'), false);
   assert.equal(replacedXml.messages[0].content.includes('Old rules'), false);
-  assert.equal(replacedXml.messages[0].content.includes('Old style'), false);
+  assert.equal(replacedXml.messages[0].content.includes('<communication_style>Old style</communication_style>'), true);
   assert.ok(replacedXml.messages[0].content.startsWith(OPENCODE_SYSTEM_PROMPT));
   assert.ok(replacedXml.messages[0].content.includes('Antigravity formatting:'));
   assert.ok(replacedXml.messages[0].content.includes('<artifacts>Keep artifacts</artifacts>'));
@@ -251,7 +251,7 @@ test('capture errors are swallowed inside try/catch and never break request proc
     captureFile: '\0invalid\0path',
   });
   assert.equal(result.messages[0].content, 'msg\n\nExtra');
-  assert.deepEqual(MODES, ['append', 'replace']);
+  assert.deepEqual(MODES, ['append', 'prepend', 'replace']);
   assert.ok(OPENCODE_SYSTEM_PROMPT.length > 50);
   const defaults = normalizeSystemPromptSettings();
   assert.equal(defaults.enabled, false);
@@ -321,7 +321,7 @@ test('system prompt presets, enabled toggle, and Anthropic payload rewriting wor
   assert.ok(replaced.system[0].text.includes('Antigravity formatting:'));
   assert.ok(replaced.system[0].text.includes('<workspace>/repo</workspace>'));
   assert.equal(replaced.system[0].text.includes('Old Anthropic identity'), false);
-  assert.equal(replaced.system[0].text.includes('Old style'), false);
+  assert.equal(replaced.system[0].text.includes('<communication_style>Old style</communication_style>'), true);
   assert.deepEqual(replaced.system[0].cache_control, { type: 'ephemeral' });
   assert.deepEqual(replaced.messages, anthropic.messages);
   assert.deepEqual(replaced.tools, anthropic.tools);
@@ -564,7 +564,7 @@ test('XML replace strips only behavioral tags case-insensitively, preserves the 
   assert.ok(system.includes('KaTeX only for mathematical formulas'));
   assert.equal(system.includes('Old identity'), false);
   assert.equal(system.includes('Old guidelines'), false);
-  assert.equal(system.includes('Old communication style'), false);
+  assert.equal(system.includes('<COMMUNICATION_STYLE>Old communication style</COMMUNICATION_STYLE>'), true);
   for (const block of ['<artifacts>Keep artifacts block</artifacts>', '<conversation_transcript>Keep transcript guidance</conversation_transcript>',
     '<slash_commands>Keep slash commands</slash_commands>', '<messaging>Keep messaging</messaging>', '<subagents>Keep subagents</subagents>',
     '<skills>Keep skills</skills>', '<featured_plugins>Keep plugins</featured_plugins>', '<user_information>OS: Windows</user_information>',

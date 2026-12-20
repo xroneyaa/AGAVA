@@ -133,26 +133,26 @@ test('optional OpenCode compatibility profile materializes client headers and ca
   assert.throws(() => store.save({ ...saved, spoofOpenCode: 'yes' }), /OpenCode compatibility profile/);
 });
 
-test('optional client-state compatibility normalization is stored, projected, and toggled without changing credentials', t => {
+test('deprecated client-state normalization is safely ignored, including malformed legacy values', t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-compat-normalize-test-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const storage = mockStorage();
   const store = new ConfigStore(storage, directory);
   const input = { name: 'Normalize gateway', baseUrl: 'https://example.com/v1', models: [{ model: 'test-model' }] };
   let saved = store.save({ ...input, normalizeCompatState: true })[0];
-  assert.equal(saved.normalizeCompatState, true);
+  assert.equal(saved.normalizeCompatState, false);
   assert.equal(saved.spoofOpenCode, false);
   let resolved = store.resolvedModels()[0];
-  assert.equal(resolved.normalizeCompatState, true);
+  assert.equal(Object.hasOwn(resolved, 'normalizeCompatState'), false);
   assert.equal(Object.keys(resolved.headers).some(k => k.toLowerCase() === 'user-agent'), false);
   const blob = store.read().profiles[0].credentials;
   saved = store.save({ ...saved, name: 'Edited' })[0];
-  assert.equal(saved.normalizeCompatState, true);
+  assert.equal(saved.normalizeCompatState, false);
   assert.equal(store.read().profiles[0].credentials, blob);
   saved = store.save({ ...saved, normalizeCompatState: false })[0];
   assert.equal(saved.normalizeCompatState, false);
-  assert.equal(store.resolvedModels()[0].normalizeCompatState, false);
-  assert.throws(() => store.save({ ...saved, normalizeCompatState: 'yes' }), /Client state compatibility normalization/);
+  assert.equal(Object.hasOwn(store.resolvedModels()[0], 'normalizeCompatState'), false);
+  assert.equal(store.save({ ...saved, normalizeCompatState: 'yes' })[0].normalizeCompatState, false);
 });
 
 
@@ -324,4 +324,28 @@ test('Anthropic API mode is saved, normalized from anthropic-messages, and proje
   assert.equal(store.resolvedModels()[0].apiMode, 'anthropic');
   assert.equal(store.resolvedModels()[0].apiKey, 'sk-ant-test');
   assert.throws(() => store.save({ ...saved, apiMode: 'unknown' }), /Invalid API mode/);
+});
+
+test('resolvedModel decrypts a single disabled model with profile settings for diagnostics', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-resolved-model-test-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const store = new ConfigStore(mockStorage(), directory);
+  const profile = store.save({ name: 'Disabled relay', baseUrl: 'https://example.com/v1/', apiMode: 'responses',
+    apiKey: 'single-model-secret', headers: { 'x-custom': 'value' }, enabled: false, spoofOpenCode: true,
+    relay: { enabled: true, proxyMode: 'direct' },
+    models: [{ model: 'disabled-model', enabled: false, earlyCompaction: true, compactionPercent: 80 }] })[0];
+  assert.equal(store.resolvedModels().length, 0);
+  const resolved = store.resolvedModel(profile.id, profile.models[0].id);
+  assert.equal(resolved.model, 'disabled-model');
+  assert.equal(resolved.apiKey, 'single-model-secret');
+  assert.equal(resolved.headers['x-custom'], 'value');
+  assert.equal(resolved.headers['User-Agent'], 'opencode/2.5.1');
+  assert.equal(resolved.baseUrl, 'https://example.com/v1');
+  assert.equal(resolved.apiMode, 'responses');
+  assert.equal(resolved.profileId, profile.id);
+  assert.equal(resolved.relay.enabled, true);
+  assert.equal(resolved.earlyCompaction, true);
+  assert.equal(resolved.compactionPercent, 80);
+  assert.throws(() => store.resolvedModel('missing', profile.models[0].id), /Save the model first/);
+  assert.throws(() => store.resolvedModel(profile.id, 'missing'), /Save the model first/);
 });

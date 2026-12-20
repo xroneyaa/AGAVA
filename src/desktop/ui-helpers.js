@@ -9,20 +9,21 @@
   const MODEL_FIELDS = Object.freeze(['model', 'label', 'contextWindow', 'maxOutputTokens', 'reasoningEffort',
     'tokenParameter', 'supportsImages', 'enabled', 'parameterMode', 'temperature', 'topP', 'presetId', 'earlyCompaction', 'compactionPercent']);
   const GENERIC_MODEL = Object.freeze({ model: '', label: '', contextWindow: 32768, maxOutputTokens: 4096,
-    reasoningEffort: '', tokenParameter: 'auto', supportsImages: false, enabled: true, parameterMode: 'auto', earlyCompaction: false, compactionPercent: 70 });
+    reasoningEffort: '', tokenParameter: 'auto', supportsImages: false, enabled: true, parameterMode: 'auto', earlyCompaction: false, compactionPercent: 80 });
   const RELAY_DEFAULTS = Object.freeze({ enabled: false, proxyMode: 'direct', proxyUrl: '',
     forceStream: false, filterPlaceholders: false, timeoutMs: 180000 });
   const BYPASS_DEFAULTS = Object.freeze({ proxyEnabled: false, proxyMode: 'custom', proxyUrl: '',
     injectChildProxyEnv: false, strictProxyNoFallback: false });
-  const THEMES = Object.freeze(['purple', 'green', 'blue']);
-  const normalizeTheme = value => THEMES.includes(value) ? value : 'purple';
+  const THEMES = Object.freeze(['auto', 'purple', 'green', 'blue']);
+  const normalizeTheme = value => THEMES.includes(value) ? value : 'auto';
   const API_MODES = Object.freeze(['chat', 'responses', 'anthropic']);
-  const SYSTEM_PROMPT_MODES = Object.freeze(['append', 'replace']);
+  const SYSTEM_PROMPT_MODES = Object.freeze(['append', 'prepend', 'replace']);
   const SYSTEM_PROMPT_PRESETS = Object.freeze(['uncensored', 'opencode', 'minimal', 'surgical-debugger', 'reverse-debug', 'autonomous', 'architect', 'custom']);
+  const PROFILE_PROMPT_PRESETS = Object.freeze(['inherit', ...SYSTEM_PROMPT_PRESETS]);
   const SYSTEM_PROMPT_DEFAULTS = Object.freeze({
     systemPromptEnabled: false,
     systemPromptMode: 'append',
-    systemPromptPreset: 'custom',
+    systemPromptPreset: 'inherit',
     systemPromptText: '',
     preserveIdeBase: true,
     preserveIdeContext: true,
@@ -160,13 +161,14 @@
   });
   const normalizeSystemPromptMode = value => value === 'off' ? 'append' : SYSTEM_PROMPT_MODES.includes(value) ? value : 'append';
   const normalizeSystemPromptPreset = value => value === 'debugger' ? 'surgical-debugger' : SYSTEM_PROMPT_PRESETS.includes(value) ? value : 'custom';
+  const normalizeProfilePromptPreset = value => value === 'inherit' ? 'inherit' : (value === undefined ? 'inherit' : normalizeSystemPromptPreset(value));
   const systemPromptPresetText = value => SYSTEM_PROMPT_PRESET_TEXTS[normalizeSystemPromptPreset(value)] || '';
   function systemPromptInput(source) {
     const rawMode = source?.systemPromptMode;
     const enabled = source?.systemPromptEnabled !== undefined
       ? source.systemPromptEnabled === true && rawMode !== 'off'
       : rawMode === 'append' || rawMode === 'replace';
-    const preset = normalizeSystemPromptPreset(source?.systemPromptPreset);
+    const preset = normalizeProfilePromptPreset(source?.systemPromptPreset);
     const rawPreserve = source?.preserveIdeBase !== undefined ? source.preserveIdeBase
       : source?.preserveIdeContext !== undefined ? source.preserveIdeContext
         : source?.preserveIdeToolsPrompt !== undefined ? source.preserveIdeToolsPrompt : true;
@@ -273,7 +275,6 @@
   function profileInput(source, changes = {}) {
     return { ...project(source, ['id', 'revision', 'name', 'baseUrl', 'apiMode', 'enabled', 'timeoutMs']),
       spoofOpenCode: source?.spoofOpenCode === true,
-      normalizeCompatState: source?.normalizeCompatState === true,
       ...systemPromptInput(source),
       models: (source.models || []).map(model => modelInput(model)), relay: relayInput(source.relay), ...changes };
   }
@@ -281,7 +282,6 @@
     const relay = relayInput(source.relay);
     return { ...project(source, ['name', 'baseUrl', 'apiMode', 'enabled', 'timeoutMs']),
       spoofOpenCode: source?.spoofOpenCode === true,
-      normalizeCompatState: source?.normalizeCompatState === true,
       ...systemPromptInput(source),
       models: (source.models || []).map(model => modelInput(model, false)),
       relay: { ...relay, proxyUrl: redactProxyUrl(relay.proxyUrl) } };
@@ -334,7 +334,7 @@
     if (!input.models?.length) errors.push('modelsRequired');
     for (const model of input.models || []) {
       if (model.earlyCompaction !== undefined && typeof model.earlyCompaction !== 'boolean') errors.push('earlyCompactionInvalid');
-      const percent = model.compactionPercent ?? 70;
+      const percent = model.compactionPercent ?? 80;
       if (!Number.isInteger(percent) || percent < 50 || percent > 95) errors.push('compactionPercentInvalid');
       if (model.earlyCompaction === true && Math.max(4096, Math.floor(model.contextWindow * percent / 100)) <= model.maxOutputTokens) errors.push('compactionBudgetInvalid');
       if (!String(model.model || '').trim() || model.model.length > 300 || /[\x00-\x1f\x7f]/.test(model.model)) errors.push('modelRequired');
@@ -350,7 +350,7 @@
     if (input.apiMode !== undefined && !API_MODES.includes(input.apiMode)) errors.push('apiModeInvalid');
     if (input.systemPromptEnabled !== undefined && typeof input.systemPromptEnabled !== 'boolean') errors.push('systemPromptInvalid');
     if (input.systemPromptMode !== undefined && !SYSTEM_PROMPT_MODES.includes(input.systemPromptMode)) errors.push('systemPromptInvalid');
-    if (input.systemPromptPreset !== undefined && !SYSTEM_PROMPT_PRESETS.includes(input.systemPromptPreset)) errors.push('systemPromptInvalid');
+    if (input.systemPromptPreset !== undefined && !PROFILE_PROMPT_PRESETS.includes(input.systemPromptPreset)) errors.push('systemPromptInvalid');
     if (input.systemPromptText !== undefined && (typeof input.systemPromptText !== 'string' || input.systemPromptText.length > 200000)) errors.push('systemPromptInvalid');
     const preserveFields = ['preserveIdeBase', 'preserveIdeContext', 'preserveIdeToolsPrompt'];
     for (const key of preserveFields) {
@@ -372,11 +372,11 @@
         category: String(check.category || '').slice(0, 100), message: String(check.message || '').slice(0, 2000),
       })) };
   }
-  return { MODEL_FIELDS, GENERIC_MODEL, RELAY_DEFAULTS, BYPASS_DEFAULTS, THEMES, normalizeTheme, API_MODES,
-    SYSTEM_PROMPT_MODES, SYSTEM_PROMPT_PRESETS, SYSTEM_PROMPT_DEFAULTS, UNCENSORED_SYSTEM_PROMPT,
+  return { MODEL_FIELDS, GENERIC_MODEL, RELAY_DEFAULTS, BYPASS_DEFAULTS, API_MODES,
+    SYSTEM_PROMPT_MODES, SYSTEM_PROMPT_PRESETS, PROFILE_PROMPT_PRESETS, SYSTEM_PROMPT_DEFAULTS, UNCENSORED_SYSTEM_PROMPT,
     OPENCODE_SYSTEM_PROMPT, MINIMAL_SYSTEM_PROMPT, SURGICAL_DEBUGGER_SYSTEM_PROMPT, REVERSE_DEBUG_SYSTEM_PROMPT,
     AUTONOMOUS_SYSTEM_PROMPT, ARCHITECT_SYSTEM_PROMPT, DEBUGGER_SYSTEM_PROMPT, SYSTEM_PROMPT_PRESET_TEXTS,
-    normalizeSystemPromptMode, normalizeSystemPromptPreset, systemPromptPresetText, systemPromptInput,
+    normalizeSystemPromptMode, normalizeSystemPromptPreset, normalizeProfilePromptPreset, systemPromptPresetText, systemPromptInput,
     modelInput, modelValues, relayInput,
     redactProxyUrl, normalizeBypassProxyUrl, validateRelayProxyUrl, bypassInput, validateBypass, validateValidationUrl,
     profileInput, presetProfile, normalizeDiscovered, visibleModels, optionalNumber, validateDraft, reportView };

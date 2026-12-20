@@ -1,6 +1,6 @@
 {
   "name": "agava",
-  "version": "1.2.1",
+  "version": "2.0.0",
   "description": "AGAVA - Antigravity Gateway for API Virtualization & Access: local relay, presets and diagnostics for OpenAI-compatible models in Antigravity.",
   "author": "xroneyaa",
   "license": "MIT",
@@ -13,7 +13,7 @@
   "homepage": "https://github.com/xroneyaa/AGAVA#readme",
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/*.test.cjs",
+    "test": "node --require ./test/setup-env.cjs --test test/*.test.cjs",
     "check": "node scripts/check.cjs",
     "stage": "node scripts/stage.cjs",
     "build:win": "electron-builder --win portable --x64",
@@ -42,7 +42,7 @@
     "win": {
       "target": "portable",
       "icon": "src/desktop/assets/icon.ico",
-      "signAndEditExecutable": false
+      "signExecutable": false
     },
     "portable": {
       "artifactName": "AGAVA-${version}-windows-x64.exe"

@@ -3,7 +3,7 @@
 const path = require('node:path');
 const { startRelay, RelayError, normalizeRelaySettings, normalizeUpstream } = require('./relay.cjs');
 const { normalizeSystemPromptSettings } = require('./system-prompt.cjs');
-const { readBypassConfig } = require('./config.cjs');
+const { readBypassConfig, readGlobalSettingsConfig } = require('./config.cjs');
 
 function profileId(profile) {
   const id = profile?.profileId || profile?.id;
@@ -64,7 +64,32 @@ class RelayManager {
     return normalizeRelaySettings({ ...this.settings, ...(profile.relay || {}) });
   }
 
+  globalSystemPrompt() {
+    try {
+      return this.directory ? readGlobalSettingsConfig(this.directory).systemPrompt : null;
+    } catch { return null; }
+  }
+
   systemPromptSettings(profile) {
+    const inherit = profile?.systemPromptPreset === 'inherit';
+    if (inherit) {
+      const global = this.globalSystemPrompt();
+      const base = global || { enabled: false, mode: 'replace', preset: 'opencode', text: '', preserveIdeBase: true, modelRules: [] };
+      if (profile?.systemPromptEnabled === false) {
+        return normalizeSystemPromptSettings({ ...base, enabled: false, directory: this.directory });
+      }
+      return normalizeSystemPromptSettings({
+        enabled: base.enabled === true,
+        mode: base.mode,
+        preset: base.preset === 'inherit' ? 'opencode' : base.preset,
+        text: base.text,
+        preserveIdeBase: base.preserveIdeBase,
+        capture: profile?.captureSystemPrompt === true || base.capture === true,
+        modelRules: Array.isArray(base.modelRules) ? base.modelRules.filter(rule => rule && (!rule.target || rule.target === 'any' || rule.target === 'custom')) : [],
+        modelRulesScope: 'custom',
+        directory: this.directory,
+      });
+    }
     return normalizeSystemPromptSettings({
       enabled: profile?.systemPromptEnabled,
       mode: profile?.systemPromptMode,
@@ -74,6 +99,7 @@ class RelayManager {
       preserveIdeContext: profile?.preserveIdeContext,
       preserveIdeToolsPrompt: profile?.preserveIdeToolsPrompt,
       capture: profile?.captureSystemPrompt,
+      modelRules: Array.isArray(profile?.systemPromptModelRules) ? profile.systemPromptModelRules : [],
       directory: this.directory,
     });
   }
@@ -90,15 +116,16 @@ class RelayManager {
     });
   }
 
-  async ensure(input) {
+  async ensure(input, options = {}) {
     const id = profileId(input);
+    const allowDisabled = options?.allowDisabled === true;
     return this.serial(id, async () => {
       if (this.closed) throw new RelayError('closed', 503);
       let relay;
       try {
         const profile = await this.source(input);
-        const options = this.routeSettings(profile);
-        if (!options.enabled || profile.enabled === false) {
+        const route = this.routeSettings(profile);
+        if (!route.enabled || (profile.enabled === false && !allowDisabled)) {
           const current = this.relays.get(id);
           this.relays.delete(id);
           await current?.relay.close();
@@ -111,16 +138,16 @@ class RelayManager {
         this.relays.delete(id);
         await current?.relay.close();
         const apiMode = profile?.apiMode === 'anthropic' ? 'anthropic' : profile?.apiMode === 'responses' ? 'responses' : 'chat';
-        relay = await startRelay({ upstreamBaseUrl: profile.baseUrl, apiMode, settings: options,
+        relay = await startRelay({ upstreamBaseUrl: profile.baseUrl, apiMode, settings: route,
           systemPrompt: this.systemPromptSettings(profile),
-          globalProxy: options.proxyMode === 'global' ? this.globalBypass() : null,
+          globalProxy: route.proxyMode === 'global' ? this.globalBypass() : null,
           diagnostics: this.directory ? { directory: path.join(this.directory, 'diagnostics'), profileId: id } : undefined,
           credentials: async () => {
           if (this.closed) throw new RelayError('closed', 503);
           // Revalidate before unsealing any credential. Changing a profile URL
           // must never send its new credentials to an old server/destination.
           const latest = await this.source(profile);
-          if (latest.enabled === false || !this.routeSettings(latest).enabled || this.signature(latest) !== signature) {
+          if ((latest.enabled === false && !allowDisabled) || !this.routeSettings(latest).enabled || this.signature(latest) !== signature) {
             throw new RelayError('profile_unavailable', 503);
           }
           let secrets;
@@ -129,13 +156,13 @@ class RelayManager {
           // Async decryption/loaders may yield while the user changes the
           // destination. Recheck after loading to prevent credential migration.
           const afterCredentials = await this.source(profile);
-          if (afterCredentials.enabled === false || !this.routeSettings(afterCredentials).enabled || this.signature(afterCredentials) !== signature) {
+          if ((afterCredentials.enabled === false && !allowDisabled) || !this.routeSettings(afterCredentials).enabled || this.signature(afterCredentials) !== signature) {
             throw new RelayError('profile_unavailable', 503);
           }
           return secrets;
         } });
         if (this.closed) { await relay.close(); throw new RelayError('closed', 503); }
-        this.relays.set(id, { relay, signature, settings: options });
+        this.relays.set(id, { relay, signature, settings: route });
         this.errors.delete(id);
         return { baseUrl: relay.url };
       } catch (error) {

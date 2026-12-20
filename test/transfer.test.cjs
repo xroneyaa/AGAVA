@@ -102,7 +102,7 @@ test('import copies profiles with new identities, empty keys and safe settings w
   assert.notEqual(copy.models[0].id, before.models[0].id);
   assert.equal(copy.models[0].slot, 401);
   assert.equal(copy.spoofOpenCode, true);
-  assert.equal(copy.normalizeCompatState, true);
+  assert.equal(copy.normalizeCompatState, false);
   assert.equal(copy.keyHint, '');
   assert.deepEqual(store.unseal(copy), { apiKey: '', headers: { 'User-Agent': 'opencode/2.5.1' } });
   assert.equal(copy.models[0].temperature, 0);

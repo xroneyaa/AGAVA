@@ -49,6 +49,65 @@ test('ASAR rewrite is readable by Electron tooling and preserves unpacked files'
   assert.equal(sha256(f.archive), original);
 });
 
+test('injected meta.cjs and bootstrap.cjs load safely without AGAVA package.json or reading Antigravity manifest', async t => {
+  const f = await fixture(t, '2.41.1');
+  const plan = prepare(f.install, { stageRoot: path.join(f.root, 'stage') });
+  apply(plan.directory, { runningCheck: () => false });
+  const extracted = path.join(f.root, 'extracted-app');
+  f.asar.extractAll(f.archive, extracted);
+  // Put an unrelated Antigravity-like package.json at dist/package.json (where ../../package.json resolves).
+  fs.writeFileSync(path.join(extracted, 'dist', 'package.json'), JSON.stringify({ name: 'antigravity', version: '2.41.1' }));
+  const probe = path.join(f.root, 'probe-meta.cjs');
+  fs.writeFileSync(probe, `
+'use strict';
+const Module = require('node:module');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const origLoad = Module._load;
+Module._load = function (request, parent, isMain) {
+  if (request === 'electron') {
+    return { app: { isReady: () => true, whenReady: async () => {}, once: () => {}, getPath: () => process.env.AGAVA_DATA_DIR }, safeStorage: { isEncryptionAvailable: () => false } };
+  }
+  return origLoad.apply(this, arguments);
+};
+const root = ${JSON.stringify(extracted)};
+const meta = require(path.join(root, 'dist', 'openai-bridge', 'core', 'meta.cjs'));
+assert.equal(meta.APP_NAME, 'AGAVA');
+assert.equal(meta.RUNTIME_VERSION, '2.0.0');
+assert.notEqual(meta.RUNTIME_VERSION, '2.41.1');
+const bootstrap = require(path.join(root, 'dist', 'openai-bridge', 'bootstrap.cjs'));
+assert.equal(typeof bootstrap.beforeStart, 'function');
+assert.equal(typeof bootstrap.childEnv, 'function');
+console.log('META_BOOTSTRAP_OK');
+`);
+  const env = { ...process.env, AGAVA_DATA_DIR: path.join(f.root, 'data') };
+  const output = execFileSync(process.execPath, [probe], { env, encoding: 'utf8' });
+  assert.match(output, /META_BOOTSTRAP_OK/);
+  // Also verify without any dist/package.json at all (exact patched app.asar layout).
+  fs.unlinkSync(path.join(extracted, 'dist', 'package.json'));
+  const outputMissing = execFileSync(process.execPath, [probe], { env, encoding: 'utf8' });
+  assert.match(outputMissing, /META_BOOTSTRAP_OK/);
+});
+
+test('prepare embeds custom patterns document and records patternSource in plan and receipt', async t => {
+  const f = await fixture(t, '2.41.1');
+  const patternsModule = require('../src/core/patterns.cjs');
+  const custom = { ...structuredClone(patternsModule.loadEmbeddedPatterns()), version: '2.0.77' };
+  const plan = prepare(f.install, {
+    stageRoot: path.join(f.root, 'stage'),
+    patterns: custom,
+    patternSource: { mode: 'file', version: '2.0.77', fileName: 'custom.json', filePath: 'C:\\custom.json' },
+  });
+  assert.equal(plan.patternSource.mode, 'file');
+  assert.equal(plan.patternSource.version, '2.0.77');
+  const staged = parseArchive(path.join(plan.directory, 'app.asar'));
+  const embedded = JSON.parse(readEntry(staged, 'dist/openai-bridge/core/patterns.json').toString('utf8'));
+  assert.equal(embedded.version, '2.0.77');
+  const receipt = apply(plan.directory, { runningCheck: () => false });
+  assert.equal(receipt.patternSource.mode, 'file');
+  assert.equal(receipt.patternSource.version, '2.0.77');
+});
+
 test('Antigravity 2.41.1 layout is verified while untested versions require CAUTION confirmation', async t => {
   const supported = await fixture(t, '2.41.1');
   assert.equal(inspect(supported.install).supported, true);
@@ -164,7 +223,7 @@ test('restore refuses to overwrite external application modifications', async t 
   assert.equal(sha256(f.archive), changed);
 });
 
-for (const legacy of ['0.1.0', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.1.7', '0.1.8', '0.2.0', '1.0.0']) test(`a ${legacy} installation prepares its update from a checksum-verified original backup`, async t => {
+for (const legacy of ['0.1.0', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.1.7', '0.1.8', '0.2.0', '1.0.0', '1.1.0', '1.2.1']) test(`a ${legacy} installation prepares its update from a checksum-verified original backup`, async t => {
   const f = await fixture(t);
   const originalSha = sha256(f.archive);
   const legacyDirectory = path.join(f.install, 'resources', `openai-bridge-backup-${originalSha.slice(0, 16)}`);
@@ -197,7 +256,10 @@ for (const legacy of ['0.1.0', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.1.7', '0.1
   const receipt = apply(plan.directory, { runningCheck: () => false });
   assert.equal(inspect(f.install).bridgeVersion, RUNTIME_VERSION);
   assert.equal(receipt.sourceSha256, originalSha);
-  assert.throws(() => prepare(f.install, { stageRoot: path.join(f.root, 'stage') }), /current bridge runtime/);
+  // Clean original backup is present, so the same runtime can be re-patched safely from it.
+  const repatch = prepare(f.install, { stageRoot: path.join(f.root, 'stage') });
+  assert.equal(repatch.sourceSha256, originalSha);
+  assert.equal(repatch.upgradeFrom, RUNTIME_VERSION);
 });
 
 for (const legacy of ['0.1.7','0.1.8']) test(`a ${legacy} installation upgrades atomically without removing the bridge first`, async t => {
@@ -228,4 +290,54 @@ test('an update racing with application startup preserves the previous runtime a
   assert.throws(()=>apply(plan.directory,{runningCheck:()=>++calls>1}),/started during installation/);
   assert.equal(sha256(f.archive),original);
   assert.ok(fs.existsSync(path.join(f.install,'resources',`openai-bridge-backup-${original.slice(0,16)}`,'receipt.json')));
+});
+
+test('re-patch on an already patched installation builds from the clean backup without double injection and preserves restore', async t => {
+  const f = await fixture(t);
+  const original = sha256(f.archive);
+  const firstPlan = prepare(f.install, { stageRoot: path.join(f.root, 'stage') });
+  apply(firstPlan.directory, { runningCheck: () => false });
+  const firstState = inspect(f.install);
+  assert.equal(firstState.state, 'current');
+  assert.equal(firstState.canRepatch, true);
+  const backupDir = firstState.backupChain[0].directory;
+  const backupFile = path.join(backupDir, 'app.asar');
+  const backupBefore = sha256(backupFile);
+  const receiptBefore = fs.readFileSync(path.join(backupDir, 'receipt.json'), 'utf8');
+
+  // Second prepare + apply strictly from the verified clean original backup.
+  const secondPlan = prepare(f.install, { stageRoot: path.join(f.root, 'stage') });
+  assert.equal(secondPlan.sourceSha256, original);
+  assert.equal(secondPlan.upgradeFrom, RUNTIME_VERSION);
+  const secondReceipt = apply(secondPlan.directory, { runningCheck: () => false });
+  assert.equal(secondReceipt.sourceSha256, original);
+  assert.equal(sha256(backupFile), backupBefore, 'clean original backup must never be overwritten');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(backupDir, 'receipt.json'), 'utf8')).sourceSha256, original);
+
+  // No double injection in languageServer.js and only one patched runtime tree.
+  const patchedArchive = parseArchive(f.archive);
+  const ls = readEntry(patchedArchive, 'dist/languageServer.js').toString('utf8');
+  assert.equal((ls.match(/antigravity-openai-bridge:/g) || []).length, 1);
+  assert.equal((ls.match(/require\('\.\/openai-bridge\/bootstrap\.cjs'\)\.beforeStart\(\)/g) || []).length, 1);
+  assert.equal((ls.match(/require\('\.\/openai-bridge\/bootstrap\.cjs'\)\.childEnv\(\)/g) || []).length, 1);
+  assert.equal(inspect(f.install).state, 'current');
+  assert.equal(inspect(f.install).canRepatch, true);
+
+  // Restore after re-patch still returns the original clean archive.
+  restore(f.install, { runningCheck: () => false });
+  assert.equal(sha256(f.archive), original);
+  assert.equal(inspect(f.install).state, 'notInstalled');
+});
+
+test('patched installation without a valid clean backup blocks re-patch with a clear message', async t => {
+  const f = await fixture(t);
+  const firstPlan = prepare(f.install, { stageRoot: path.join(f.root, 'stage') });
+  apply(firstPlan.directory, { runningCheck: () => false });
+  const info = inspect(f.install);
+  const backupDir = info.backupChain[0].directory;
+  fs.appendFileSync(path.join(backupDir, 'app.asar'), 'tampered');
+  const tampered = inspect(f.install);
+  assert.equal(tampered.state, 'current');
+  assert.equal(tampered.canRepatch, false);
+  assert.throws(() => prepare(f.install, { stageRoot: path.join(f.root, 'stage') }), /verified clean original backup|restore the original/i);
 });

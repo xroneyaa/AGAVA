@@ -41,7 +41,7 @@ test('early compaction is opt-in and leaves the complete default checkpoint conf
   assert.deepEqual(entryFor({ ...example, earlyCompaction: false }), normal);
   assert.deepEqual(entryFor({ ...example, earlyCompaction: 'true' }), normal);
   const early = entryFor({ ...example, earlyCompaction: true });
-  assert.deepEqual(checkpoint(early), { ...expected, max_token_limit: '350000', use_model_reported_token_count: false });
+  assert.deepEqual(checkpoint(early), { ...expected, max_token_limit: '400000', use_model_reported_token_count: false });
   assert.equal(early.maxTokens, 500000);
   assert.equal(early.maxOutputTokens, 128000);
 });
@@ -78,6 +78,19 @@ test('opt-in checkpoint metadata is isolated by model and keeps original Google 
   assert.equal(checkpoint(result.models['bridge-default']).use_model_reported_token_count, true);
 });
 
+
+test('catalog slot remapping preserves Early compaction checkpoint metadata', () => {
+  const model = { ...example, id: 'guarded', slot: 400, earlyCompaction: true, compactionPercent: 80 };
+  const catalog = { models: { builtin: { model: 'MODEL_PLACEHOLDER_M400' } } };
+  const [assigned] = allocateCatalogSlots(catalog, [model]);
+  assert.notEqual(assigned.slot, model.slot);
+  const entry = mergeCatalog(catalog, [assigned]).models['bridge-guarded'];
+  assert.equal(entry.model, `MODEL_PLACEHOLDER_M${assigned.slot}`);
+  const budget = checkpoint(entry);
+  assert.equal(budget.checkpoint_model, entry.model);
+  assert.equal(budget.max_token_limit, '400000');
+  assert.equal(budget.use_model_reported_token_count, false);
+});
 test('early compaction never changes upstream Chat/Responses payloads, history, output or reasoning settings', () => {
   const body = { contents: [
     { role: 'user', parts: [{ text: 'Read the file.' }] },
@@ -144,8 +157,8 @@ test('legacy configs read as opt-out without migration or revision changes', t =
   const bytes = fs.readFileSync(store.file);
   const before = store.list()[0];
   assert.equal(before.models[0].earlyCompaction, false);
-  assert.equal(before.models[0].compactionPercent, 70);
-  assert.equal(store.resolvedModels()[0].compactionPercent, 70);
+  assert.equal(before.models[0].compactionPercent, 80);
+  assert.equal(store.resolvedModels()[0].compactionPercent, 80);
   assert.equal(store.resolvedModels()[0].earlyCompaction, false);
   assert.equal(store.list()[0].revision, before.revision);
   assert.deepEqual(fs.readFileSync(store.file), bytes);
@@ -191,7 +204,7 @@ test('compaction percentage accepts only whole 50–95 values and enabled budget
   const store = fixture(t);
   let profile = store.save({ name: 'Slider', baseUrl: 'https://example.invalid/v1',
     models: [{ model: 'm', contextWindow: 64000, maxOutputTokens: 8000 }] })[0];
-  assert.equal(profile.models[0].compactionPercent, 70);
+  assert.equal(profile.models[0].compactionPercent, 80);
   for (const compactionPercent of [50, 70, 95]) {
     profile = store.save({ ...profile, models: [{ ...profile.models[0], earlyCompaction: true, compactionPercent }] })[0];
     assert.equal(store.resolvedModels()[0].compactionPercent, compactionPercent);

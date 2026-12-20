@@ -1,0 +1,179 @@
+{
+  "schemaVersion": 1,
+  "version": "2.0.0",
+  "updatedAt": "2026-12-20T00:00:00.000Z",
+  "sourceUrl": "https://raw.githubusercontent.com/xroneyaa/AGAVA/main/patterns.json",
+  "antigravity": {
+    "supportedVersions": ["2.39.0", "2.41.1"],
+    "manifestName": "antigravity"
+  },
+  "appAsar": {
+    "packageJson": "package.json",
+    "anchors": [
+      {
+        "id": "start-language-server",
+        "file": "dist/languageServer.js",
+        "type": "literal",
+        "value": "async function startLanguageServer(port, csrf, options = {}) {",
+        "expect": 1
+      },
+      {
+        "id": "login-shell-env",
+        "file": "dist/languageServer.js",
+        "type": "literal",
+        "value": "const env = { ...process.env, ...loginShellEnv };",
+        "expect": 1
+      },
+      {
+        "id": "ls-cloud-code-endpoint",
+        "file": "dist/lsDefaults.js",
+        "type": "regex",
+        "value": "exports\\.LS_CLOUD_CODE_ENDPOINT\\s*=\\s*'https://daily-cloudcode-pa\\.googleapis\\.com'",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "ls-api-server-url",
+        "file": "dist/lsDefaults.js",
+        "type": "regex",
+        "value": "exports\\.LS_API_SERVER_URL\\s*=\\s*'https://generativelanguage\\.googleapis\\.com'",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-web-contents-helper",
+        "file": "dist/utils.js",
+        "type": "regex",
+        "value": "function\\s+getHubWebContents\\s*\\(",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "keybindings-before-input",
+        "file": "dist/keybindings.js",
+        "type": "regex",
+        "value": "hubContents\\?\\.on\\(['\"]before-input-event['\"]",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "menu-accelerator",
+        "file": "dist/menu.js",
+        "type": "regex",
+        "value": "accelerator\\s*:\\s*['\"]CmdOrCtrl\\+Shift\\+N['\"]",
+        "flags": "g",
+        "expect": 1
+      }
+    ]
+  },
+  "endpoints": {
+    "cloudOrigin": "https://daily-cloudcode-pa.googleapis.com",
+    "genaiOrigin": "https://generativelanguage.googleapis.com",
+    "bridgePrefix": "/bridge/",
+    "uiTriggerPrefix": "/agava-ui/",
+    "hubLoopback": "^https?://(?:127\\.0\\.0\\.1|localhost|\\[::1\\])(?::\\d+)?(?:/|$)",
+    "hubPatterns": [
+      "http://127\\.0\\.0\\.1:\\d+/",
+      "vscode-file://vscode-app",
+      "antigravity"
+    ]
+  },
+  "ui": {
+    "sidebar": {
+      "rootSelector": "[role=\"navigation\"][aria-label=\"Sidebar\"], [role=\"navigation\"][aria-label]",
+      "rootClassHint": "bg-sidebar",
+      "scrollSelector": "[data-sidebar-scroll-container=\"true\"]",
+      "footerClassHint": "flex flex-col gap-px pt-2 px-2",
+      "settingsTestIds": ["settings-button"],
+      "settingsLabels": [
+        "settings",
+        "настройки",
+        "einstellungen",
+        "paramètres",
+        "parametres",
+        "configuración",
+        "configuracion",
+        "impostazioni",
+        "設定",
+        "设置",
+        "설정"
+      ],
+      "settingsI18nKey": "3802460563478851898",
+      "settingsSelector": "[data-testid=\"settings-button\"]",
+      "wslRowClassHint": "flex items-center min-w-0",
+      "buttonTestId": "agava-sidebar-button",
+      "fallbackHeightPx": 32,
+      "fallbackMarginPx": 8
+    },
+    "domPatterns": [
+      {
+        "id": "sidebar-settings-testid",
+        "regex": "data-testid[\"']?\\s*:\\s*[\"']settings-button[\"']",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "sidebar-footer-class",
+        "regex": "flex flex-col gap-px pt-2 px-2",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "sidebar-navigation-role",
+        "regex": "role[\"']?\\s*:\\s*[\"']navigation[\"']",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "sidebar-root-class",
+        "regex": "h-full w-full flex flex-col pb-2 bg-sidebar",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "settings-i18n-key",
+        "regex": "3802460563478851898",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "sidebar-scroll-container",
+        "regex": "ref:p,\\.\\.\\.\\(b\\?\\{\\[\"data-sidebar-scroll-container\"\\]:\"true\"\\}",
+        "flags": "g",
+        "expect": 1
+      }
+    ],
+    "candidateSignals": [
+      {
+        "id": "candidate-settings-testid",
+        "regex": "data-testid[\"']?\\s*:\\s*[\"'][^\"']*settings[^\"']*[\"']",
+        "flags": "g",
+        "files": ["hub"]
+      },
+      {
+        "id": "candidate-sidebar-footer",
+        "regex": "flex flex-col gap-[^\"'`]{0,24}pt-[^\"'`]{0,16}px-[^\"'`]{0,16}",
+        "flags": "g",
+        "files": ["hub"]
+      },
+      {
+        "id": "candidate-sidebar-role",
+        "regex": "role[\"']?\\s*:\\s*[\"']navigation[\"']",
+        "flags": "g",
+        "files": ["hub"]
+      },
+      {
+        "id": "candidate-settings-i18n",
+        "regex": "chrome\\.i18n\\.getMessage\\([\"']\\d+[\"']\\)",
+        "flags": "g",
+        "files": ["hub"]
+      },
+      {
+        "id": "candidate-app-asar-patch-anchors",
+        "regex": "async function startLanguageServer\\(|const env = \\{ \\.\\.\\.process\\.env, \\.\\.\\.loginShellEnv \\};|exports\\.LS_CLOUD_CODE_ENDPOINT\\s*=",
+        "flags": "g",
+        "files": ["appAsar"]
+      }
+    ]
+  }
+}

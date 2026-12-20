@@ -32,7 +32,8 @@ test('Google system prompt supports top-level and nested systemInstruction shape
   assert.match(text, /OpenCode style/);
   assert.match(text, /<artifacts>Keep artifacts<\/artifacts>/);
   assert.match(text, /<user_information>Keep user<\/user_information>/);
-  assert.doesNotMatch(text, /Old identity|Old guidelines|Old style/);
+  assert.doesNotMatch(text, /Old identity|Old guidelines/);
+  assert.match(text, /<communication_style>Old style<\/communication_style>/);
   assert.equal(nested.request.systemInstruction.role, 'system');
   assert.equal(nested.request.contents[0].parts[0].text, 'Hello');
   assert.equal(nested.request.generationConfig.temperature, 0.2);

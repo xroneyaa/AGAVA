@@ -5,9 +5,13 @@ const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const { normalizeProxyUrl, redactProxyUrl } = require('./net-proxy.cjs');
+const dataDirs = require('./data-dir.cjs');
 const { normalizeSystemPromptPreset, normalizeSystemPromptSettings, isKnownSystemPromptPreset } = require('./system-prompt.cjs');
 
-const CONFIG_DIR = path.join(os.homedir(), '.antigravity-openai-bridge');
+const CONFIG_DIR = dataDirs.dataDir();
+const RUNTIME_DIR = dataDirs.runtimeDir();
+const LOGS_DIR = dataDirs.logsDir();
+const BACKUPS_DIR = dataDirs.backupsDir();
 const EFFORTS = ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const MODEL_PRESETS = ['provider-default', 'fast', 'balanced', 'deep'];
 const API_MODES = ['chat', 'responses', 'anthropic'];
@@ -130,7 +134,7 @@ function validateModel(input, previous, slot) {
   const contextWindow = integer(input.contextWindow ?? 128000, 4096, 4000000, 'Context window');
   const maxOutputTokens = integer(input.maxOutputTokens ?? 8192, 256, Math.floor(contextWindow / 2), 'Output tokens');
   const earlyCompaction = boolean(input.earlyCompaction, previous?.earlyCompaction === true, 'Early compaction');
-  const compactionPercent = integer(input.compactionPercent === undefined ? previous?.compactionPercent ?? 70 : input.compactionPercent,
+  const compactionPercent = integer(input.compactionPercent === undefined ? previous?.compactionPercent ?? 80 : input.compactionPercent,
     50, 95, 'Compaction percent');
   if (earlyCompaction && Math.max(4096, Math.floor(contextWindow * compactionPercent / 100)) <= maxOutputTokens) {
     throw new Error('Early compaction budget must exceed maximum output tokens. Increase the percentage or lower the output budget.');
@@ -214,6 +218,147 @@ function readBypassConfig(directory = CONFIG_DIR) {
   }
 }
 
+const SYSTEM_PROMPT_RULE_LIMIT = 100;
+const GLOBAL_SETTINGS_DEFAULTS = Object.freeze({
+  debugLogging: false,
+  systemPrompt: Object.freeze({
+    enabled: false,
+    mode: 'replace',
+    preset: 'opencode',
+    text: '',
+    preserveIdeBase: true,
+    googleEnabled: false,
+    googleMode: 'replace',
+    googlePreset: 'opencode',
+    googleText: '',
+    googlePreserveIdeBase: true,
+    capture: false,
+    modelRules: Object.freeze([]),
+  }),
+});
+
+function validatePromptRule(rule, { tolerant = false } = {}) {
+  if (!rule || typeof rule !== 'object' || Array.isArray(rule)) {
+    if (tolerant) return null;
+    throw new Error('System prompt rule must be an object.');
+  }
+  const modelId = typeof rule.modelId === 'string' ? rule.modelId.trim() : '';
+  if (!modelId || modelId.length > 300 || /[\x00-\x1f\x7f]/.test(modelId)) {
+    if (tolerant) return null;
+    throw new Error('System prompt rule requires a valid model ID.');
+  }
+  const rawPreset = rule.preset === undefined ? 'custom' : rule.preset;
+  if (!isKnownSystemPromptPreset(rawPreset)) {
+    if (tolerant) return null;
+    throw new Error('Invalid system prompt preset in rule.');
+  }
+  const preset = normalizeSystemPromptPreset(rawPreset);
+  const text = typeof rule.text === 'string' ? rule.text : '';
+  if (text.length > 200000) {
+    if (tolerant) return null;
+    throw new Error('System prompt rule text is too long (maximum 200000 characters).');
+  }
+  const mode = rule.mode === undefined ? 'inherit' : (['inherit', 'append', 'prepend', 'replace'].includes(rule.mode) ? rule.mode : null);
+  if (!mode) {
+    if (tolerant) return null;
+    throw new Error('Invalid system prompt rule mode.');
+  }
+  const enabled = rule.enabled === undefined ? (preset !== 'inherit') : rule.enabled === true;
+  const target = ['custom', 'google', 'any'].includes(rule.target) ? rule.target : 'any';
+  return {
+    modelId,
+    enabled,
+    preset,
+    text,
+    mode,
+    target,
+    preserveIdeBase: rule.preserveIdeBase !== false,
+  };
+}
+
+function validateGlobalSystemPrompt(input = {}, { tolerant = false } = {}) {
+  const source = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  const rawEnabled = source.enabled !== undefined ? source.enabled : source.systemPromptEnabled;
+  const enabled = rawEnabled === undefined ? false : rawEnabled === true;
+  const rawMode = source.mode !== undefined ? source.mode : source.systemPromptMode;
+  const mode = ['replace', 'prepend', 'append', 'off'].includes(rawMode) ? (rawMode === 'off' ? 'replace' : rawMode) : 'replace';
+  const rawPreset = source.preset !== undefined ? source.preset : source.systemPromptPreset;
+  const preset = rawPreset === undefined ? 'opencode' : (isKnownSystemPromptPreset(rawPreset) && rawPreset !== 'inherit' ? normalizeSystemPromptPreset(rawPreset) : 'custom');
+  if (!tolerant && rawPreset !== undefined && (!isKnownSystemPromptPreset(rawPreset) || rawPreset === 'inherit')) throw new Error('Invalid global system prompt preset.');
+  const rawGooglePreset = source.googlePreset;
+  const googlePreset = rawGooglePreset === undefined ? 'opencode' : (isKnownSystemPromptPreset(rawGooglePreset) && rawGooglePreset !== 'inherit' ? normalizeSystemPromptPreset(rawGooglePreset) : 'opencode');
+  if (!tolerant && rawGooglePreset !== undefined && (!isKnownSystemPromptPreset(rawGooglePreset) || rawGooglePreset === 'inherit')) throw new Error('Invalid Google system prompt preset.');
+  const text = typeof source.text === 'string' ? source.text : (typeof source.systemPromptText === 'string' ? source.systemPromptText : '');
+  if (text.length > 200000) {
+    if (!tolerant) throw new Error('Global system prompt text is too long (maximum 200000 characters).');
+  }
+  const preserveIdeBase = source.preserveIdeBase !== false;
+  const googleEnabled = source.googleEnabled === undefined ? false : source.googleEnabled === true;
+  if (!tolerant && source.googleEnabled !== undefined && typeof source.googleEnabled !== 'boolean') throw new Error('Google prompt enabled setting must be a boolean.');
+  const rawGoogleMode = source.googleMode;
+  const googleMode = ['replace', 'prepend', 'append', 'off'].includes(rawGoogleMode) ? (rawGoogleMode === 'off' ? 'replace' : rawGoogleMode) : 'replace';
+  if (!tolerant && rawGoogleMode !== undefined && !['replace', 'prepend', 'append', 'off'].includes(rawGoogleMode)) throw new Error('Invalid Google system prompt mode.');
+  const googleText = typeof source.googleText === 'string' ? source.googleText : text;
+  if (googleText.length > 200000) {
+    if (!tolerant) throw new Error('Google system prompt text is too long (maximum 200000 characters).');
+  }
+  const googlePreserveIdeBase = source.googlePreserveIdeBase !== false;
+  const capture = source.capture === true || source.captureSystemPrompt === true;
+  const rawRules = Array.isArray(source.modelRules) ? source.modelRules : [];
+  const seen = new Set();
+  const modelRules = [];
+  for (const raw of rawRules.slice(0, SYSTEM_PROMPT_RULE_LIMIT)) {
+    const rule = validatePromptRule(raw, { tolerant });
+    if (!rule) continue;
+    const key = (rule.target || 'any') + ':' + rule.modelId.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    modelRules.push(rule);
+  }
+  return {
+    enabled,
+    mode,
+    preset,
+    text,
+    preserveIdeBase,
+    googleEnabled,
+    googleMode,
+    googlePreset,
+    googleText,
+    googlePreserveIdeBase,
+    capture,
+    modelRules,
+  };
+}
+
+function validateGlobalSettings(input, { tolerant = false } = {}) {
+  const raw = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  if (input !== undefined && (input === null || typeof input !== 'object' || Array.isArray(input)) && !tolerant) {
+    throw new Error('Global settings must be an object.');
+  }
+  let debugLogging = false;
+  if (raw.debugLogging !== undefined) {
+    if (typeof raw.debugLogging !== 'boolean') {
+      if (!tolerant) throw new Error('Debug logging setting must be a boolean.');
+    } else debugLogging = raw.debugLogging;
+  }
+  return {
+    debugLogging,
+    systemPrompt: validateGlobalSystemPrompt(raw.systemPrompt, { tolerant }),
+  };
+}
+
+function readGlobalSettingsConfig(directory = CONFIG_DIR) {
+  try {
+    const file = path.join(directory, 'config.json');
+    if (!fs.existsSync(file)) return validateGlobalSettings(undefined, { tolerant: true });
+    const document = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+    return validateGlobalSettings(document && typeof document === 'object' ? document.settings : undefined, { tolerant: true });
+  } catch {
+    return validateGlobalSettings(undefined, { tolerant: true });
+  }
+}
+
 function profileSettings(input, previous) {
   const rawApiMode = input.apiMode ?? 'chat';
   const apiMode = rawApiMode === 'anthropic-messages' ? 'anthropic' : rawApiMode;
@@ -221,38 +366,41 @@ function profileSettings(input, previous) {
   const spoofOpenCode = input.spoofOpenCode === undefined
     ? previous?.spoofOpenCode === true
     : boolean(input.spoofOpenCode, false, 'OpenCode compatibility profile');
-  const normalizeCompatState = input.normalizeCompatState === undefined
-    ? previous?.normalizeCompatState === true
-    : boolean(input.normalizeCompatState, false, 'Client state compatibility normalization');
+  // Deprecated configuration is intentionally ignored (including malformed legacy values).
+  const normalizeCompatState = false;
   const rawSystemPromptMode = input.systemPromptMode === undefined
     ? (previous?.systemPromptMode === undefined ? 'append' : previous.systemPromptMode)
     : input.systemPromptMode;
-  if (!['off', 'append', 'replace'].includes(rawSystemPromptMode)) {
+  if (!['off', 'append', 'prepend', 'replace'].includes(rawSystemPromptMode)) {
     throw new Error('Invalid system prompt mode.');
   }
   const systemPromptMode = rawSystemPromptMode === 'off' ? 'append' : rawSystemPromptMode;
+  const explicitPromptInput = input.systemPromptPreset !== undefined || input.systemPromptMode !== undefined ||
+    input.systemPromptText !== undefined || input.systemPromptEnabled !== undefined || input.captureSystemPrompt !== undefined ||
+    input.preserveIdeBase !== undefined || input.preserveIdeContext !== undefined || input.preserveIdeToolsPrompt !== undefined;
+  const rawSystemPromptPreset = input.systemPromptPreset === undefined
+    ? (previous?.systemPromptPreset || (explicitPromptInput ? 'custom' : 'inherit'))
+    : input.systemPromptPreset;
+  if (rawSystemPromptPreset !== 'inherit' && !isKnownSystemPromptPreset(rawSystemPromptPreset)) {
+    throw new Error('Invalid system prompt preset.');
+  }
+  const systemPromptPreset = rawSystemPromptPreset === 'inherit' ? 'inherit' : normalizeSystemPromptPreset(rawSystemPromptPreset);
   const rawSystemPromptEnabled = input.systemPromptEnabled;
   let systemPromptEnabled;
   if (rawSystemPromptMode === 'off') {
     systemPromptEnabled = false;
   } else if (rawSystemPromptEnabled !== undefined) {
     systemPromptEnabled = boolean(rawSystemPromptEnabled, false, 'Enable system prompt');
-  } else if (input.systemPromptMode === 'append' || input.systemPromptMode === 'replace') {
+  } else if (input.systemPromptMode === 'append' || input.systemPromptMode === 'prepend' || input.systemPromptMode === 'replace') {
     systemPromptEnabled = true;
-  } else if (previous?.systemPromptEnabled !== undefined) {
+  } else if (previous?.systemPromptEnabled !== undefined && systemPromptPreset !== 'inherit') {
     systemPromptEnabled = previous.systemPromptEnabled === true;
-  } else if (previous?.systemPromptMode === 'append' || previous?.systemPromptMode === 'replace') {
+  } else if ((previous?.systemPromptMode === 'append' || previous?.systemPromptMode === 'prepend' || previous?.systemPromptMode === 'replace') && systemPromptPreset !== 'inherit') {
     systemPromptEnabled = true;
   } else {
-    systemPromptEnabled = false;
+    // Default profile inherits the global prompt configuration unless explicitly disabled.
+    systemPromptEnabled = systemPromptPreset === 'inherit';
   }
-  const rawSystemPromptPreset = input.systemPromptPreset === undefined
-    ? (previous?.systemPromptPreset || 'custom')
-    : input.systemPromptPreset;
-  if (!isKnownSystemPromptPreset(rawSystemPromptPreset)) {
-    throw new Error('Invalid system prompt preset.');
-  }
-  const systemPromptPreset = normalizeSystemPromptPreset(rawSystemPromptPreset);
   const systemPromptTextInput = input.systemPromptText === undefined
     ? (typeof previous?.systemPromptText === 'string' ? previous.systemPromptText : '')
     : input.systemPromptText;
@@ -312,8 +460,9 @@ function visibleProfiles(profiles) {
       preserveIdeToolsPrompt: p.preserveIdeToolsPrompt,
       capture: p.captureSystemPrompt,
     });
+    if (p.systemPromptPreset === 'inherit') prompt.preset = 'inherit';
     const relay = validateRelay(p.relay);
-    return { ...p, spoofOpenCode: p.spoofOpenCode === true, normalizeCompatState: p.normalizeCompatState === true,
+    return { ...p, spoofOpenCode: p.spoofOpenCode === true, normalizeCompatState: false,
       systemPromptEnabled: prompt.enabled,
       systemPromptMode: prompt.mode,
       systemPromptPreset: prompt.preset,
@@ -322,7 +471,7 @@ function visibleProfiles(profiles) {
       preserveIdeContext: prompt.preserveIdeBase,
       captureSystemPrompt: prompt.capture,
       relay: { ...relay, proxyUrl: redactProxyUrl(relay.proxyUrl) },
-      models: p.models.map(m => ({ ...m, parameterMode: m.parameterMode ?? 'auto', earlyCompaction: m.earlyCompaction === true, compactionPercent: m.compactionPercent ?? 70 })),
+      models: p.models.map(m => ({ ...m, parameterMode: m.parameterMode ?? 'auto', earlyCompaction: m.earlyCompaction === true, compactionPercent: m.compactionPercent ?? 80 })),
       keyHint: p.keyHint || '', hasCredentials: Boolean(credentials), revision: profileRevision(profile) };
   });
 }
@@ -470,6 +619,79 @@ class ConfigStore {
     return bypass;
   }
 
+  readGlobalSettings() {
+    const config = this.read();
+    return validateGlobalSettings(config.settings, { tolerant: true });
+  }
+
+  saveGlobalSettings(input) {
+    const config = this.read();
+    const settings = validateGlobalSettings(input);
+    config.settings = settings;
+    atomicWrite(this.file, JSON.stringify(config, null, 2) + '\n');
+    return settings;
+  }
+
+  readSystemPrompt() {
+    return this.readGlobalSettings().systemPrompt;
+  }
+
+  saveSystemPrompt(input) {
+    const config = this.read();
+    const current = validateGlobalSettings(config.settings, { tolerant: true });
+    const changes = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+    const merged = { ...current.systemPrompt, ...changes };
+    const settings = validateGlobalSettings({ ...current, systemPrompt: merged });
+    config.settings = settings;
+    atomicWrite(this.file, JSON.stringify(config, null, 2) + '\n');
+    return settings.systemPrompt;
+  }
+
+  readDebugLogging() {
+    return this.readGlobalSettings().debugLogging === true;
+  }
+
+  saveDebugLogging(enabled) {
+    if (typeof enabled !== 'boolean') throw new Error('Debug logging setting must be a boolean.');
+    const config = this.read();
+    const current = validateGlobalSettings(config.settings, { tolerant: true });
+    const settings = validateGlobalSettings({ ...current, debugLogging: enabled });
+    config.settings = settings;
+    atomicWrite(this.file, JSON.stringify(config, null, 2) + '\n');
+    return settings.debugLogging;
+  }
+
+  // Per-profile inheritance: profile.systemPromptPreset === 'inherit' falls back to global settings.
+  resolveProfilePrompt(profile, globalPrompt) {
+    const inherit = profile?.systemPromptPreset === 'inherit' || profile?.systemPromptEnabled === undefined && profile?.systemPromptPreset === undefined;
+    const global = globalPrompt || this.readSystemPrompt();
+    if (inherit) {
+      if (profile?.systemPromptEnabled === false) {
+        return { ...normalizeSystemPromptSettings(global), enabled: false, modelRulesScope: 'custom' };
+      }
+      return normalizeSystemPromptSettings({
+        enabled: global.enabled === true && profile?.systemPromptEnabled !== false,
+        mode: global.mode,
+        preset: global.preset,
+        text: global.text,
+        preserveIdeBase: global.preserveIdeBase,
+        capture: profile?.captureSystemPrompt === true || global.capture === true,
+        modelRules: Array.isArray(global.modelRules) ? global.modelRules : [],
+        modelRulesScope: 'custom',
+      });
+    }
+    return normalizeSystemPromptSettings({
+      enabled: profile?.systemPromptEnabled,
+      mode: profile?.systemPromptMode,
+      preset: profile?.systemPromptPreset,
+      text: profile?.systemPromptText,
+      preserveIdeBase: profile?.preserveIdeBase,
+      preserveIdeContext: profile?.preserveIdeContext,
+      preserveIdeToolsPrompt: profile?.preserveIdeToolsPrompt,
+      capture: profile?.captureSystemPrompt,
+    });
+  }
+
   exportSafe() {
     return require('./transfer.cjs').exportSafe(this.read().profiles);
   }
@@ -513,39 +735,64 @@ class ConfigStore {
     return this.list();
   }
 
+  resolveProfileModel(profile, model, context = null) {
+    if (!profile || !model) return null;
+    const secrets = context?.secrets || this.unseal(profile);
+    const spoofOpenCode = profile.spoofOpenCode === true;
+    const headers = context?.headers || applyOpenCodeProfile(validateHeaders(secrets.headers), spoofOpenCode);
+    const prompt = context?.prompt || this.resolveProfilePrompt(profile);
+    return {
+      ...model,
+      parameterMode: model.parameterMode ?? 'auto',
+      earlyCompaction: model.earlyCompaction === true,
+      compactionPercent: model.compactionPercent ?? 80,
+      profileId: profile.id,
+      profileName: profile.name,
+      baseUrl: normalizeBaseUrl(profile.baseUrl),
+      apiMode: profile.apiMode,
+      timeoutMs: profile.timeoutMs,
+      spoofOpenCode,
+      systemPromptEnabled: prompt.enabled,
+      systemPromptMode: prompt.mode,
+      systemPromptPreset: prompt.preset,
+      systemPromptText: prompt.text,
+      preserveIdeBase: prompt.preserveIdeBase,
+      preserveIdeContext: prompt.preserveIdeBase,
+      captureSystemPrompt: prompt.capture,
+      systemPromptModelRules: Array.isArray(prompt.modelRules) ? prompt.modelRules : [],
+      relay: validateRelay(profile.relay),
+      apiKey: secrets.apiKey,
+      headers: { ...headers },
+    };
+  }
+
+  // Diagnostics may explicitly check a disabled provider/model without mutating saved state.
+  resolvedModel(profileId, modelId) {
+    const profile = this.read().profiles.find(p => p.id === profileId);
+    if (!profile) throw new Error('Save the model first.');
+    const model = profile.models.find(m => m.id === modelId);
+    if (!model) throw new Error('Save the model first.');
+    return this.resolveProfileModel(profile, model);
+  }
+
   resolvedModels() {
     const source = fs.existsSync(this.file) ? fs.readFileSync(this.file, 'utf8') : '';
     if (this.resolvedCache?.source === source) return this.resolvedCache.models;
     const models = this.read().profiles.filter(p => p.enabled).flatMap(p => {
       const secrets = this.unseal(p);
       const spoofOpenCode = p.spoofOpenCode === true;
-      const normalizeCompatState = p.normalizeCompatState === true;
-      const headers = applyOpenCodeProfile(validateHeaders(secrets.headers), spoofOpenCode);
-      const prompt = normalizeSystemPromptSettings({
-        enabled: p.systemPromptEnabled,
-        mode: p.systemPromptMode,
-        preset: p.systemPromptPreset,
-        text: p.systemPromptText,
-        preserveIdeBase: p.preserveIdeBase,
-        preserveIdeContext: p.preserveIdeContext,
-        preserveIdeToolsPrompt: p.preserveIdeToolsPrompt,
-        capture: p.captureSystemPrompt,
-      });
-      return p.models.filter(m => m.enabled).map(m => ({ ...m, parameterMode: m.parameterMode ?? 'auto', earlyCompaction: m.earlyCompaction === true, compactionPercent: m.compactionPercent ?? 70, profileId: p.id, profileName: p.name,
-        baseUrl: normalizeBaseUrl(p.baseUrl), apiMode: p.apiMode, timeoutMs: p.timeoutMs, spoofOpenCode, normalizeCompatState,
-        systemPromptEnabled: prompt.enabled,
-        systemPromptMode: prompt.mode,
-        systemPromptPreset: prompt.preset,
-        systemPromptText: prompt.text,
-        preserveIdeBase: prompt.preserveIdeBase,
-        preserveIdeContext: prompt.preserveIdeBase,
-        captureSystemPrompt: prompt.capture,
-        relay: validateRelay(p.relay), apiKey: secrets.apiKey, headers: { ...headers } }));
+      const context = {
+        secrets,
+        headers: applyOpenCodeProfile(validateHeaders(secrets.headers), spoofOpenCode),
+        prompt: this.resolveProfilePrompt(p),
+        spoofOpenCode,
+      };
+      return p.models.filter(m => m.enabled).map(m => this.resolveProfileModel(p, m, context));
     });
     this.resolvedCache = { source, models };
     return models;
   }
 }
 
-module.exports = { ConfigStore, CONFIG_DIR, OPENCODE_USER_AGENT, API_MODES, BYPASS_DEFAULTS, BYPASS_MODES, applyOpenCodeProfile, atomicWrite, normalizeBaseUrl, endpoint, validateHeaders, validateModel, validateRelay,
-  validateBypass, readBypassConfig, redactProxyUrl, normalizeProxyUrl };
+module.exports = { ConfigStore, CONFIG_DIR, LOGS_DIR, BACKUPS_DIR, RUNTIME_DIR, runtimeDir: dataDirs.runtimeDir, GLOBAL_SETTINGS_DEFAULTS, SYSTEM_PROMPT_RULE_LIMIT, OPENCODE_USER_AGENT, API_MODES, BYPASS_DEFAULTS, BYPASS_MODES, applyOpenCodeProfile, atomicWrite, normalizeBaseUrl, endpoint, validateHeaders, validateModel, validateRelay,
+  validateBypass, readBypassConfig, validatePromptRule, validateGlobalSystemPrompt, validateGlobalSettings, readGlobalSettingsConfig, redactProxyUrl, normalizeProxyUrl };

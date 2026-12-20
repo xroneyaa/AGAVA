@@ -1,230 +1,121 @@
 <!doctype html>
-<html lang="ru" data-theme="purple">
+<html lang="ru" data-theme="auto">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'">
-  <title>AGAVA · 1.2.1</title>
+  <title>AGAVA 2.0.0</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <a href="#main" class="skip-link" data-i18n="skip">Skip to content</a>
-  <aside class="sidebar">
-    <div class="brand"><img class="brand-icon" src="assets/icon.png" alt="" width="46" height="46"><div><strong>AGAVA</strong><span class="brand-description">Antigravity Gateway for API Virtualization &amp; Access</span></div></div>
-    <div class="section-label" data-i18n="workspace">LOCAL WORKSPACE</div>
-    <nav aria-label="Main navigation" data-i18n-aria="mainNavigation">
-      <button class="nav active" data-page="providers" aria-current="page"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M4 12h16"/><path d="M4 17h10"/></svg><span data-i18n="providers">API providers</span><span id="profile-count" class="count">0</span></button>
-      <button class="nav" data-page="diagnostics"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg><span data-i18n="diagnostics">Diagnostics</span></button>
-      <button class="nav" data-page="bypass"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h7"/><path d="M15 12h5"/><circle cx="13" cy="12" r="2"/><path d="M4 6h16"/><path d="M4 18h16"/></svg><span data-i18n="bypass">Bypass</span></button>
-      <button class="nav" data-page="integration"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 7l-5 5 5 5"/><path d="M16 7l5 5-5 5"/><path d="M13 5l-2 14"/></svg><span data-i18n="integration">Integration</span></button>
-    </nav>
-    <div class="sidebar-bottom">
-      <label class="theme-label"><span data-i18n="theme">Color theme</span><span class="theme-control"><span class="theme-palette" aria-hidden="true"><i data-theme-swatch="purple"></i><i data-theme-swatch="green"></i><i data-theme-swatch="blue"></i></span><select id="theme" data-i18n-title="themeHelp"><option value="purple" data-i18n="themePurple">Purple</option><option value="green" data-i18n="themeGreen">Green</option><option value="blue" data-i18n="themeBlue">Blue</option></select></span></label>
-      <label class="language-label"><span data-i18n="language">Interface language</span><select id="language"><option value="en" lang="en">English</option><option value="ru" lang="ru">Русский</option></select></label>
-      <p><span class="status-dot" aria-hidden="true"></span><span data-i18n="googleSignIn">Google sign-in stays in Antigravity</span></p>
-      <p id="app-version" class="small"></p><span class="local-badge" data-i18n="localFork">Unofficial local fork · experimental</span>
-      <button id="docs" class="link" data-i18n="docs">Documentation ↗</button>
+  <header class="topbar">
+    <div class="brand"><img src="assets/icon.png" alt="" width="32" height="32"><div><strong>AGAVA</strong><span id="app-version">v2.0.0</span></div></div>
+    <div class="topbar-actions">
+      <label class="inline-label"><span data-i18n="language">Interface language</span><select id="language"><option value="en" lang="en">English</option><option value="ru" lang="ru">Русский</option></select></label>
     </div>
-  </aside>
-  <main id="main" tabindex="-1">
+  </header>
+  <main>
     <div id="notice" role="status" aria-live="polite" hidden></div>
-    <section id="providers-page" aria-labelledby="providers-title">
-      <header><div><div class="eyebrow" data-i18n="bringModels">BRING YOUR OWN MODELS</div><h1 id="providers-title" data-i18n="providersTitle">Your APIs. One model picker.</h1><p data-i18n="providersIntro">Manage hosted and local models alongside your Google models.</p></div><button id="add-profile" class="primary" data-i18n="addProvider">Add provider</button></header>
-      <div class="panel google-panel" id="google-panel">
-        <div class="section-heading"><div><h2 data-i18n="googleTitle">Google (Antigravity models)</h2><p class="small muted" data-i18n="googleHint">Applies to all built-in Google models in Antigravity. Built-in Claude models and service requests are not affected. Google server-side filters remain on the provider side.</p></div></div>
-        <label class="checkbox"><input id="google-prompt-enabled" type="checkbox"><span data-i18n="googlePromptEnabled">Override system prompt for built-in Google models</span></label>
-        <div id="google-prompt-options" class="form-grid spaced" hidden>
-          <label><span data-i18n="googlePromptMode">System prompt mode</span><select id="google-prompt-mode"><option value="replace" data-i18n="systemPromptReplace">Replace · override system prompt</option><option value="append" data-i18n="systemPromptAppend">Append · add to original prompt</option></select></label>
-          <label><span data-i18n="systemPromptPreset">Preset</span><select id="google-prompt-preset"><option value="uncensored" data-i18n="systemPromptPresetUncensored">Uncensored / Raw</option><option value="opencode" data-i18n="systemPromptPresetOpenCode">OpenCode Style</option><option value="minimal" data-i18n="systemPromptPresetMinimal">Minimal / Zero-Fluff</option><option value="surgical-debugger" data-i18n="systemPromptPresetSurgicalDebugger">Surgical Debugger</option><option value="reverse-debug" data-i18n="systemPromptPresetReverseDebug">Reverse Engineering / Deep Debug</option><option value="autonomous" data-i18n="systemPromptPresetAutonomous">Autonomous Runner</option><option value="architect" data-i18n="systemPromptPresetArchitect">Architect / Safe Refactor</option><option value="custom" data-i18n="systemPromptPresetCustom">Custom</option></select></label>
-          <div class="system-prompt-action"><button id="google-prompt-apply-preset" type="button" data-i18n="applySystemPromptPreset">Apply preset</button></div>
-          <label class="wide"><span data-i18n="systemPromptText">System prompt text</span><textarea id="google-prompt-text" rows="4" maxlength="200000" data-i18n-placeholder="systemPromptPlaceholder" placeholder="Enter system prompt text to append or replace…"></textarea></label>
-          <label class="checkbox wide" id="google-prompt-preserve-row"><input id="google-prompt-preserve" type="checkbox" checked><span><span data-i18n="googlePreserveLabel">Preserve Antigravity system base (tools, subagents, artifacts, paths)</span><small id="google-preserve-help" data-i18n="googlePreserveHelp">Unchecking uses Raw replacement for Custom only.</small></span></label>
-          <label class="checkbox wide"><input id="google-prompt-capture" type="checkbox"><span data-i18n="googleCaptureLabel">Dump last incoming system prompt to last-system-prompt.txt</span></label>
-          <div class="button-row wide"><button id="google-open-prompt-file" type="button" data-i18n="openPromptFile">Open last-system-prompt.txt</button><button id="google-open-prompt-folder" type="button" data-i18n="openPromptFolder">Open data folder</button></div>
-        </div>
+    <div class="hint-strip">
+      <strong data-i18n="insideHintTitle">Settings live inside Antigravity</strong>
+      <span data-i18n="insideHintBody">Open AGAVA in the IDE sidebar or press F8 (configurable in AGAVA) for profiles, proxy and prompts.</span>
+    </div>
+
+    <section class="panel" aria-labelledby="patch-title">
+      <div class="section-heading">
+        <div><h2 id="patch-title" data-i18n="patchTitle">Antigravity integration</h2><p class="small muted" data-i18n="patchHelp">Inspect the installation and prepare an update. Install only after closing Antigravity.</p></div>
+        <span id="patch-state" class="pill">—</span>
       </div>
-      <div class="info-strip"><span class="status-dot" aria-hidden="true"></span><div><strong data-i18n="twoRoutes">Two routes, one workflow</strong><span data-i18n="twoRoutesHelp">Custom models use your API account. Google models keep using your Antigravity plan.</span></div><span class="pill" data-i18n="localKeys">Local key storage</span></div>
-      <div class="toolbar">
-        <label class="search"><span data-i18n="search">Search providers and models</span><input id="profile-search" type="search" data-i18n-placeholder="searchPlaceholder" placeholder="Name, model ID, or base URL"></label>
-        <label><span data-i18n="visibility">Show models</span><select id="model-filter"><option value="all" data-i18n="allModels">All models</option><option value="enabled" data-i18n="enabledModels">Enabled models</option><option value="disabled" data-i18n="disabledModels">Disabled models</option></select></label>
-        <div class="button-row"><button id="import-profiles" data-i18n="import">Import…</button><button id="export-profiles" data-i18n="export">Export…</button></div>
+      <div class="field-row">
+        <label class="grow"><span data-i18n="installFolder">Antigravity folder</span><input id="install-dir" type="text" spellcheck="false" placeholder="C:\Users\…\AppData\Local\Programs\Antigravity"></label>
+        <button id="choose-install" type="button" data-i18n="chooseFolder">Choose…</button>
+        <button id="inspect" type="button" data-i18n="checkStatus">Check status</button>
       </div>
-      <p class="small muted transfer-note" data-i18n="transferHelp">Import creates new profiles with empty keys; it never overwrites. Export contains settings only, not keys or custom headers.</p>
-      <div id="profile-results" class="small muted" role="status" aria-live="polite"></div>
-      <div id="profiles"></div>
-      <div id="empty" class="empty" hidden><div class="empty-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M8 12h8"/></svg></div><h2 data-i18n="emptyTitle">Connect your first provider</h2><p data-i18n="emptyHelp">Choose a preset, use a compatible API, or connect a local model server.</p><button id="empty-add" class="primary" data-i18n="addProvider">Add provider</button></div>
-      <div id="no-results" class="empty" hidden><h2 data-i18n="noResults">No matching models</h2><p data-i18n="noResultsHelp">Try another search or clear the status filter.</p><button id="clear-filters" data-i18n="clearFilters">Clear filters</button></div>
-      <footer data-i18n="billing">API usage is billed by your provider. A Google subscription does not include third-party API credits.</footer>
+      <div id="inspect-summary" class="status-lines"></div>
+      <div id="version-caution" class="caution" hidden>
+        <p id="version-caution-text"></p>
+        <label class="checkbox"><input id="caution-confirm" type="checkbox"><span id="caution-confirm-label"></span></label>
+      </div>
+      <div class="button-row">
+        <button id="prepare" type="button" data-i18n="preparePatch">Prepare patch</button>
+        <button id="apply" type="button" class="primary" disabled data-i18n="applyPatch">Apply patch…</button>
+      </div>
+      <pre id="plan" class="details" hidden></pre>
     </section>
-    <section id="diagnostics-page" aria-labelledby="diagnostics-title" hidden>
-      <header><div><div class="eyebrow" data-i18n="verify">EXPLICIT, ON-DEMAND CHECKS</div><h1 id="diagnostics-title" data-i18n="diagnostics">Diagnostics</h1><p data-i18n="diagnosticsIntro">Test one saved model. No requests run automatically.</p></div></header>
-      <div class="warning-strip" data-i18n="costWarning">Provider tests send real requests and may cost money. Tool checks use only a harmless numeric echo, never local commands or files. Authentication and rate-limit failures stop the checks; no identity or protocol fallback is attempted.</div>
-      <div class="panel">
-        <div class="form-grid diagnostic-controls">
-          <label><span data-i18n="provider">Provider</span><select id="diagnostic-provider"></select></label>
-          <label><span data-i18n="model">Model</span><select id="diagnostic-model"></select></label>
-          <label class="wide"><span data-i18n="checkKind">Check</span><select id="diagnostic-kind"><option value="text" data-i18n="textCheck">Text · substantive reply</option><option value="tools" data-i18n="toolsCheck">Tools · declared numeric echo</option><option value="sequence" data-i18n="sequenceCheck">Sequence · tool result and follow-up answer</option></select></label>
-        </div>
-        <div class="button-row spaced"><button id="run-diagnostics" class="primary" data-i18n="runDiagnostics">Run selected check…</button><button id="clear-report" data-i18n="clearReport">Clear report</button></div>
-        <p class="small muted spaced" data-i18n="diagnosticLimit">At most 3 requests, 90 seconds total. Disabled models can be checked explicitly. Changes in an open editor are not tested until saved.</p>
+
+    <section class="panel" aria-labelledby="backup-title">
+      <div class="section-heading">
+        <div><h2 id="backup-title" data-i18n="backupTitle">Restore backup</h2><p class="small muted" data-i18n="backupHelp">Restore the original app.asar from the verified backup chain. Profiles and keys stay intact.</p></div>
+        <button id="refresh-backups" type="button" data-i18n="refresh">Refresh</button>
       </div>
-      <div id="diagnostic-report" class="panel" role="region" aria-label="Diagnostic report" data-i18n-aria="diagnosticReport" aria-live="polite"><p data-i18n="noReport">No checks have been run in this window.</p></div>
-    </section>
-    <section id="bypass-page" aria-labelledby="bypass-title" hidden>
-      <header><div><div class="eyebrow" data-i18n="bypassEyebrow">NETWORK ROUTING &amp; SIGN-IN</div><h1 id="bypass-title" data-i18n="bypass">Bypass</h1><p data-i18n="bypassIntro">Global network routing for Antigravity and local sign-in diagnostics.</p></div></header>
-      <div class="panel bypass-panel">
-        <div class="section-heading"><div><h2 data-i18n="dedicatedProxyTitle">Dedicated proxy for Antigravity</h2><p class="small muted" data-i18n="dedicatedProxyHelp">Routes Antigravity Google traffic through a separate proxy without enabling the Windows system proxy. Off by default.</p></div></div>
-        <label class="checkbox toggle-row"><input id="bypass-proxy-enabled" type="checkbox"><span class="toggle-track" aria-hidden="true"></span><span><strong data-i18n="bypassProxyEnabled">Use dedicated proxy for Antigravity</strong><small data-i18n="bypassProxyEnabledHelp">Applies to Google/Antigravity requests handled by the bridge. Restart Antigravity after changing child proxy settings.</small></span></label>
-        <div id="bypass-proxy-options" class="form-grid spaced" hidden>
-          <label><span data-i18n="bypassMode">Proxy mode</span><select id="bypass-proxy-mode"><option value="custom" data-i18n="bypassModeCustom">Custom proxy</option><option value="system" data-i18n="bypassModeSystem">Windows system proxy</option><option value="direct" data-i18n="bypassModeDirect">Direct · no proxy</option></select></label>
-          <div id="bypass-custom-row" class="bypass-url-row"><label><span data-i18n="bypassProxyUrl">Proxy URL</span><input id="bypass-proxy-url" type="text" spellcheck="false" placeholder="http://127.0.0.1:7890"><small data-i18n="bypassProxyUrlHelp">HTTP(S) or SOCKS5 URL. Optional user:pass credentials are supported.</small></label><button id="bypass-probe-proxy" type="button" class="align-end" data-i18n="probeProxy">Check proxy</button></div>
-          <p id="bypass-probe-status" class="small muted wide" role="status" aria-live="polite"></p>
-          <label class="checkbox wide"><input id="bypass-inject-env" type="checkbox"><span><span data-i18n="bypassInjectEnv">Pass proxy to the Antigravity process (HTTPS_PROXY + NO_PROXY=127.0.0.1,localhost)</span><small data-i18n="bypassInjectEnvHelp">Child process gets HTTP_PROXY/HTTPS_PROXY/ALL_PROXY and local NO_PROXY so loopback stays direct and OAuth/external requests use the proxy.</small></span></label>
-          <label class="checkbox wide"><input id="bypass-strict" type="checkbox"><span><span data-i18n="bypassStrict">Never fall back to Direct when the proxy is unavailable</span><small data-i18n="bypassStrictHelp">Prevents accidental real-IP leaks if the proxy client is closed. Bridge returns a clear proxy-unavailable error instead.</small></span></label>
-        </div>
-        <div class="route-line spaced"><span class="small muted" data-i18n="bypassActiveRoute">Active route</span><code id="bypass-route">—</code></div>
-      </div>
-      <div class="panel">
-        <div class="section-heading"><div><h2 data-i18n="loginTitle">OAuth and sign-in check</h2><p class="small muted" data-i18n="loginHelp">Reads only local diagnostic signals. No login is performed, no authentication state is deleted, and no account restrictions are changed.</p></div><div class="button-row"><button id="run-login-doctor" data-i18n="runLoginDoctor">Check local sign-in signals</button><button id="open-support" data-i18n="openSupport">Support</button></div></div>
-        <div id="login-report" class="spaced" role="status" aria-live="polite"></div>
+      <div id="backups" class="backup-list" role="listbox" aria-label="Backups"></div>
+      <div class="button-row">
+        <button id="restore" type="button" class="danger" disabled data-i18n="restoreOriginal">Restore original…</button>
       </div>
     </section>
-    <section id="integration-page" aria-labelledby="integration-title" hidden>
-      <header><div><div class="eyebrow" data-i18n="nativePicker">NATIVE MODEL SELECTION</div><h1 id="integration-title" data-i18n="integrationTitle">Connect to Antigravity</h1><p data-i18n="integrationIntro">Prepare separately. Install only after you close Antigravity.</p></div><span class="pill" data-i18n="experimental">Experimental</span></header>
-      <div class="tabs" role="tablist" aria-label="Integration sections" data-i18n-aria="integrationSections">
-        <button id="tab-install" role="tab" aria-selected="true" aria-controls="panel-install" tabindex="0" data-integration-tab="install" data-i18n="installation">Installation</button>
-        <button id="tab-runtime" role="tab" aria-selected="false" aria-controls="panel-runtime" tabindex="-1" data-integration-tab="runtime" data-i18n="runtimeRelay">Runtime & relay</button>
-        <button id="tab-recovery" role="tab" aria-selected="false" aria-controls="panel-recovery" tabindex="-1" data-integration-tab="recovery" data-i18n="recovery">Recovery & files</button>
+
+    <section id="patterns-panel" class="panel patterns-panel" aria-labelledby="patterns-title">
+      <div class="section-heading">
+        <div><h2 id="patterns-title" data-i18n="patternsTitle">Patterns &amp; Dump</h2><p id="patterns-meta" class="small muted"></p></div>
+        <span id="patterns-progress" class="small muted" role="status" aria-live="polite" hidden></span>
       </div>
-      <div id="panel-install" role="tabpanel" aria-labelledby="tab-install" tabindex="0">
-        <div class="panel"><h2 data-i18n="installationTitle">Antigravity installation</h2><p><span data-i18n="supportedHelp">Verified Antigravity App versions on Windows (other versions — with CAUTION confirmation):</span> <span id="supported-version">—</span></p><div class="path-row"><label class="grow"><span class="sr-only" data-i18n="installationDirectory">Antigravity installation directory</span><input id="install-dir" data-i18n-placeholder="chooseDirectory" placeholder="Select the installation folder"></label><button id="browse" data-i18n="browse">Browse…</button><button id="inspect" data-i18n="inspect">Check</button></div><div id="install-status" class="install-status" role="status" aria-live="polite"></div><div id="version-caution" class="warning-strip spaced" role="alert" hidden><strong data-i18n="cautionTitle">CAUTION — untested Antigravity version</strong><p id="version-caution-text" class="small"></p><label class="checkbox spaced"><input id="caution-confirm" type="checkbox"><span id="caution-confirm-label" data-i18n="cautionConfirm">CAUTION: I understand the risk and allow preparing/installing on untested version</span></label></div></div>
-        <div class="steps"><div><span class="step-number" aria-hidden="true">1</span><h3 data-i18n="prepareTitle">Prepare</h3><p data-i18n="prepareHelp">Build and verify a separate archive from a checksum-verified original backup. This does not replace the running app.</p><button id="prepare" class="primary" disabled data-i18n="prepare">Prepare integration</button></div><div><span class="step-number" aria-hidden="true">2</span><h3 data-i18n="installTitle">Close, then install</h3><p data-i18n="installHelp">Close Antigravity yourself, check again, then install. A recognized older bridge can be upgraded directly after validation; a manual restore is not required for that update.</p><button id="apply" disabled data-i18n="apply">Install prepared integration</button></div><div><span class="step-number" aria-hidden="true">3</span><h3 data-i18n="chooseModelTitle">Choose a model</h3><p data-i18n="chooseModelHelp">Open Antigravity normally. Enabled custom models appear in its conversation model picker. Restart after profile changes.</p></div></div>
-        <div id="plan" class="panel" hidden></div>
-        <div class="panel recovery"><div><h3 data-i18n="autoUpdateTitle">Integration auto-update (watchdog)</h3><p data-i18n="autoUpdateHelp">Optional background watchdog. When enabled, it watches for Antigravity application updates and safely reapplies the verified integration after the application is closed. It never closes Antigravity itself and never overwrites unverified files.</p></div><label class="checkbox"><input id="integration-auto-update" type="checkbox"><span data-i18n="autoUpdateLabel">Reapply the integration after Antigravity updates</span></label><div id="watchdog-status" class="small muted spaced" role="status" aria-live="polite"></div></div>
-        <div class="panel recovery"><div><h3 data-i18n="contextTitle">Context usage in Antigravity</h3><p data-i18n="contextHelp">Enable the native context meter by the send button. Click it for token usage, capacity, and a breakdown. This changes the native setting immediately.</p></div><button id="enable-context" data-i18n="enableContext">Enable context meter…</button></div>
-        <p class="small muted" data-i18n="manualVerification">Local tests do not guarantee provider compatibility. A full session needs your own manual restart and valid provider access. App updates can require a compatible bridge release.</p>
+      <div class="patterns-source">
+        <label>
+          <span data-i18n="patternsSourceLabel">Patterns source</span>
+          <select id="patterns-source-mode">
+            <option value="embedded" data-i18n="patternsSourceEmbedded">Built-in (original)</option>
+            <option value="latest-dump" data-i18n="patternsSourceLatestDump">Latest dump</option>
+            <option value="file" data-i18n="patternsSourceFile">File path</option>
+          </select>
+        </label>
+        <div id="patterns-source-file-row" class="field-row patterns-file-row" hidden>
+          <label class="grow">
+            <span data-i18n="patternsFilePath">Patterns JSON file</span>
+            <input id="patterns-source-path" type="text" spellcheck="false" placeholder="C:\…\patterns.json">
+          </label>
+          <button id="patterns-source-browse" type="button" data-i18n="chooseFile">Browse…</button>
+          <button id="patterns-source-apply" type="button" data-i18n="applySource">Apply</button>
+        </div>
+        <p id="patterns-source-detail" class="small muted diagnostic-path" hidden></p>
       </div>
-      <div id="panel-runtime" role="tabpanel" aria-labelledby="tab-runtime" tabindex="0" hidden>
-        <div class="panel"><h2 data-i18n="runtimeTitle">Relay lifecycle: part of the bridge runtime</h2><ol class="readable-list"><li data-i18n="runtimeOne">Enable relay in a provider profile, save, then restart Antigravity to load the new routing.</li><li data-i18n="runtimeTwo">When needed, the bridge runtime in Antigravity starts its own loopback relay. No separate login process or scheduled task is required.</li><li data-i18n="runtimeThree">The saved Base URL stays the upstream provider URL. The private loopback route is runtime-only and must not be pasted into profiles or exported.</li><li data-i18n="runtimeFour">The checks below start or stop only this manager window's diagnostic relay. They do not inspect, stop, or replace the relay inside Antigravity.</li></ol></div>
-        <div class="warning-strip" data-i18n="migrationHelp">Existing Python / Omni relays and scheduled tasks are not adopted, stopped, or modified. To migrate, explicitly set the original upstream provider URL in the editor and retire the old relay yourself. A relay does not grant provider access or bypass client restrictions.</div>
-        <div class="section-heading"><h2 data-i18n="managerRelays">Manager-owned diagnostic relays</h2><button id="refresh-relays" data-i18n="refreshRelays">Refresh local status</button></div><p class="small muted spaced-bottom" data-i18n="localRelayHelp">Local start/status only, no external provider request. Routing credentials and tokenized relay URLs are never displayed.</p><div id="relay-statuses" role="status" aria-live="polite"></div>
+      <div class="button-row patterns-actions">
+        <button id="patterns-dump" type="button" data-i18n="patternsDump">Dump patterns</button>
+        <button id="patterns-update" type="button" data-i18n="patternsUpdate" data-i18n-title="patternsUpdateHelp">Update from GitHub</button>
+        <button id="patterns-open" type="button" data-i18n="patternsOpen">Open dumps/</button>
+        <button id="patterns-reset" type="button" data-i18n="patternsReset">Reset</button>
       </div>
-      <div id="panel-recovery" role="tabpanel" aria-labelledby="tab-recovery" tabindex="0" hidden>
-        <div class="panel recovery"><div><h2 data-i18n="restoreTitle">Restore original application</h2><p data-i18n="restoreHelp">Close Antigravity first. Restore only a matching checksum-verified backup; API profiles are kept.</p></div><button id="restore" class="danger" disabled data-i18n="restore">Restore original…</button></div>
-        <div class="panel recovery"><div><h2 data-i18n="backupChainTitle">Managed backup chain</h2><p data-i18n="backupChainHelp">Each backup has a receipt and a verified SHA-256 original archive. Restore only selects matching verified backups; old copies can be pruned safely.</p></div><button id="prune-backups" data-i18n="pruneBackups">Remove old backups</button></div>
-        <div id="backup-chain" class="spaced" role="status" aria-live="polite"></div>
-        <div class="panel"><h2 data-i18n="localFiles">Local files</h2><p data-i18n="localFilesHelp">Open only the bridge's known directories. Safe profile exports omit credentials; copies of local configuration may contain encrypted secrets and should remain private.</p><div class="button-row spaced"><button id="open-config" data-i18n="openConfig">Open configuration folder</button><button id="open-release" data-i18n="openRelease">Open release folder</button></div></div>
-        <div class="panel"><div class="section-heading"><h2 data-i18n="compatibilityTitle">Local compatibility audit</h2><button id="run-compatibility" data-i18n="runCompatibility">Check compatibility</button></div><p data-i18n="compatibilityHelp">Read-only local audit of integration and network configuration. No external calls or changes to access, subscriptions, quotas, or regional restrictions. It does not promise to replace every third-party tool feature.</p><div id="compatibility-report" class="spaced" role="status" aria-live="polite"></div></div>
-        <div class="info-strip"><div><strong data-i18n="localFork">Unofficial local fork · experimental</strong><span data-i18n="unsignedHelp">Local portable builds may be unsigned. Do not bypass signature, permission, or checksum checks. The manager never closes Antigravity for you.</span></div></div>
+      <div id="patterns-result" class="patterns-result" role="status" aria-live="polite" hidden>
+        <p id="patterns-summary"></p>
+        <p id="patterns-broken" class="muted"></p>
+        <p id="patterns-archive" class="muted diagnostic-path"></p>
+        <p id="patterns-report" class="diagnostic-path"></p>
+        <p id="patterns-draft" class="diagnostic-path"></p>
       </div>
+      <p id="patterns-error" class="patterns-error" role="alert" hidden></p>
+    </section>
+
+    <section class="panel" aria-labelledby="service-title">
+      <div class="section-heading"><div><h2 id="service-title" data-i18n="serviceTitle">Service actions</h2><p class="small muted" data-i18n="serviceHelp">Restart the IDE cleanly or check for AGAVA updates.</p></div></div>
+      <div class="button-row">
+        <button id="restart-antigravity" type="button" data-i18n="restartAntigravity">Restart Antigravity</button>
+        <button id="check-update" type="button" data-i18n="checkUpdates">Check for updates</button>
+      </div>
+      <div id="update-result" class="status-lines" role="status" aria-live="polite"></div>
+    </section>
+
+    <section class="panel emergency" aria-labelledby="emergency-title">
+      <div class="section-heading"><div><h2 id="emergency-title" data-i18n="emergencyTitle">Emergency</h2><p class="small muted" data-i18n="emergencyHelp">Quick access to local data, logs and a safe proxy reset.</p></div></div>
+      <div class="button-row">
+        <button id="open-data" type="button" data-i18n="openDataFolder">Open data folder</button>
+        <button id="open-logs" type="button" data-i18n="openLogsFolder">Open logs folder</button>
+        <button id="reset-proxy" type="button" class="danger" data-i18n="resetProxy">Reset proxy settings</button>
+      </div>
+      <div id="data-paths" class="status-lines small muted"></div>
     </section>
   </main>
-  <dialog id="profile-dialog" aria-labelledby="dialog-title" aria-describedby="draft-status">
-    <form id="profile-form" autocomplete="off" novalidate>
-      <div class="dialog-header"><div><div class="eyebrow" data-i18n="profileSettings">PROVIDER PROFILE</div><h2 id="dialog-title"></h2></div><div class="dialog-header-actions"><label class="editor-theme-label"><span class="sr-only" data-i18n="theme">Color theme</span><span class="theme-control"><span class="theme-palette" aria-hidden="true"><i data-theme-swatch="purple"></i><i data-theme-swatch="green"></i><i data-theme-swatch="blue"></i></span><select id="editor-theme" data-i18n-title="themeHelp"><option value="purple" data-i18n="themePurple">Purple</option><option value="green" data-i18n="themeGreen">Green</option><option value="blue" data-i18n="themeBlue">Blue</option></select></span></label><label><span class="sr-only" data-i18n="language">Interface language</span><select id="editor-language"><option value="en" lang="en">English</option><option value="ru" lang="ru">Русский</option></select></label><button id="close-dialog" type="button" class="icon-button" data-i18n-aria="close" aria-label="Close">×</button></div></div>
-      <p id="draft-status" class="small muted" role="status" aria-live="polite"></p>
-      <div class="tabs editor-tabs" role="tablist" aria-label="Profile sections" data-i18n-aria="profileSections">
-        <button type="button" id="editor-tab-connection" role="tab" aria-selected="true" aria-controls="editor-connection" tabindex="0" data-editor-tab="connection" data-i18n="connection">Connection</button>
-        <button type="button" id="editor-tab-models" role="tab" aria-selected="false" aria-controls="editor-models" tabindex="-1" data-editor-tab="models" data-i18n="models">Models</button>
-        <button type="button" id="editor-tab-relay" role="tab" aria-selected="false" aria-controls="editor-relay" tabindex="-1" data-editor-tab="relay" data-i18n="relay">Relay</button>
-        <button type="button" id="editor-tab-advanced" role="tab" aria-selected="false" aria-controls="editor-advanced" tabindex="-1" data-editor-tab="advanced" data-i18n="advanced">Advanced</button>
-      </div>
-      <div id="editor-connection" role="tabpanel" aria-labelledby="editor-tab-connection" tabindex="0">
-        <div class="preset-box"><label><span data-i18n="providerPreset">Provider / saved preset</span><select id="preset"></select></label><button id="apply-provider-preset" type="button" data-i18n="applyPreset">Apply preset…</button><p id="preset-description" class="small muted wide"></p></div>
-        <div class="smart-setup-row"><button id="smart-setup" type="button" data-i18n="smartSetup">Smart setup preview…</button><p class="small muted" data-i18n="smartSetupHelp">Local suggestions only. Preview and confirm; nothing is saved automatically.</p></div>
-        <div id="smart-preview" class="subpanel" hidden><h3 data-i18n="smartPreview">Suggested settings</h3><div id="smart-preview-content"></div><div class="button-row spaced"><button id="apply-smart-setup" type="button" data-i18n="applySmartSetup">Apply preview to editor…</button><button id="dismiss-smart-setup" type="button" data-i18n="dismissPreview">Dismiss preview</button></div></div>
-        <div class="form-grid">
-          <label><span data-i18n="providerName">Provider name</span><input id="provider-name" required maxlength="100" data-i18n-placeholder="namePlaceholder" placeholder="My API account"></label>
-          <label><span data-i18n="apiMode">API mode</span><select id="api-mode"><option value="chat" data-i18n="chatMode">Chat Completions · compatible APIs</option><option value="responses" data-i18n="responsesMode">Responses · OpenAI</option><option value="anthropic" data-i18n="anthropicMode">Anthropic Messages · Claude (/v1/messages)</option></select></label>
-          <small class="wide muted" data-i18n="apiModeHelp">Chat uses /chat/completions, Responses uses /responses, and Anthropic uses /v1/messages (x-api-key + anthropic-version: 2023-06-01).</small>
-          <label class="wide"><span data-i18n="baseUrl">Upstream Base URL</span><input id="base-url" required type="url" placeholder="https://api.openai.com/v1"><small data-i18n="baseUrlHelp">Include the API prefix, such as /v1. Completion paths are added automatically. Keep the original provider URL even when relay is enabled.</small></label>
-          <label class="wide"><span data-i18n="apiKey">API key</span><input id="api-key" type="password" autocomplete="new-password"><small id="key-help"></small></label>
-          <label class="checkbox wide"><input id="profile-enabled" type="checkbox" checked><span data-i18n="enableProvider">Enable this provider</span></label>
-          <label class="checkbox wide"><input id="opencode-profile" type="checkbox"><span data-i18n="opencodeProfile">OpenCode compatibility profile</span></label>
-          <small class="wide muted" data-i18n="opencodeProfileHelp">Sends the OpenCode client User-Agent (opencode/2.5.1) to this provider. Off by default; use only when the provider permits it.</small>
-          <label class="checkbox wide"><input id="normalize-compat" type="checkbox"><span data-i18n="normalizeCompatState">Normalize client state compatibility</span></label>
-          <small class="wide muted" data-i18n="normalizeCompatStateHelp">Normalizes saved compatibility flags and turns HTTP 400/403 location-restriction responses into fixed local errors. Off by default; it does not bypass access or location checks.</small>
-        </div>
-        <details><summary data-i18n="savedPresets">Reusable custom presets</summary><p class="small muted spaced" data-i18n="savedPresetsHelp">Save the current visible connection, OpenCode compatibility profile, models, and relay settings only. API keys, custom headers, local IDs, and key hints are excluded. Saving a preset does not save this provider.</p><div class="preset-box"><label><span data-i18n="presetName">Preset name</span><input id="custom-preset-name" maxlength="100"></label><button id="save-preset" type="button" data-i18n="savePreset">Save settings as preset</button><button id="remove-preset" type="button" class="danger" data-i18n="removePreset">Delete selected saved preset…</button></div></details>
-      </div>
-      <div id="editor-models" role="tabpanel" aria-labelledby="editor-tab-models" tabindex="0" hidden>
-        <div class="form-section-heading"><h3 data-i18n="models">Models</h3><div class="button-row"><button id="discover-models" type="button" data-i18n="fetchModels">Fetch saved provider models…</button><button id="add-model" type="button" data-i18n="addModel">Add model</button></div></div>
-        <p class="small muted spaced-bottom" data-i18n="autofillHelp">Defaults are conservative suggestions, not discovered provider capabilities. Existing values change only when you explicitly apply Autofill or a mode. Changing ID, language, or API mode never rewrites them.</p>
-        <div id="discovery-panel" class="subpanel" hidden><label><span data-i18n="discoveredModel">Discovered model ID</span><select id="discovered-model-select"></select></label><button id="add-discovered" type="button" data-i18n="addDiscovered">Add selected model</button><p id="discovery-note" class="small muted"></p></div>
-        <div id="model-fields"></div>
-        <datalist id="discovered-models"></datalist>
-      </div>
-      <div id="editor-relay" role="tabpanel" aria-labelledby="editor-tab-relay" tabindex="0" hidden>
-        <div class="info-strip"><div><strong data-i18n="relayOptional">Optional local relay</strong><span data-i18n="relayEditorHelp">Off by default. Forwards only to this profile's upstream URL. It does not change access rights, retry requests, or fall back to another provider.</span></div></div>
-        <div class="form-grid">
-          <label class="checkbox wide"><input id="relay-enabled" type="checkbox"><span data-i18n="enableRelay">Use the bridge runtime relay</span></label>
-          <label><span data-i18n="proxyMode">Outgoing proxy</span><select id="relay-proxy-mode"><option value="direct" data-i18n="proxyDirect">Direct · no proxy</option><option value="global" data-i18n="proxyGlobal">As in Bypass (global)</option><option value="system" data-i18n="proxySystem">System proxy</option><option value="custom" data-i18n="proxyCustom">Custom proxy URL</option></select></label>
-          <label><span data-i18n="proxyUrl">Custom proxy URL</span><input id="relay-proxy-url" type="text" spellcheck="false" placeholder="http://127.0.0.1:7890"><small data-i18n="proxyUrlHelp">HTTP(S) or SOCKS5 URL, remote hosts and user:pass credentials are supported. Used only in custom mode. Credentials are masked in statuses and exports.</small></label>
-          <label><span data-i18n="relayTimeout">Relay timeout (seconds)</span><input id="relay-timeout" type="number" min="5" max="600" step="1" value="180"></label>
-          <label class="checkbox"><input id="relay-force-stream" type="checkbox"><span data-i18n="forceStream">Force upstream streaming</span></label>
-          <label class="checkbox wide"><input id="relay-filter-placeholders" type="checkbox"><span data-i18n="filterPlaceholders">Filter recognized placeholder text</span></label>
-        </div>
-        <p class="small muted spaced" data-i18n="rewriteHelp">Rewrites are optional and off by default. Enable them only for a known compatibility issue; filtering can remove content. Check the runtime documentation for exact behavior.</p>
-        <p class="small muted spaced" data-i18n="relaySaveHelp">Save and restart Antigravity to use changed relay settings. Local status controls are under Integration → Runtime & relay and never call the provider.</p>
-        <div class="subpanel spaced">
-          <h3 data-i18n="systemPromptTitle">System prompt override (relay)</h3>
-          <div class="form-grid">
-            <label class="checkbox wide"><input id="system-prompt-enabled" type="checkbox"><span data-i18n="systemPromptEnabled">Override system prompt</span></label>
-            <div id="system-prompt-options" class="form-grid wide" hidden>
-              <label><span data-i18n="systemPromptMode">System prompt mode</span><select id="system-prompt-mode"><option value="append" data-i18n="systemPromptAppend">Append · add to original prompt</option><option value="replace" data-i18n="systemPromptReplace">Replace · override system prompt</option></select></label>
-              <label><span data-i18n="systemPromptPreset">Preset</span><select id="system-prompt-preset-select"><option value="uncensored" data-i18n="systemPromptPresetUncensored">Uncensored / Raw</option><option value="opencode" data-i18n="systemPromptPresetOpenCode">OpenCode Style</option><option value="minimal" data-i18n="systemPromptPresetMinimal">Minimal / Zero-Fluff</option><option value="surgical-debugger" data-i18n="systemPromptPresetSurgicalDebugger">Surgical Debugger</option><option value="reverse-debug" data-i18n="systemPromptPresetReverseDebug">Reverse Engineering / Deep Debug</option><option value="autonomous" data-i18n="systemPromptPresetAutonomous">Autonomous Runner</option><option value="architect" data-i18n="systemPromptPresetArchitect">Architect / Safe Refactor</option><option value="custom" data-i18n="systemPromptPresetCustom">Custom</option></select></label>
-              <div class="system-prompt-action"><button id="system-prompt-preset" type="button" data-i18n="applySystemPromptPreset">Apply preset</button></div>
-              <label class="wide"><span data-i18n="systemPromptText">System prompt text</span><textarea id="system-prompt-text" rows="5" maxlength="200000" data-i18n-placeholder="systemPromptPlaceholder" placeholder="Enter system prompt text to append or replace…"></textarea></label>
-              <label class="checkbox wide"><input id="system-prompt-preserve-ide" type="checkbox" checked><span><span data-i18n="preserveIdeBase">Preserve IDE system base (replace mode)</span><small data-i18n="preserveIdeBaseHelp">In replace mode, replaces only &lt;identity&gt;, &lt;guidelines&gt;, and &lt;communication_style&gt; while preserving &lt;artifacts&gt;, &lt;user_information&gt;, &lt;skills&gt;, &lt;rules&gt; and the rest of the IDE base. Uncheck for Raw replacement (Custom preset only).</small></span></label>
-              <label class="checkbox wide"><input id="system-prompt-capture" type="checkbox"><span><span data-i18n="captureSystemPrompt">Save last incoming system prompt to file</span><small data-i18n="captureSystemPromptHelp">Writes the last incoming system prompt (without API keys or chat messages) to last-system-prompt.txt in the AGAVA data folder.</small></span></label>
-              <div class="button-row wide"><button id="open-system-prompt-file" type="button" data-i18n="openPromptFile">Open last-system-prompt.txt</button><button id="open-system-prompt-folder" type="button" data-i18n="openPromptFolder">Open data folder</button></div>
-            </div>
-          </div>
-        </div>
-        <div class="warning-strip spaced" data-i18n="migrationHelp">Existing Python / Omni relays and scheduled tasks are not adopted, stopped, or modified. To migrate, explicitly set the original upstream provider URL in the editor and retire the old relay yourself. A relay does not grant provider access or bypass client restrictions.</div>
-      </div>
-      <div id="editor-advanced" role="tabpanel" aria-labelledby="editor-tab-advanced" tabindex="0" hidden>
-        <div class="form-grid">
-          <label><span data-i18n="timeout">Provider timeout (seconds)</span><input id="timeout" type="number" min="5" max="600" step="1" value="180"><small data-i18n="timeoutHelp">While streaming, limits how long the provider can go silent.</small></label>
-          <label class="checkbox"><input id="clear-key" type="checkbox"><span data-i18n="clearKey">Clear the saved API key on save</span></label>
-          <label class="wide"><span data-i18n="headers">Custom headers (JSON)</span><textarea id="custom-headers" rows="4" spellcheck="false" placeholder='{"HTTP-Referer": "https://example.com"}'></textarea><small data-i18n="headersHelp">Blank keeps existing encrypted headers. {} clears them. Use only provider-required metadata; do not impersonate other clients. Host, cookie, and transport headers are reserved.</small></label>
-        </div>
-      </div>
-      <div id="form-error" class="form-error" role="alert" tabindex="-1" hidden></div>
-      <div class="dialog-footer"><span data-i18n="keysNeverShown">Saved keys are never shown in full.</span><div class="button-row"><button id="cancel-editor" type="button" data-i18n="cancel">Cancel</button><button id="save-profile" type="submit" class="primary" data-i18n="saveProvider">Save provider</button></div></div>
-    </form>
-  </dialog>
-  <template id="model-template">
-    <fieldset class="model-form">
-      <legend data-model-heading></legend>
-      <div class="form-grid">
-        <label><span data-i18n="modelId">Model ID</span><input class="model-id" required maxlength="300" list="discovered-models" placeholder="organization/model"></label>
-        <label><span data-i18n="displayName">Display name</span><input class="model-label" maxlength="120" data-i18n-placeholder="displayNamePlaceholder" placeholder="Name in Antigravity"></label>
-        <label class="checkbox"><input class="model-enabled" type="checkbox"><span data-i18n="enableModel">Enable model</span></label>
-        <label><span data-i18n="parameterMode">Parameter handling</span><select class="parameter-mode"><option value="auto" data-i18n="parametersAuto">Auto · safe optional parameters</option><option value="manual" data-i18n="parametersManual">Manual · explicit values</option></select></label>
-      </div>
-      <div class="model-preset-row">
-        <button type="button" class="autofill-model" data-i18n="autofill">Autofill suggestions…</button>
-        <label><span class="sr-only" data-i18n="modelPreset">Model mode</span><select class="model-preset"><option value="" data-i18n="chooseMode">Choose a mode</option><option value="provider-default" data-i18n="providerDefault">Provider default</option><option value="fast" data-i18n="fast">Fast</option><option value="balanced" data-i18n="balanced">Balanced</option><option value="deep" data-i18n="deep">Deep</option></select></label>
-        <button type="button" class="apply-model-preset" data-i18n="applyMode">Apply mode…</button>
-      </div>
-      <p class="model-note small muted" data-i18n="modelSuggestion">Suggested starting budgets only. Verify limits and image/reasoning support with your provider.</p>
-      <details class="model-details"><summary data-i18n="modelOptions">Model parameters & token budgets</summary><div class="form-grid advanced">
-        <label><span data-i18n="contextWindow">Context window (tokens)</span><input class="context-window" type="number" min="4096" max="4000000" step="1" required><small data-i18n="contextWindowHelp">Used for the context meter; must exceed the output budget.</small></label>
-        <label><span data-i18n="maxOutput">Maximum output tokens</span><input class="output-tokens" type="number" min="256" max="2000000" step="1" required></label>
-        <label><span data-i18n="temperature">Temperature (optional)</span><input class="temperature" type="number" min="0" max="2" step="any" placeholder="0–2"><small data-i18n="blankDefault">Blank means omit; the provider decides.</small></label>
-        <label><span data-i18n="topP">Top P (optional)</span><input class="top-p" type="number" min="0" max="1" step="any" placeholder="0–1"><small data-i18n="blankDefault">Blank means omit; the provider decides.</small></label>
-        <label><span data-i18n="reasoning">Reasoning effort</span><select class="reasoning-effort"><option value="" data-i18n="providerDefault">Provider default</option><option>none</option><option>minimal</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select><small data-i18n="reasoningHelp">Non-default levels require provider/model support. An unknown gateway model ID is not a capability guarantee.</small></label>
-        <label><span data-i18n="tokenParameter">Chat token limit parameter</span><select class="token-parameter"><option value="auto" data-i18n="automatic">Automatic</option><option value="max_tokens">max_tokens</option><option value="max_completion_tokens">max_completion_tokens</option><option value="none" data-i18n="doNotSend">Do not send</option></select></label>
-        <label class="checkbox wide"><input class="supports-images" type="checkbox"><span data-i18n="supportsImages">Allow image input (verify provider support)</span></label>
-        <label class="checkbox wide"><input class="early-compaction" type="checkbox"><span><span data-i18n="earlyCompaction">Early context compaction (experimental)</span><small data-i18n="earlyCompactionHelp">Off by default. Uses a reduced native checkpoint budget (50–95% of context, minimum 4096) and local token estimates instead of gateway usage. This option adds no history truncation or retries. More frequent compaction may cost API credits and lose older detail. Requires the updated integration, restart and a new conversation.</small></span></label>
-        <label class="wide"><span><span data-i18n="compactionPercent">Checkpoint budget</span> · <span class="compaction-percent-value">70%</span></span><input class="compaction-percent" type="range" min="50" max="95" step="1" value="70" disabled><small data-i18n="compactionPercentHelp">50% means earlier compaction; 95% keeps more history but leaves less headroom. The percentage requests a native budget, not an exact trigger. Used only when early compaction is enabled.</small></label>
-      </div><p class="small muted spaced" data-i18n="parameterHelp">Auto may omit optional sampling and choose safe family defaults at request time. The saved values stay visible and unchanged. Manual sends selected optional values; unsupported combinations can fail. No arbitrary request JSON is added.</p></details>
-      <button type="button" class="remove-model danger small" data-i18n="removeModel">Remove model…</button>
-    </fieldset>
-  </template>
-  <script src="ui-helpers.js"></script>
+  <footer><span data-i18n="launcherFooter">Service-only launcher · no live IDE access</span><button id="open-docs" class="link" type="button" data-i18n="docs">Documentation</button></footer>
   <script src="i18n.js"></script>
+  <script src="ui-helpers.js"></script>
   <script src="renderer.js"></script>
 </body>
 </html>

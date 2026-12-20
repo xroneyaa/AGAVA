@@ -225,7 +225,9 @@ test('relay does not follow redirects or retry authentication, rate, provider, o
     assert.equal(response.status, expected);
     assert.equal(JSON.parse(response.text).error.code, category);
     assert.equal(relay.status().lastFailure.category, category);
-    assert.doesNotMatch(response.text + JSON.stringify(relay.status()), /private-key|private-prompt|location/);
+    assert.doesNotMatch(response.text + JSON.stringify(relay.status()), /private-key|location/);
+    if (code >= 400 && code < 500) assert.match(JSON.parse(response.text).error.message, /private-prompt/);
+    else assert.doesNotMatch(response.text, /private-prompt/);
     assert.equal(response.headers.location, undefined);
   }
   assert.equal(calls, 5);

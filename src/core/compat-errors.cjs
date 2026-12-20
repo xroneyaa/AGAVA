@@ -1,7 +1,8 @@
 'use strict';
 
 // Detection and normalization of HTTP 400/403 location-restriction responses.
-// No provider text is ever forwarded: only fixed, localized messages leave.
+// Provider details are bounded and redacted before they cross the local relay.
+const { redactText } = require('./logger.cjs');
 const LOCATION_MESSAGES = Object.freeze({
   location_restricted: Object.freeze({
     message: 'The provider rejected the request because of a location restriction. No automatic retry, route change, or access bypass was attempted.',
@@ -50,16 +51,46 @@ function detectLocationRestriction(status, body) {
   return null;
 }
 
-function normalizeProviderError(status, body, options = {}) {
-  const flags = normalizeCompatFlags(options);
-  const safeStatus = Number.isInteger(status) && status >= 100 && status <= 599 ? status : 502;
-  const restriction = detectLocationRestriction(safeStatus, body);
-  if (restriction) {
-    return { ...restriction, normalized: true, compatProfileActive: flags.spoofOpenCode, compatNormalization: flags.normalizeCompatState };
-  }
-  const copy = LOCATION_MESSAGES.provider_http;
-  return { status: safeStatus, code: 'provider_http', category: 'http', retryable: false, message: copy.message, messageRu: copy.messageRu,
-    normalized: flags.normalizeCompatState, compatProfileActive: flags.spoofOpenCode, compatNormalization: flags.normalizeCompatState };
+function providerDetails(body, options = {}) {
+  const raw = bodyText(body).slice(0, 64 * 1024);
+  let parsed;
+  try { parsed = JSON.parse(raw); } catch { parsed = null; }
+  const error = parsed?.error ?? parsed;
+  const code = typeof error?.code === 'string' ? error.code : '';
+  const message = typeof error?.message === 'string' ? error.message
+    : typeof error === 'string' ? error : raw;
+  const secrets = [options.apiKey, ...(options.knownSecrets || []),
+    ...Object.values(options.headers || {}), ...Object.values(options.customHeaders || {})];
+  for (const secret of [...secrets]) if (typeof secret === 'string' && /^(?:Bearer|Basic) /i.test(secret)) secrets.push(secret.replace(/^\S+\s+/,''));
+  // Mask whole values before truncating: never expose a partial key or URL password.
+  const safe = redactText(typeof message === 'string' ? message : '', secrets)
+    .replace(/\b(?:sk|rk|pk)-[A-Za-z0-9_-]+/g, '[redacted]')
+    .replace(/\bAIza[A-Za-z0-9_-]+/g, '[redacted]')
+    .replace(/([?&](?:key|password|secret|credential|auth)=)[^&#\s]+/gi, '$1[redacted]')
+    .replace(/<[^>]*>/g, ' ').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+  return { code: redactText(code, secrets).replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 64),
+    message: safe, context: code === 'context_length_exceeded' ||
+      /maximum context length|too many tokens|context[ _-]length|input token count exceeds|(?:token|токен).{0,40}(?:limit|exceed|лимит|превыш)|(?:limit|exceed|лимит|превыш).{0,40}(?:token|токен)|\d+\s*万\s*tokens?|上下文.{0,20}(?:超|限制)|(?:超过|超出).{0,20}(?:token|令牌)/i.test(message) };
 }
 
-module.exports = { LOCATION_RULES, LOCATION_MESSAGES, normalizeCompatFlags, detectLocationRestriction, normalizeProviderError };
+function normalizeProviderError(status, body, options = {}) {
+  const flags = normalizeCompatFlags(options);
+  const safeStatus = Number.isInteger(status) && status >= 400 && status <= 599 ? status : 502;
+  const details = providerDetails(body, options);
+  const metadata = { compatProfileActive: flags.spoofOpenCode, compatNormalization: flags.normalizeCompatState };
+  if (safeStatus >= 400 && safeStatus < 500 && details.context) {
+    const prefix = 'The input token count exceeds the maximum number of tokens';
+    const message = (prefix + (details.message ? ': ' + details.message : '.')).slice(0, 300);
+    return { status: 400, code: 'context_length_exceeded', geminiStatus: 'INVALID_ARGUMENT',
+      category: 'context', retryable: false, message, messageRu: message, normalized: true, ...metadata };
+  }
+  const restriction = detectLocationRestriction(safeStatus, body);
+  if (restriction) return { ...restriction, normalized: true, ...metadata };
+  const prefix = 'Custom provider returned HTTP ' + safeStatus;
+  const detail = safeStatus < 500 ? [details.code, details.message].filter(Boolean).join(': ') : '';
+  const message = (prefix + (detail ? ': ' + detail : '.')).slice(0, 300);
+  return { status: safeStatus, code: details.code || 'provider_http', category: 'http', retryable: false,
+    message, messageRu: message, normalized: flags.normalizeCompatState, ...metadata };
+}
+
+module.exports = { LOCATION_RULES, LOCATION_MESSAGES, normalizeCompatFlags, detectLocationRestriction, normalizeProviderError, providerDetails };
