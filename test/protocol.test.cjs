@@ -2,10 +2,58 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { Readable } = require('node:stream');
-const { toChatRequest, toResponsesRequest, fromChatResponse, StreamTranslator, mergeCatalog, allocateCatalogSlots, normalizeSchema, toolAlias } = require('../src/core/protocol.cjs');
+const { toChatRequest, toResponsesRequest, fromChatResponse, StreamTranslator, mergeCatalog, allocateCatalogSlots, normalizeSchema, toolAlias, thinkingEffortFromModelId, matchesModel } = require('../src/core/protocol.cjs');
 const { parseSSE } = require('../src/core/transport.cjs');
 
 const model = { model: 'gpt-5-test', maxOutputTokens: 8192, tokenParameter: 'auto', supportsImages: true };
+
+test('native Thinking grouping and selected effort route to all provider request formats per request', () => {
+  const configured = { id: 'thinker', slot: 412, model: 'gateway/reasoner', label: 'Reasoner', contextWindow: 128000,
+    maxOutputTokens: 8192, reasoningEffort: 'medium', supportsThinking: true, tokenParameter: 'auto' };
+  const allocated = allocateCatalogSlots({ models: { google: { model: 'MODEL_PLACEHOLDER_M400' } } }, [configured]);
+  const catalog = mergeCatalog({ models: { google: { model: 'MODEL_PLACEHOLDER_M400' } }, groupedModels: {},
+    agentModelSorts: [{ groups: [{ modelIds: ['google'] }, { modelIds: [] }] }] }, allocated);
+  const custom = catalog.models['bridge-thinker'];
+  assert.equal(custom.supportsThinking, true);
+  assert.equal(custom.modelId, 'bridge-thinker');
+  assert.equal(custom.isCustom, undefined);
+  assert.deepEqual(catalog.groupedModels['bridge-thinker'], {
+    displayName: 'Reasoner',
+    supportedThinkingLevels: [
+      { thinkingSuffix: 'low', thinkingDisplayName: 'Low' },
+      { thinkingSuffix: 'medium', thinkingDisplayName: 'Medium' },
+      { thinkingSuffix: 'high', thinkingDisplayName: 'High' },
+      { thinkingSuffix: 'extra-high', thinkingDisplayName: 'Extra High' },
+    ],
+    defaultThinkingSuffix: 'medium',
+  });
+  assert.deepEqual(catalog.agentModelSorts[0].groups[0].modelIds,
+    ['google', 'bridge-thinker-low', 'bridge-thinker-medium', 'bridge-thinker-high', 'bridge-thinker-extra-high']);
+  assert.deepEqual(catalog.agentModelSorts[0].groups[1].modelIds, []);
+  for (const effort of ['low', 'medium', 'high', 'extra-high']) {
+    const variant = catalog.models[`bridge-thinker-${effort}`];
+    assert.equal(variant.modelId, `bridge-thinker-${effort}`);
+    assert.match(variant.model, /^MODEL_PLACEHOLDER_M\d+$/);
+    assert.equal(variant.isCustom, undefined);
+  }
+  assert.equal(new Set(Object.values(allocated[0].thinkingSlots)).size, 4);
+  assert.deepEqual(allocateCatalogSlots({ models: { google: { model: 'MODEL_PLACEHOLDER_M400' } } }, allocated)[0].thinkingSlots,
+    allocated[0].thinkingSlots, 'variant slots remain stable across catalog refreshes');
+  assert.equal(catalog.models.google.model, 'MODEL_PLACEHOLDER_M400');
+  assert.equal(thinkingEffortFromModelId('models/MODEL_PLACEHOLDER_M412-extra-high'), 'xhigh');
+  assert.equal(matchesModel(configured, 'bridge-thinker-extra-high'), true);
+  assert.equal(matchesModel({ ...configured, supportsThinking: false }, 'bridge-thinker-extra-high'), false);
+  const body = { generationConfig: { maxOutputTokens: 8192 }, contents: [{ role: 'user', parts: [{ text: 'Think' }] }] };
+  for (const [suffix, effort] of [['-low', 'low'], ['-medium', 'medium'], ['-high', 'high'], ['-extra-high', 'xhigh']]) {
+    const model = { ...configured, requestThinkingEffort: thinkingEffortFromModelId('bridge-thinker' + suffix) };
+    const chat = toChatRequest(body, model, false).payload;
+    assert.equal(chat.reasoning_effort, effort);
+    assert.deepEqual(toResponsesRequest(chat).reasoning, { effort });
+  }
+  assert.equal(toChatRequest(body, configured, false).payload.reasoning_effort, 'medium');
+  const native = { generationConfig: { thinkingConfig: { thinkingLevel: 3 } }, contents: [{ role: 'user', parts: [{ text: 'Think' }] }] };
+  assert.equal(toChatRequest(native, configured, false).payload.reasoning_effort, 'high');
+});
 
 test('tool history preserves parallel calls to the same function, mixed text, and replies without IDs', () => {
   const result = toChatRequest({ systemInstruction: { parts: [{ text: 'Follow project instructions.' }] },
@@ -64,6 +112,57 @@ test('Responses API uses function call items and disables server-side conversati
   assert.deepEqual(request.reasoning, { effort: 'high' });
 });
 
+test('thinkingLevels selector supports Max, 0/1/N levels, defaultThinkingSuffix, and overflow slot allocation without collisions', () => {
+  const base = { id: 'sel', slot: 410, model: 'gateway/reasoner', label: 'Selector', contextWindow: 128000, maxOutputTokens: 8192, tokenParameter: 'auto' };
+  // 0 levels -> 1 slot, no submenu
+  const zero = { ...base, reasoningEffort: 'max', thinkingLevels: [] };
+  const allocZero = allocateCatalogSlots({ models: {} }, [zero]);
+  const catZero = mergeCatalog({ models: {}, groupedModels: {}, agentModelSorts: [{ groups: [{ modelIds: [] }] }] }, allocZero);
+  assert.equal(Object.keys(allocZero[0].thinkingSlots).length, 0);
+  assert.equal(catZero.groupedModels['bridge-sel'], undefined);
+  assert.deepEqual(catZero.agentModelSorts[0].groups[0].modelIds, ['bridge-sel']);
+  assert.equal(toChatRequest({ contents: [{ role: 'user', parts: [{ text: 'Hi' }] }] }, zero, false).payload.reasoning_effort, 'max');
+  // 1 level -> 1 slot, no submenu
+  const one = { ...base, reasoningEffort: 'high', thinkingLevels: ['max'] };
+  const allocOne = allocateCatalogSlots({ models: {} }, [one]);
+  const catOne = mergeCatalog({ models: {}, groupedModels: {}, agentModelSorts: [{ groups: [{ modelIds: [] }] }] }, allocOne);
+  assert.equal(Object.keys(allocOne[0].thinkingSlots).length, 0);
+  assert.equal(catOne.groupedModels['bridge-sel'], undefined);
+  assert.equal(toChatRequest({ contents: [{ role: 'user', parts: [{ text: 'Hi' }] }] }, one, false).payload.reasoning_effort, 'high');
+  // 3 levels including Extra High and Max -> only 3 variants, defaultThinkingSuffix uses suffix ('extra-high')
+  const multi = { ...base, reasoningEffort: 'xhigh', thinkingLevels: ['low', 'xhigh', 'max'] };
+  const allocMulti = allocateCatalogSlots({ models: {} }, [multi]);
+  const catMulti = mergeCatalog({ models: {}, groupedModels: {}, agentModelSorts: [{ groups: [{ modelIds: [] }] }] }, allocMulti);
+  assert.deepEqual(catMulti.groupedModels['bridge-sel'], {
+    displayName: 'Selector',
+    supportedThinkingLevels: [
+      { thinkingSuffix: 'low', thinkingDisplayName: 'Low' },
+      { thinkingSuffix: 'extra-high', thinkingDisplayName: 'Extra High' },
+      { thinkingSuffix: 'max', thinkingDisplayName: 'Max' },
+    ],
+    defaultThinkingSuffix: 'extra-high',
+  });
+  assert.deepEqual(catMulti.agentModelSorts[0].groups[0].modelIds, ['bridge-sel-low', 'bridge-sel-extra-high', 'bridge-sel-max']);
+  assert.equal(thinkingEffortFromModelId('bridge-sel-max'), 'max');
+  assert.equal(matchesModel(multi, 'bridge-sel-max'), true);
+  assert.equal(matchesModel(multi, 'bridge-sel-medium'), false);
+  // Request mapping for Max without mutating base model
+  const snapshot = structuredClone(multi);
+  const req = toChatRequest({ contents: [{ role: 'user', parts: [{ text: 'Think' }] }] }, { ...multi, requestThinkingEffort: 'max' }, false).payload;
+  assert.equal(req.reasoning_effort, 'max');
+  assert.deepEqual(toResponsesRequest(req).reasoning, { effort: 'max' });
+  assert.deepEqual(multi, snapshot);
+  // Overflow past 599 into 600..1650 for many models with 5 thinking levels (45 * 6 = 270 slots)
+  const many = Array.from({ length: 45 }, (_, i) => ({
+    ...base, id: `m${i}`, slot: undefined, label: `M${i}`, thinkingLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+  }));
+  const allocMany = allocateCatalogSlots({ models: { google: { model: 'MODEL_PLACEHOLDER_M400' } } }, many);
+  const allSlots = allocMany.flatMap(m => [m.slot, ...Object.values(m.thinkingSlots)]);
+  assert.equal(allSlots.length, 270);
+  assert.equal(new Set(allSlots).size, 270);
+  assert.ok(allSlots.some(slot => slot >= 600));
+});
+
 test('max reasoning is passed unchanged to Chat Completions and Responses', () => {
   const { payload } = toChatRequest({ contents: [{ role: 'user', parts: [{ text: 'Analyze this code.' }] }] }, { ...model, reasoningEffort: 'max' }, true);
   assert.equal(payload.reasoning_effort, 'max');
@@ -114,7 +213,7 @@ test('custom slots avoid placeholder IDs already used by Google and each other',
   assert.equal(catalog.models.google.model, 'MODEL_PLACEHOLDER_M400');
 });
 
-test('the native compaction budget follows each custom context window and assigned slot', () => {
+test('custom catalog injection keeps full budgets and omits disabled checkpoint metadata', () => {
   const builtin = { model: 'MODEL_PLACEHOLDER_M400', modelExperiments: { experiments: {
     CASCADE_USE_EXPERIMENT_CHECKPOINTER: { stringValue: '{"max_token_limit":"256000"}' },
   } } };
@@ -127,14 +226,9 @@ test('the native compaction budget follows each custom context window and assign
   assert.deepEqual(merged.models.builtin, builtin);
   for (const model of models) {
     const entry = merged.models[`bridge-${model.id}`];
-    const checkpoint = JSON.parse(entry.modelExperiments.experiments.CASCADE_USE_EXPERIMENT_CHECKPOINTER.stringValue);
     assert.equal(entry.maxTokens, model.contextWindow);
     assert.equal(entry.maxOutputTokens, model.maxOutputTokens);
-    assert.equal(checkpoint.max_token_limit, String(model.contextWindow));
-    assert.equal(checkpoint.checkpoint_model, entry.model);
-    assert.equal(checkpoint.strategy, 'CHECKPOINT_STRATEGY_SAME_MODEL');
-    assert.ok(Number(checkpoint.max_output_tokens) <= model.maxOutputTokens);
-    assert.ok(Number(checkpoint.token_threshold) + Number(checkpoint.max_output_tokens) < model.contextWindow);
+    assert.equal(entry.modelExperiments, undefined);
   }
 });
 

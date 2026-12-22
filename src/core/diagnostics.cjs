@@ -1,13 +1,15 @@
 'use strict';
 
 const { performance } = require('node:perf_hooks');
-const { readLimited, parseSSE } = require('./transport.cjs');
+const { readLimited, parseSSE, decodeStream } = require('./transport.cjs');
 const { fromChatResponse, fromResponsesResponse, StreamTranslator } = require('./protocol.cjs');
 const { fromAnthropicResponse, AnthropicStreamTranslator } = require('./anthropic-protocol.cjs');
-const { detectLocationRestriction } = require('./compat-errors.cjs');
+const { detectLocationRestriction, extractProviderErrorDetail } = require('./compat-errors.cjs');
 const { DIAGNOSTICS_MAX_DURATION_MS: MAX_DURATION_MS } = require('./constants.cjs');
 const MAX_REQUESTS = 3;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+const MAX_ERROR_BODY_BYTES = 64 * 1024;
+const ERROR_BODY_TIMEOUT_MS = 2000;
 const MAX_OUTPUT_TOKENS = 2048;
 const ECHO_NAME = 'bridge_diagnostic_echo';
 const ECHO_VALUE = 42;
@@ -48,10 +50,28 @@ const TIMEOUT_CODES = new Set(['ETIMEDOUT', 'ESOCKETTIMEDOUT', 'ERR_HTTP_REQUEST
 const NETWORK_CODES = new Set(['ECONNRESET', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EPIPE', 'EHOSTUNREACH', 'ENETUNREACH', 'EPROTO', 'ERR_STREAM_PREMATURE_CLOSE', 'ERR_TLS_CERT_ALTNAME_INVALID', 'CERT_HAS_EXPIRED', 'SELF_SIGNED_CERT_IN_CHAIN', 'DEPTH_ZERO_SELF_SIGNED_CERT']);
 
 class DiagnosticFailure extends Error {
-  constructor(category, status) {
+  constructor(category, status, providerError = null) {
     super(MESSAGES[category]);
     this.category = category;
     this.status = status;
+    this.providerError = providerError || null;
+  }
+}
+
+async function readErrorBody(response) {
+  let timer;
+  try {
+    const stream = decodeStream(response);
+    const work = readLimited(stream, MAX_ERROR_BODY_BYTES).then(buf => buf.toString('utf8'));
+    const timeout = new Promise(resolve => {
+      timer = setTimeout(() => { destroy(stream); destroy(response); resolve(''); }, ERROR_BODY_TIMEOUT_MS);
+      timer.unref?.();
+    });
+    return await Promise.race([work.catch(() => ''), timeout]);
+  } catch {
+    return '';
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -81,7 +101,7 @@ function errorCategory(error) {
   return null;
 }
 
-function classify(error, phase, aborted) {
+function classify(error, phase, aborted, model = {}) {
   if (aborted) return new DiagnosticFailure('timeout');
   if (error instanceof DiagnosticFailure) return error;
   const status = errorStatus(error);
@@ -89,11 +109,12 @@ function classify(error, phase, aborted) {
   if (status !== undefined) {
     // Structured adapters may attach the already-received error body or a
     // pre-classified location flag; no extra network read happens here.
-    if (error?.locationRestricted === true && (status === 400 || status === 403)) return new DiagnosticFailure('location', status);
     const body = error?.body ?? error?.data ?? error?.response?.body ?? error?.response?.data;
-    if (typeof body !== 'undefined' && detectLocationRestriction(status, body)) return new DiagnosticFailure('location', status);
-    if (['authentication', 'rate_limit', 'configuration', 'network', 'timeout'].includes(category)) return new DiagnosticFailure(category, status);
-    return new DiagnosticFailure(statusCategory(status), status);
+    const providerError = typeof body !== 'undefined' ? extractProviderErrorDetail(status, body, model) : null;
+    if (error?.locationRestricted === true && (status === 400 || status === 403)) return new DiagnosticFailure('location', status, providerError);
+    if (typeof body !== 'undefined' && detectLocationRestriction(status, body)) return new DiagnosticFailure('location', status, providerError);
+    if (['authentication', 'rate_limit', 'configuration', 'network', 'timeout'].includes(category)) return new DiagnosticFailure(category, status, providerError);
+    return new DiagnosticFailure(statusCategory(status), status, providerError);
   }
   if (category) return new DiagnosticFailure(category);
   if (error?.name === 'AbortError' || TIMEOUT_CODES.has(error?.code)) return new DiagnosticFailure('timeout');
@@ -133,14 +154,15 @@ function acceptNative(value, result, details) {
   if (usage) details.usage = usage;
 }
 
-function streamFailure(event) {
+function streamFailure(event, model = {}) {
   if (!event || typeof event !== 'object' || Array.isArray(event)) throw new DiagnosticFailure('protocol');
   if (!event.error && !['error', 'response.failed'].includes(event.type) && !event.response?.error) return;
-  // Numeric HTTP status fields are sufficient for access/quota classification;
-  // never copy or search an upstream error message, even on an HTTP 200 stream.
   const status = errorStatus(event) ?? errorStatus(event.error) ?? httpStatus(event.error?.code)
     ?? errorStatus(event.response?.error) ?? httpStatus(event.response?.error?.code);
-  throw new DiagnosticFailure(status === undefined ? 'protocol' : statusCategory(status), status);
+  const errorPayload = event.error ?? event.response?.error ?? event;
+  const providerError = extractProviderErrorDetail(status, typeof errorPayload === 'string' ? errorPayload : { error: errorPayload }, model);
+  throw new DiagnosticFailure(status === undefined ? 'protocol' : statusCategory(status), status,
+    providerError.message || providerError.code || providerError.type ? providerError : null);
 }
 
 // Translators intentionally hold tool calls until terminal completion. Track
@@ -232,7 +254,7 @@ async function* limitedStream(response) {
   }
 }
 
-async function consume(response, names, mode, details) {
+async function consume(response, names, mode, details, model = {}) {
   const result = { parts: [] };
   const type = String(response.headers?.['content-type'] || '').toLowerCase();
   if (type.includes('text/event-stream')) {
@@ -240,7 +262,7 @@ async function consume(response, names, mode, details) {
     const translator = mode === 'anthropic' ? new AnthropicStreamTranslator(names) : new StreamTranslator(mode, names);
     const order = preambleOrder(mode);
     for await (const event of parseSSE(limitedStream(response))) {
-      streamFailure(event);
+      streamFailure(event, model);
       const values = translator.accept(event);
       order.accept(event);
       for (const value of values) acceptNative(value, result, details);
@@ -252,7 +274,7 @@ async function consume(response, names, mode, details) {
   } else {
     details.format = 'json';
     const data = JSON.parse((await readLimited(response, MAX_RESPONSE_BYTES)).toString('utf8'));
-    streamFailure(data);
+    streamFailure(data, model);
     const value = mode === 'anthropic' ? fromAnthropicResponse(data, names)
       : mode === 'responses' ? fromResponsesResponse(data, names) : fromChatResponse(data, names);
     acceptNative(value, result, details);
@@ -332,6 +354,10 @@ function followupRequest(first, result, call) {
 }
 
 function reportCheck(name, ok, started, details, failure) {
+  const providerError = failure?.providerError;
+  const detail = providerError && (providerError.formatted || providerError.message)
+    ? String(providerError.formatted || providerError.message).slice(0, 1700)
+    : undefined;
   return {
     name, ok, durationMs: Math.max(0, Math.round(performance.now() - started)),
     ...(details.status === undefined ? {} : { status: details.status }),
@@ -339,6 +365,8 @@ function reportCheck(name, ok, started, details, failure) {
     ...(details.finishReason ? { finishReason: details.finishReason } : {}),
     ...(details.usage ? { usage: details.usage } : {}),
     ...(failure ? { category: failure.category } : {}),
+    ...(detail ? { detail } : {}),
+    ...(providerError ? { providerError } : {}),
     message: failure ? MESSAGES[failure.category] : SUCCESSES[name],
   };
 }
@@ -406,10 +434,20 @@ async function runDiagnostics(model, options = {}) {
           const status = httpStatus(response?.statusCode);
           if (status === undefined) throw new DiagnosticFailure('protocol');
           details.status = status;
-          if (status < 200 || status >= 300) throw new DiagnosticFailure(statusCategory(status), status);
+          if (status < 200 || status >= 300) {
+            const errorBody = await readErrorBody(response);
+            const relayDetail = typeof requested?.getUpstreamErrorDetail === 'function' ? requested.getUpstreamErrorDetail() : null;
+            const parsedDetail = extractProviderErrorDetail(status, errorBody, model);
+            const providerError = relayDetail && relayDetail.status === status && (relayDetail.message || relayDetail.code || relayDetail.type)
+              ? relayDetail
+              : parsedDetail;
+            const location = detectLocationRestriction(status, errorBody);
+            throw new DiagnosticFailure(location ? 'location' : statusCategory(status), status,
+              providerError.message || providerError.code || providerError.type ? providerError : null);
+          }
           phase = 'protocol';
           if (!(requested.names instanceof Map)) throw new DiagnosticFailure('protocol');
-          const result = await consume(response, requested.names, model.apiMode, details);
+          const result = await consume(response, requested.names, model.apiMode, details, model);
           if (controller.signal.aborted || performance.now() >= deadline) throw new DiagnosticFailure('timeout');
           return result;
         } finally {
@@ -423,7 +461,7 @@ async function runDiagnostics(model, options = {}) {
       checks.push(reportCheck(name, true, checkStarted, details));
       return result;
     } catch (error) {
-      const failure = classify(error, phase, controller.signal.aborted);
+      const failure = classify(error, phase, controller.signal.aborted, model);
       if (failure.status !== undefined) details.status = failure.status;
       checks.push(reportCheck(name, false, checkStarted, details, failure));
       return null;

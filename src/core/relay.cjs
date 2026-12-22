@@ -1,7 +1,7 @@
 'use strict';
 
 const http = require('node:http');
-const { normalizeProviderError } = require('./compat-errors.cjs');
+const { normalizeProviderError, extractProviderErrorDetail } = require('./compat-errors.cjs');
 const https = require('node:https');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
@@ -514,6 +514,7 @@ async function startRelay({ upstreamBaseUrl, credentials = () => ({}), settings 
   } catch { throw new RelayError('configuration', 400); }
   const counters = { requests: 0, streamed: 0, buffered: 0, failures: 0, denied: 0, filtered: 0 };
   const active = new Set();
+  let lastUpstreamError = null;
   let address;
   let running = true;
   let closing;
@@ -633,6 +634,16 @@ async function startRelay({ upstreamBaseUrl, credentials = () => ({}), settings 
       if (status < 200 || status >= 300) {
         const errorBody = await logUpstreamError(diagnostics, response, route, model, saved);
         const normalized = normalizeProviderError(status, errorBody, { ...saved, knownSecrets: Object.values(saved || {}) });
+        const detail = extractProviderErrorDetail(status, errorBody, { ...saved, knownSecrets: Object.values(saved || {}) });
+        lastUpstreamError = {
+          timestamp: Date.now(),
+          modelId: typeof model === 'string' ? model : '',
+          status,
+          code: detail.code,
+          type: detail.type,
+          message: detail.message,
+          formatted: detail.formatted,
+        };
         response.destroy();
         const category = status === 401 || status === 403 ? 'upstream_authentication' : status === 429 ? 'upstream_rate_limit'
           : status >= 300 && status < 400 ? 'upstream_redirect' : 'upstream_http';
@@ -642,6 +653,7 @@ async function startRelay({ upstreamBaseUrl, credentials = () => ({}), settings 
         error.providerError = { code: normalized.code === 'context_length_exceeded' ? 400 : category, ...(normalized.geminiStatus ? { status: normalized.geminiStatus } : {}), message: normalized.message };
         throw error;
       }
+      lastUpstreamError = null;
       const type = String(response.headers['content-type'] || 'application/json');
       const stream = decoded(response);
       const isSSE = type.split(';', 1)[0].trim().toLowerCase() === 'text/event-stream';
@@ -727,6 +739,7 @@ async function startRelay({ upstreamBaseUrl, credentials = () => ({}), settings 
   }
   address = `127.0.0.1:${server.address().port}`;
   return { url: `http://${address}${prefix}`, port: server.address().port,
+    getLastUpstreamError: () => lastUpstreamError ? { ...lastUpstreamError } : null,
     status: () => ({ running, port: Number(address.split(':')[1]), proxyMode: options.proxyMode,
       proxyUrl: redactProxyUrl(options.proxyUrl),
       forceStream: options.forceStream, filterPlaceholders: options.filterPlaceholders, ...counters,

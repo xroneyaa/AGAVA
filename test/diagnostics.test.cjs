@@ -126,7 +126,7 @@ function assertSafe(report) {
     assert.equal(typeof check.ok, 'boolean');
     assert.equal(typeof check.message, 'string');
     assert.ok(Number.isFinite(check.durationMs) && check.durationMs >= 0);
-    assert.ok(Object.keys(check).every(key => ['name', 'ok', 'durationMs', 'status', 'format', 'finishReason', 'usage', 'category', 'message'].includes(key)));
+    assert.ok(Object.keys(check).every(key => ['name', 'ok', 'durationMs', 'status', 'format', 'finishReason', 'usage', 'category', 'message', 'detail', 'providerError'].includes(key)));
   }
 }
 
@@ -434,13 +434,12 @@ test('sequence validates the final answer and stops without retrying a failed la
   assertSafe(report);
 });
 
-test('401, 403 and 429 stop at any sequence stage without reading error bodies or changing compatibility flags', async t => {
+test('401, 403 and 429 stop at any sequence stage and redact error bodies without changing compatibility flags', async t => {
   for (const status of [401, 403, 429]) for (const failAt of [1, 2, 3]) await t.test(`${status} stage ${failAt}`, async () => {
     let calls = 0;
-    let reads = 0;
-    const denied = new Readable({ read() { reads++; this.push(Buffer.from(SECRET)); this.push(null); } });
+    const denied = new Readable({ read() { this.push(Buffer.from(JSON.stringify({ error: { code: 'access_error', message: `Denied for ${SECRET}` } }))); this.push(null); } });
     denied.statusCode = status;
-    denied.headers = { 'content-type': 'text/plain' };
+    denied.headers = { 'content-type': 'application/json' };
     const before = structuredClone(MODEL);
     const report = await runDiagnostics(MODEL, { kind: 'sequence', requestModel: injected(({ model }) => {
       calls++;
@@ -456,11 +455,35 @@ test('401, 403 and 429 stop at any sequence stage without reading error bodies o
     assert.equal(report.checks.length, failAt);
     assert.equal(report.checks.at(-1).status, status);
     assert.equal(report.checks.at(-1).category, status === 429 ? 'rate_limit' : 'authentication');
-    assert.equal(reads, 0);
+    assert.match(report.checks.at(-1).detail, /access_error/);
+    assert.match(report.checks.at(-1).detail, /\[REDACTED\]/);
     assert.equal(denied.destroyed, true);
     assert.deepEqual(MODEL, before);
     assertSafe(report);
   });
+});
+
+test('diagnostics returns full sanitized HTTP 503 JSON and HTML/plain error details up to ~1500 chars', async () => {
+  const longReason = 'Service temporarily paused: ' + 'detail '.repeat(300) + `Bearer ${SECRET} sk-test-secret-123456`;
+  const report = await runDiagnostics(MODEL, { kind: 'text', requestModel: injected(() => response([
+    JSON.stringify({ error: { message: longReason, type: 'service_paused', code: 'service_paused' } }),
+  ], 'application/json', 503)) });
+  assert.equal(report.ok, false);
+  assert.equal(report.checks[0].status, 503);
+  assert.equal(report.checks[0].providerError.code, 'service_paused');
+  assert.equal(report.checks[0].providerError.type, 'service_paused');
+  assert.ok(report.checks[0].providerError.message.length <= 1500);
+  assert.match(report.checks[0].detail, /HTTP 503 \(service_paused\): Service temporarily paused/);
+  assert.doesNotMatch(report.checks[0].detail, /sk-test-secret/);
+  assertSafe(report);
+
+  const htmlReport = await runDiagnostics(MODEL, { kind: 'text', requestModel: injected(() => response([
+    `<html><body><h1>502 Bad Gateway</h1><p>Upstream down key=${SECRET}</p></body></html>`,
+  ], 'text/html', 502)) });
+  assert.equal(htmlReport.ok, false);
+  assert.match(htmlReport.checks[0].detail, /HTTP 502: 502 Bad Gateway Upstream down/);
+  assert.doesNotMatch(htmlReport.checks[0].detail, /<html>/);
+  assertSafe(htmlReport);
 });
 
 test('redirects and other HTTP errors fail closed without alternate routes or body logging', async t => {

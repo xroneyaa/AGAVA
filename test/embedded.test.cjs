@@ -165,6 +165,7 @@ function createFakeDom({ withSettings = true, label = 'Settings', withTestId = t
       node.parentElement = this; return node;
     }
     remove() { if (this.parentElement) { this.parentElement.children = this.parentElement.children.filter(child => child !== this); this.parentElement = null; } }
+    get firstChild() { return this.children[0] || null; }
     get previousElementSibling() { if (!this.parentElement) return null; const index = this.parentElement.children.indexOf(this); return index > 0 ? this.parentElement.children[index - 1] : null; }
     get nextSibling() { if (!this.parentElement) return null; const index = this.parentElement.children.indexOf(this); return index >= 0 ? this.parentElement.children[index + 1] || null : null; }
     contains(node) { return node === this || this.children.some(child => child.contains(node)); }
@@ -329,7 +330,7 @@ test('loopback UI trigger requires POST, loopback host, valid origin and per-ses
 });
 
 test('embedded runtime constants, pill injection code and host attachment are safe without Electron', () => {
-  assert.equal(embedded.RUNTIME_VERSION, '2.0.3');
+  assert.equal(embedded.RUNTIME_VERSION, '2.1.0');
   assert.deepEqual(embedded.HOTKEY_KEYS, ['F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11']);
   assert.equal(embedded.DEFAULT_HOTKEY, 'F8');
   const script = embedded.pillScript({ healthy: true, debug: true, route: 'custom', triggerUrl: 'http://127.0.0.1:1234/agava-ui/abc', triggerToken: 'abc', consoleToken: 'c'.repeat(48), hotkey: 'F8', icon: 'data:image/png;base64,AAAA' });
@@ -596,7 +597,7 @@ test('console trigger channel and HTTP loopback channel share clickId deduplicat
 });
 
 test('pill mounts in the Settings footer row and remains inside the sidebar without Settings', () => {
-  const payload = { version: '2.0.3', enabled: true, healthy: true, hotkey: 'F8', triggerUrl: 'http://127.0.0.1:1/agava-ui/' + 'a'.repeat(48), triggerToken: 'a'.repeat(48) };
+  const payload = { version: '2.1.0', enabled: true, healthy: true, hotkey: 'F8', triggerUrl: 'http://127.0.0.1:1/agava-ui/' + 'a'.repeat(48), triggerToken: 'a'.repeat(48) };
   for (const withSettings of [true, false]) {
     const dom = createFakeDom({ withSettings });
     const context = vm.createContext({
@@ -848,7 +849,7 @@ test('embedded model check keeps a safe structured failure reason without leakin
       assert.equal(report.checks[0].status, 401);
       assert.match(report.summary, /authentication or access was denied/i);
       assert.doesNotMatch(JSON.stringify(report), new RegExp(secret));
-      assert.doesNotMatch(JSON.stringify(report), /bad key/);
+      assert.match(report.checks[0].detail, /HTTP 401: bad key \[REDACTED\]/);
     } finally {
       await new Promise(resolve => { upstream.close(resolve); upstream.closeAllConnections(); });
     }
@@ -957,4 +958,387 @@ test('agava:list-models unseals saved API key and headers and omits content-type
     assert.equal(seen[0].headers['content-type'], undefined);
     assert.equal(seen[0].headers['content-length'], undefined);
   });
+});
+
+test('handlePickerCommand validates allowlist, updates model fields safely, and handles thinking override', async () => {
+  const fake = createFakeElectron();
+  await withFakeElectron(fake, async mod => {
+    const store = mod.configStore();
+    store.save({
+      name: 'Picker fixture', baseUrl: 'https://example.invalid/v1', apiMode: 'chat', apiKey: 'PRIVATE-KEY-123',
+      models: [{
+        model: 'demo/think', label: 'Demo Think', contextWindow: 128000, maxOutputTokens: 8192,
+        tokenParameter: 'max_completion_tokens', reasoningEffort: 'high',
+        thinkingLevels: ['low', 'high', 'max'], supportsImages: false, advancedParameters: false,
+        temperature: 0.3, topP: 0.8,
+      }],
+    });
+    const profile = store.list().find(item => item.name === 'Picker fixture');
+    const model = profile.models[0];
+    const overrides = new Map();
+    mod.setRouterController({
+      setThinkingOverride: (id, effort) => { if (effort) overrides.set(id, effort); else overrides.delete(id); },
+      getThinkingOverrides: () => Object.fromEntries(overrides.entries()),
+      getLastUpstreamError: () => null,
+    });
+    const projected = mod.pickerModelsPayload().filter(item => item.profileId === profile.id);
+    assert.equal(projected.length, 1);
+    assert.equal(projected[0].label, 'Demo Think');
+    assert.doesNotMatch(JSON.stringify(projected), /PRIVATE-KEY-123|example\.invalid/);
+    // Update allowed fields + try smuggled fields (tokenParameter/thinkingLevels/apiKey must be ignored)
+    const updated = mod.handlePickerCommand(JSON.stringify({
+      type: 'update-model', profileId: profile.id, modelId: model.id,
+      changes: {
+        contextWindow: 256000, maxOutputTokens: 16384, supportsImages: true, advancedParameters: true,
+        temperature: 0.5, tokenParameter: 'none', thinkingLevels: ['low'], apiKey: 'EVIL',
+      },
+    }));
+    assert.equal(updated.ok, true);
+    const saved = store.list().find(item => item.id === profile.id).models[0];
+    assert.equal(saved.contextWindow, 256000);
+    assert.equal(saved.maxOutputTokens, 16384);
+    assert.equal(saved.supportsImages, true);
+    assert.equal(saved.advancedParameters, true);
+    assert.equal(saved.temperature, 0.5);
+    assert.equal(saved.topP, 0.8);
+    assert.equal(saved.tokenParameter, 'max_completion_tokens');
+    assert.deepEqual(saved.thinkingLevels, ['low', 'high', 'max']);
+    // Invalid maxOutputTokens fails safely without corrupting config
+    const bad = mod.handlePickerCommand(JSON.stringify({
+      type: 'update-model', profileId: profile.id, modelId: model.id,
+      changes: { maxOutputTokens: 200000 },
+    }));
+    assert.equal(bad.ok, false);
+    assert.equal(store.list().find(item => item.id === profile.id).models[0].maxOutputTokens, 16384);
+    // Thinking override toggles cleanly
+    assert.equal(mod.handlePickerCommand(JSON.stringify({ type: 'thinking-override', modelId: model.id, effort: 'max' })).ok, true);
+    assert.equal(overrides.get(model.id), 'max');
+    assert.equal(mod.handlePickerCommand(JSON.stringify({ type: 'thinking-override', modelId: model.id, effort: '' })).ok, true);
+    assert.equal(overrides.has(model.id), false);
+    // Upstream error sanitization
+    const sanitized = mod.setLastUpstreamError({
+      timestamp: Date.now(), providerName: 'P', modelId: 'M', status: 503,
+      code: 'service_paused', type: 'service_paused', message: 'Backend paused\nretry later',
+    });
+    assert.equal(sanitized.status, 503);
+    assert.equal(mod.getLastUpstreamError().code, 'service_paused');
+    mod.setLastUpstreamError(null);
+    assert.equal(mod.getLastUpstreamError(), null);
+  });
+});
+
+test('embedded script injects gear icon with isolated popover and manages upstream error banner above retry line', () => {
+  const { window, document } = createFakeDom({ withSettings: true });
+  const commands = [];
+  const consoleRef = { info: msg => commands.push(msg), warn: () => {} };
+  const origCreate = document.createElement.bind(document);
+  const makeEl = tag => {
+    const el = origCreate(tag);
+    el._listeners = {};
+    el.addEventListener = (type, fn) => { (el._listeners[type] ||= []).push(fn); if (type === 'click') el._click = fn; };
+    el.dispatch = (type, ev = {}) => {
+      const event = {
+        type, key: ev.key || '', prevented: false, stopped: false,
+        preventDefault() { this.prevented = true; },
+        stopPropagation() { this.stopped = true; },
+        stopImmediatePropagation() { this.stopped = true; },
+        target: ev.target || el,
+      };
+      for (const fn of el._listeners[type] || []) fn(event);
+      return event;
+    };
+    el.closest = sel => {
+      let cur = el;
+      while (cur) {
+        if (cur.matches && cur.matches(sel)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    };
+    el.value = '';
+    el.checked = false;
+    el.hidden = false;
+    return el;
+  };
+  document.createElement = makeEl;
+  document.createElementNS = (_ns, tag) => makeEl(tag);
+  document.addEventListener = () => {};
+  const menu = makeEl('div');
+  menu.setAttribute('role', 'menu');
+  menu._rect = { left: 400, top: 200, width: 240, height: 120 };
+  const row = makeEl('div');
+  row.setAttribute('role', 'menuitem');
+  row._rect = { left: 400, top: 210, width: 240, height: 32 };
+  const labelSpan = makeEl('span');
+  labelSpan.textContent = 'Custom GPT';
+  row.append(labelSpan);
+  menu.append(row);
+  document.body.append(menu);
+  const chatContainer = makeEl('div');
+  const retryLine = makeEl('div');
+  retryLine.textContent = 'Model unavailable, retrying in 201s (attempt 1)';
+  retryLine._rect = { left: 100, top: 500, width: 300, height: 24 };
+  chatContainer.append(retryLine);
+  document.body.append(chatContainer);
+
+  const model = {
+    id: 'm1', profileId: 'p1', profileName: 'API', model: 'gpt-x', label: 'Custom GPT',
+    contextWindow: 128000, maxOutputTokens: 8192, temperature: 0.4, topP: 0.9,
+    supportsImages: false, advancedParameters: false, reasoningEffort: 'high',
+    thinkingLevels: ['low', 'high', 'max'], supportsThinking: true, thinkingOverride: '',
+  };
+  const code = embedded.pillScript({
+    healthy: true, debug: false, route: 'direct', triggerUrl: '', triggerToken: '', consoleToken: 'a'.repeat(48),
+    hotkey: 'F8', icon: '', sidebar: {}, language: 'ru', models: [model],
+    lastUpstreamError: { timestamp: Date.now(), status: 503, code: 'service_paused', type: 'service_paused', message: 'Temporarily paused' },
+  });
+  const ctx = vm.createContext({
+    window, document, CSSStyleSheet: class { replaceSync() {} }, MutationObserver: undefined,
+    getComputedStyle: () => ({ display: 'block', flexDirection: 'row', position: 'static', fontFamily: 'Segoe UI', getPropertyValue: () => '' }),
+    console: consoleRef, setTimeout, clearTimeout, requestAnimationFrame: fn => fn(), fetch: async () => ({ ok: true }),
+    Date, Math, JSON, Object, Array, String, Number, Boolean, Map, Set, RegExp,
+  });
+  vm.runInContext(code, ctx);
+  const gear = row.querySelector('[data-agava-ui="gear"]');
+  assert.ok(gear, 'Gear icon missing');
+  assert.equal(row.children[0], gear);
+  assert.equal(gear.title, 'Настройки модели');
+  const downEv = gear.dispatch('mousedown');
+  assert.equal(downEv.stopped, true);
+  assert.equal(downEv.prevented, true);
+  const clickEv = gear.dispatch('click');
+  assert.equal(clickEv.stopped, true);
+  assert.equal(clickEv.prevented, true);
+  const popHost = document.getElementById('agava-model-popover-host');
+  assert.ok(popHost && popHost.shadowRoot, 'Popover missing');
+  const popText = popHost.shadowRoot.textContent;
+  assert.match(popText, /Окно контекста/);
+  assert.match(popText, /Максимум токенов ответа/);
+  assert.match(popText, /Разрешить изображения/);
+  assert.match(popText, /Дополнительные параметры моделей/);
+  assert.doesNotMatch(popText, /Параметр лимита токенов/);
+  assert.doesNotMatch(popText, /Thinking effort/);
+  const tempInput = popHost.shadowRoot.querySelector('[data-field="temperature"]');
+  const topPInput = popHost.shadowRoot.querySelector('[data-field="topP"]');
+  assert.equal(tempInput.parentElement.hidden, true);
+  assert.equal(topPInput.parentElement.hidden, true);
+  for (const evt of ['mousedown', 'pointerdown', 'click', 'keydown', 'input', 'wheel']) {
+    const ev = popHost.dispatch(evt, { key: 'a' });
+    assert.equal(ev.stopped, true, evt + ' must stopPropagation');
+  }
+  const advInput = popHost.shadowRoot.querySelector('[data-field="advancedParameters"]');
+  advInput.checked = true;
+  advInput.dispatch('change');
+  assert.equal(tempInput.parentElement.hidden, false);
+  assert.equal(topPInput.parentElement.hidden, false);
+  assert.ok(commands.some(c => c.includes('[AGAVA_CMD:') && c.includes('"advancedParameters":true')));
+  const banner = document.getElementById('agava-upstream-error');
+  assert.ok(banner, 'Error banner missing');
+  assert.equal(banner.nextSibling, retryLine);
+  assert.match(banner.textContent, /AGAVA · HTTP 503 \(service_paused\): Temporarily paused/);
+  retryLine.textContent = 'Model unavailable, retrying in 200s (attempt 1)';
+  window._agavaSyncExtras();
+  assert.equal(chatContainer.children.filter(c => c.id === 'agava-upstream-error').length, 1);
+  retryLine.remove();
+  window._agavaSyncExtras();
+  assert.equal(document.getElementById('agava-upstream-error'), null);
+});
+
+test('embedded script inserts gear icon inside left icon slot for Thinking effort rows with level suffix and chevron', () => {
+  const { window, document } = createFakeDom({ withSettings: true });
+  const origCreate = document.createElement.bind(document);
+  const makeEl = tag => {
+    const el = origCreate(tag);
+    el._listeners = {};
+    el.addEventListener = (type, fn) => { (el._listeners[type] ||= []).push(fn); if (type === 'click') el._click = fn; };
+    el.dispatch = (type, ev = {}) => {
+      const event = {
+        type, key: ev.key || '', prevented: false, stopped: false,
+        preventDefault() { this.prevented = true; },
+        stopPropagation() { this.stopped = true; },
+        stopImmediatePropagation() { this.stopped = true; },
+        target: ev.target || el,
+      };
+      for (const fn of el._listeners[type] || []) fn(event);
+      return event;
+    };
+    el.closest = sel => {
+      let cur = el;
+      while (cur) {
+        if (cur.matches && cur.matches(sel)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    };
+    el.value = '';
+    el.checked = false;
+    el.hidden = false;
+    return el;
+  };
+  document.createElement = makeEl;
+  document.createElementNS = (_ns, tag) => makeEl(tag);
+  document.addEventListener = () => {};
+
+  const menu = makeEl('div');
+  menu.setAttribute('role', 'menu');
+  menu._rect = { left: 400, top: 200, width: 280, height: 120 };
+  // Row structure mimicking Antigravity grouped Thinking effort row:
+  // [empty left icon slot] [<span>gpt-6.1-sol(jarvis)</span><span>Medium</span><span>></span>]
+  const row = makeEl('div');
+  row.setAttribute('role', 'menuitem');
+  row._rect = { left: 400, top: 210, width: 280, height: 32 };
+  const iconSlot = makeEl('span');
+  iconSlot._rect = { left: 408, top: 218, width: 16, height: 16 };
+  const textWrap = makeEl('div');
+  const labelSpan = makeEl('span');
+  labelSpan.textContent = 'gpt-6.1-sol(jarvis)';
+  const levelSpan = makeEl('span');
+  levelSpan.textContent = 'Medium';
+  const arrowSpan = makeEl('span');
+  arrowSpan.textContent = '>';
+  textWrap.append(labelSpan, levelSpan, arrowSpan);
+  row.append(iconSlot, textWrap);
+  menu.append(row);
+  // Also test a compact row without icon slot and with adjacent text (no space before Medium>)
+  const rowNoSpace = makeEl('div');
+  rowNoSpace.setAttribute('role', 'menuitem');
+  rowNoSpace._rect = { left: 400, top: 244, width: 280, height: 32 };
+  const labelSpan2 = makeEl('span');
+  labelSpan2.textContent = 'gpt-6.1-sol';
+  const levelSpan2 = makeEl('span');
+  levelSpan2.textContent = 'High>';
+  rowNoSpace.append(labelSpan2, levelSpan2);
+  menu.append(rowNoSpace);
+  document.body.append(menu);
+
+  const models = [
+    {
+      id: 'sol-jarvis', profileId: 'p1', profileName: 'Jarvis', model: 'gpt-6.1-sol', label: 'gpt-6.1-sol(jarvis)',
+      contextWindow: 256000, maxOutputTokens: 16384, temperature: '', topP: '',
+      supportsImages: true, advancedParameters: false, reasoningEffort: 'medium',
+      thinkingLevels: ['low', 'medium', 'high', 'xhigh', 'max'], supportsThinking: true, thinkingOverride: '',
+    },
+    {
+      id: 'sol-base', profileId: 'p1', profileName: 'Base', model: 'gpt-6.1-sol', label: 'gpt-6.1-sol',
+      contextWindow: 128000, maxOutputTokens: 8192, temperature: '', topP: '',
+      supportsImages: false, advancedParameters: false, reasoningEffort: 'high',
+      thinkingLevels: ['low', 'high'], supportsThinking: true, thinkingOverride: '',
+    },
+  ];
+  const code = embedded.pillScript({
+    healthy: true, debug: false, route: 'direct', triggerUrl: '', triggerToken: '', consoleToken: 'b'.repeat(48),
+    hotkey: 'F8', icon: '', sidebar: {}, language: 'ru', models, lastUpstreamError: null,
+  });
+  const ctx = vm.createContext({
+    window, document, CSSStyleSheet: class { replaceSync() {} }, MutationObserver: undefined,
+    getComputedStyle: () => ({ display: 'flex', flexDirection: 'row', position: 'static', fontFamily: 'Segoe UI', getPropertyValue: () => '' }),
+    console: { info: () => {}, warn: () => {} }, setTimeout, clearTimeout, requestAnimationFrame: fn => fn(), fetch: async () => ({ ok: true }),
+    Date, Math, JSON, Object, Array, String, Number, Boolean, Map, Set, RegExp,
+  });
+  vm.runInContext(code, ctx);
+
+  // Gear is mounted inside the left icon slot for the grouped row
+  const gear1 = iconSlot.querySelector('[data-agava-ui="gear"]');
+  assert.ok(gear1, 'Gear icon missing inside left icon slot for Thinking effort row');
+  assert.equal(gear1.getAttribute('data-agava-model-id'), 'sol-jarvis');
+  assert.equal(textWrap.querySelector('[data-agava-ui="gear"]'), null);
+  // Gear is also inserted before the label for no-space High> row
+  const gear2 = rowNoSpace.querySelector('[data-agava-ui="gear"]');
+  assert.ok(gear2, 'Gear icon missing for compact no-space Thinking effort row');
+  assert.equal(gear2.getAttribute('data-agava-model-id'), 'sol-base');
+  assert.equal(rowNoSpace.children[0], gear2);
+
+  // Clicking gear stops propagation and opens popover for gpt-6.1-sol(jarvis)
+  const downEv = gear1.dispatch('mousedown');
+  assert.equal(downEv.prevented, true);
+  assert.equal(downEv.stopped, true);
+  const upEv = gear1.dispatch('pointerup');
+  assert.equal(upEv.stopped, true);
+  const clickEv = gear1.dispatch('click');
+  assert.equal(clickEv.prevented, true);
+  assert.equal(clickEv.stopped, true);
+  const popHost = document.getElementById('agava-model-popover-host');
+  assert.ok(popHost && popHost.shadowRoot, 'Popover missing on Thinking effort row click');
+  assert.match(popHost.shadowRoot.textContent, /gpt-6\.1-sol\(jarvis\)/);
+  assert.equal(popHost.shadowRoot.querySelector('[data-field="contextWindow"]').value, '256000');
+  assert.equal(popHost.shadowRoot.querySelector('[data-field="maxOutputTokens"]').value, '16384');
+});
+
+test('upstream error banner ignores messages, Queued Messages, and code blocks, and matches only real retry status lines with bounded scroll styles', () => {
+  const { window, document } = createFakeDom({ withSettings: true });
+  const origCreate = document.createElement.bind(document);
+  const makeEl = tag => {
+    const el = origCreate(tag);
+    el.addEventListener = () => {};
+    el.closest = sel => {
+      let cur = el;
+      while (cur) {
+        if (cur.matches && cur.matches(sel)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    };
+    el._rect = { left: 100, top: 400, width: 320, height: 24 };
+    return el;
+  };
+  document.createElement = makeEl;
+  document.createElementNS = (_ns, tag) => makeEl(tag);
+  document.addEventListener = () => {};
+
+  // 1) Mention inside a normal message sentence -> must NOT match
+  const proseMsg = makeEl('div');
+  proseMsg.textContent = 'Earlier I saw Model unavailable, retrying in 5s (attempt 2/9) in the chat.';
+  document.body.append(proseMsg);
+
+  // 2) Mention inside Queued Messages -> must NOT match
+  const queuedSection = makeEl('div');
+  const queuedHeader = makeEl('div');
+  queuedHeader.textContent = 'Queued Messages';
+  const queuedItem = makeEl('div');
+  queuedItem.textContent = 'Model unavailable, retrying in 5s (attempt 2/9)';
+  queuedSection.append(queuedHeader, queuedItem);
+  document.body.append(queuedSection);
+
+  // 3) Mention inside <code> -> must NOT match
+  const codeBlock = makeEl('code');
+  const codeInner = makeEl('span');
+  codeInner.textContent = 'Model unavailable, retrying in 5s (attempt 2/9)';
+  codeBlock.append(codeInner);
+  document.body.append(codeBlock);
+
+  const code = embedded.pillScript({
+    healthy: true, debug: false, route: 'direct', triggerUrl: '', triggerToken: '', consoleToken: 'c'.repeat(48),
+    hotkey: 'F8', icon: '', sidebar: {}, language: 'ru', models: [],
+    lastUpstreamError: { timestamp: Date.now(), status: 503, code: 'service_paused', type: 'service_paused', message: 'Long error ' + 'x'.repeat(300) },
+  });
+  const ctx = vm.createContext({
+    window, document, CSSStyleSheet: class { replaceSync() {} }, MutationObserver: undefined,
+    getComputedStyle: () => ({ display: 'block', flexDirection: 'row', position: 'static', fontFamily: 'Segoe UI', getPropertyValue: () => '' }),
+    console: { info: () => {}, warn: () => {} }, setTimeout, clearTimeout, requestAnimationFrame: fn => fn(), fetch: async () => ({ ok: true }),
+    Date, Math, JSON, Object, Array, String, Number, Boolean, Map, Set, RegExp,
+  });
+  vm.runInContext(code, ctx);
+
+  assert.equal(document.getElementById('agava-upstream-error'), null, 'Must ignore message text, Queued Messages, and <code>');
+
+  // 4) Real short retry status row -> MUST match and have closed-border + scroll styles
+  const statusWrap = makeEl('div');
+  const statusLine = makeEl('div');
+  statusLine.textContent = 'Model unavailable, retrying in 5s (attempt 2/9)';
+  statusWrap.append(statusLine);
+  document.body.append(statusWrap);
+  window._agavaSyncExtras();
+
+  const banner = document.getElementById('agava-upstream-error');
+  assert.ok(banner, 'Real retry status line must show #agava-upstream-error');
+  assert.equal(banner.nextSibling, statusLine);
+  assert.match(banner.style.cssText, /box-sizing:border-box/);
+  assert.match(banner.style.cssText, /width:100%/);
+  assert.match(banner.style.cssText, /max-width:100%/);
+  assert.match(banner.style.cssText, /min-width:0/);
+  assert.match(banner.style.cssText, /max-height:120px/);
+  assert.match(banner.style.cssText, /overflow-y:auto/);
+  assert.match(banner.style.cssText, /overflow-x:hidden/);
+  assert.match(banner.style.cssText, /overflow-wrap:anywhere/);
+  assert.match(banner.style.cssText, /word-break:break-word/);
 });

@@ -57,6 +57,7 @@ function ensureContext() {
       hotkeyRegistered: null, hotkeyError: null, lastHotkeyAt: 0, lastHotkeyHandledAt: 0, lastHotkeySource: null,
       hotkeyBlurTimer: null, hotkeySuspended: false,
       lastPillDiagnostics: null, lastFocusedElement: null,
+      lastUpstreamError: null, routerController: null,
     };
   }
   return runtimeContext;
@@ -973,6 +974,142 @@ function sendHostEvent(payload) {
   } catch { /* best effort */ }
 }
 
+function setRouterController(controller) {
+  const ctx = ensureContext();
+  ctx.routerController = controller || null;
+}
+
+function sanitizeUpstreamError(error) {
+  if (!error || typeof error !== 'object') return null;
+  const timestamp = Number.isFinite(error.timestamp) ? error.timestamp : Date.now();
+  const status = Number.isInteger(error.status) && error.status >= 100 && error.status <= 599 ? error.status : undefined;
+  const code = typeof error.code === 'string' ? error.code.replace(/[\x00-\x1f\x7f]/g, '').slice(0, 64) : '';
+  const type = typeof error.type === 'string' ? error.type.replace(/[\x00-\x1f\x7f]/g, '').slice(0, 64) : '';
+  const providerName = typeof error.providerName === 'string' ? error.providerName.replace(/[\x00-\x1f\x7f]/g, '').slice(0, 120) : '';
+  const modelId = typeof error.modelId === 'string' ? error.modelId.replace(/[\x00-\x1f\x7f]/g, '').slice(0, 200) : '';
+  const message = typeof error.message === 'string' ? error.message.replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 1500) : '';
+  if (!status && !code && !type && !message) return null;
+  return { timestamp, providerName, modelId, ...(status !== undefined ? { status } : {}), code, type, message };
+}
+
+function setLastUpstreamError(error) {
+  const ctx = ensureContext();
+  ctx.lastUpstreamError = sanitizeUpstreamError(error);
+  sendRuntimeEvent({ type: 'upstream-error', error: ctx.lastUpstreamError });
+  updatePillState();
+  return ctx.lastUpstreamError;
+}
+
+function getLastUpstreamError() {
+  const ctx = ensureContext();
+  if (ctx.lastUpstreamError) return { ...ctx.lastUpstreamError };
+  const fromRouter = ctx.routerController?.getLastUpstreamError?.();
+  return fromRouter ? sanitizeUpstreamError(fromRouter) : null;
+}
+
+function pickerModelsPayload() {
+  try {
+    const profiles = configStore().list();
+    const overrides = runtimeContext?.routerController?.getThinkingOverrides?.() || {};
+    const result = [];
+    for (const profile of profiles) {
+      if (profile.enabled === false) continue;
+      for (const model of profile.models || []) {
+        if (model.enabled === false) continue;
+        const hasSampling = (model.temperature !== undefined && model.temperature !== '') || (model.topP !== undefined && model.topP !== '');
+        const thinkingLevels = Array.isArray(model.thinkingLevels) ? model.thinkingLevels : (model.supportsThinking === true ? ['low', 'medium', 'high', 'xhigh'] : []);
+        result.push({
+          id: String(model.id || ''),
+          profileId: String(profile.id || ''),
+          profileName: String(profile.name || ''),
+          model: String(model.model || ''),
+          label: String(model.label || model.model || ''),
+          contextWindow: Number(model.contextWindow) || 128000,
+          maxOutputTokens: Number(model.maxOutputTokens) || 8192,
+          temperature: model.temperature === undefined || model.temperature === null || model.temperature === '' ? '' : Number(model.temperature),
+          topP: model.topP === undefined || model.topP === null || model.topP === '' ? '' : Number(model.topP),
+          supportsImages: model.supportsImages === true,
+          advancedParameters: model.advancedParameters !== undefined ? model.advancedParameters === true : hasSampling,
+          reasoningEffort: String(model.reasoningEffort || ''),
+          thinkingLevels,
+          supportsThinking: thinkingLevels.length >= 2,
+          thinkingOverride: typeof overrides[model.id] === 'string' ? overrides[model.id] : '',
+        });
+      }
+    }
+    return result;
+  } catch {
+    return [];
+  }
+}
+
+function handlePickerCommand(raw) {
+  let command;
+  try { command = JSON.parse(raw); } catch { return { ok: false, error: 'invalid_json' }; }
+  if (!command || typeof command !== 'object' || Array.isArray(command)) return { ok: false, error: 'invalid_command' };
+  if (command.type === 'thinking-override') {
+    const modelId = typeof command.modelId === 'string' ? command.modelId : '';
+    const effort = command.effort === 'max' ? 'max' : '';
+    if (!modelId) return { ok: false, error: 'missing_model_id' };
+    try { runtimeContext?.routerController?.setThinkingOverride?.(modelId, effort); } catch { /* ignore */ }
+    logEmbeddedEvent('picker_thinking_override', { modelId, effort: effort || null });
+    updatePillState();
+    return { ok: true, modelId, effort };
+  }
+  if (command.type === 'update-model') {
+    const profileId = typeof command.profileId === 'string' ? command.profileId : '';
+    const modelId = typeof command.modelId === 'string' ? command.modelId : '';
+    const changes = command.changes && typeof command.changes === 'object' && !Array.isArray(command.changes) ? command.changes : null;
+    if (!profileId || !modelId || !changes) return { ok: false, error: 'invalid_update' };
+    try {
+      const store = configStore();
+      const profile = store.list().find(item => item.id === profileId);
+      if (!profile) return { ok: false, error: 'profile_not_found' };
+      const target = (profile.models || []).find(item => item.id === modelId);
+      if (!target) return { ok: false, error: 'model_not_found' };
+      // Strict allowlist: never touch credentials, headers, relay, tokenParameter, or thinkingLevels.
+      const patch = {};
+      if (Object.prototype.hasOwnProperty.call(changes, 'contextWindow')) patch.contextWindow = changes.contextWindow;
+      if (Object.prototype.hasOwnProperty.call(changes, 'maxOutputTokens')) patch.maxOutputTokens = changes.maxOutputTokens;
+      if (Object.prototype.hasOwnProperty.call(changes, 'supportsImages')) patch.supportsImages = changes.supportsImages === true;
+      if (Object.prototype.hasOwnProperty.call(changes, 'advancedParameters')) patch.advancedParameters = changes.advancedParameters === true;
+      if (Object.prototype.hasOwnProperty.call(changes, 'temperature')) {
+        patch.temperature = changes.temperature === '' || changes.temperature === null ? undefined : changes.temperature;
+      }
+      if (Object.prototype.hasOwnProperty.call(changes, 'topP')) {
+        patch.topP = changes.topP === '' || changes.topP === null ? undefined : changes.topP;
+      }
+      const nextModels = profile.models.map(item => item.id === modelId ? { ...item, ...patch } : item);
+      const updated = store.save({
+        id: profile.id,
+        revision: profile.revision,
+        name: profile.name,
+        baseUrl: profile.baseUrl,
+        apiMode: profile.apiMode,
+        enabled: profile.enabled,
+        timeoutMs: profile.timeoutMs,
+        spoofOpenCode: profile.spoofOpenCode,
+        relay: profile.relay,
+        systemPromptEnabled: profile.systemPromptEnabled,
+        systemPromptMode: profile.systemPromptMode,
+        systemPromptPreset: profile.systemPromptPreset,
+        systemPromptText: profile.systemPromptText,
+        preserveIdeBase: profile.preserveIdeBase,
+        captureSystemPrompt: profile.captureSystemPrompt,
+        models: nextModels,
+      });
+      sendRuntimeEvent({ type: 'profiles-changed', profiles: updated });
+      updatePillState();
+      logEmbeddedEvent('picker_model_updated', { profileId, modelId, fields: Object.keys(patch) });
+      return { ok: true };
+    } catch (error) {
+      logEmbeddedEvent('picker_model_update_failed', { profileId, modelId, error: String(error?.message || error).slice(0, 200) });
+      return { ok: false, error: String(error?.message || error) };
+    }
+  }
+  return { ok: false, error: 'unknown_command' };
+}
+
 function debugStatusPayload() {
   const settings = readGlobalSettings();
   const info = logger().fileList();
@@ -1035,10 +1172,10 @@ function registerIpcHandlers() {
   });
 
   handle('agava:initial', () => initial());
-  handle('agava:save', input => store().save(input));
-  handle('agava:delete', async id => { if (runtimeContext?.relayManager) await runtimeContext.relayManager.stop(id).catch(() => {}); return store().remove(id); });
-  handle('agava:duplicate', (id, revision) => store().duplicate(id, revision));
-  handle('agava:set-models-enabled', (id, models, enabled, revision) => store().setModelsEnabled(id, models, enabled, revision));
+  handle('agava:save', input => { const result = store().save(input); updatePillState(); return result; });
+  handle('agava:delete', async id => { if (runtimeContext?.relayManager) await runtimeContext.relayManager.stop(id).catch(() => {}); const result = store().remove(id); updatePillState(); return result; });
+  handle('agava:duplicate', (id, revision) => { const result = store().duplicate(id, revision); updatePillState(); return result; });
+  handle('agava:set-models-enabled', (id, models, enabled, revision) => { const result = store().setModelsEnabled(id, models, enabled, revision); updatePillState(); return result; });
   handle('agava:model-defaults', (id, mode) => modelDefaults(id, mode));
   handle('agava:apply-model-preset', (id, model, mode) => applyModelPreset(id, model, mode));
   handle('agava:list-models', async id => {
@@ -1170,6 +1307,7 @@ function registerIpcHandlers() {
   handle('agava:set-language', value => {
     if (!['ru', 'en'].includes(value)) throw new Error('Unsupported language.');
     saveUiPreferences({ language: value });
+    updatePillState();
     return value;
   });
   handle('agava:smart-setup', input => smartSetup(input));
@@ -1254,6 +1392,7 @@ function registerIpcHandlers() {
   handle('agava:status', () => ({ ...debugStatusPayload(), route: routingSummary(store().readBypass()) }));
   handle('agava:get-hotkey', () => hotkeyStatusPayload());
   handle('agava:set-hotkey', value => { setHotkeyPreference(value); return hotkeyStatusPayload(); });
+  handle('agava:last-upstream-error', () => getLastUpstreamError());
 
 }
 
@@ -1647,39 +1786,558 @@ function pillScript(payload) {
         if (typeof next.healthy === 'boolean') data.healthy = next.healthy;
         if (typeof next.hotkey === 'string') data.hotkey = next.hotkey;
         if (next.icon) data.icon = next.icon;
+        if (typeof next.language === 'string') data.language = next.language;
+        if (Array.isArray(next.models)) data.models = next.models;
+        if (Object.prototype.hasOwnProperty.call(next, 'lastUpstreamError')) data.lastUpstreamError = next.lastUpstreamError;
         button.title = 'AGAVA' + hotkeyText();
       }
       place();
+      if (typeof window._agavaSyncExtras === 'function') window._agavaSyncExtras();
     };
+    const sendCmd = payload => {
+      if (!data.consoleToken) return;
+      try { console.info('[AGAVA_CMD:' + data.consoleToken + ':' + JSON.stringify(payload) + ']'); }
+      catch (_) {}
+    };
+    const getThemeVars = () => {
+      const rootStyle = typeof getComputedStyle === 'function' ? getComputedStyle(document.documentElement) : null;
+      const bodyStyle = typeof getComputedStyle === 'function' && document.body ? getComputedStyle(document.body) : null;
+      const pick = (...names) => {
+        for (const name of names) {
+          const v = (rootStyle && rootStyle.getPropertyValue(name) || '').trim() || (bodyStyle && bodyStyle.getPropertyValue(name) || '').trim();
+          if (v && v !== 'transparent' && v !== 'rgba(0, 0, 0, 0)') return v;
+        }
+        return '';
+      };
+      const bg = pick('--vscode-editorWidget-background', '--popover', '--card', '--vscode-editor-background', '--background') || '#1b1d22';
+      const fg = pick('--vscode-foreground', '--popover-foreground', '--foreground') || '#e6e7ea';
+      const muted = pick('--vscode-descriptionForeground', '--muted-foreground') || '#9a9ea8';
+      const border = pick('--vscode-widget-border', '--border', '--vscode-panel-border') || 'color-mix(in srgb, ' + fg + ' 16%, transparent)';
+      const borderStrong = pick('--vscode-input-border', '--vscode-widget-border', '--border', '--vscode-panel-border') || 'color-mix(in srgb, ' + fg + ' 26%, transparent)';
+      const inputBg = pick('--vscode-input-background', '--input', '--secondary') || 'color-mix(in srgb, ' + fg + ' 7%, transparent)';
+      const accent = pick('--vscode-button-background', '--primary', '--ring') || '#0078d4';
+      const onAccent = pick('--vscode-button-foreground', '--primary-foreground') || '#ffffff';
+      const font = (bodyStyle && bodyStyle.fontFamily) || '"Segoe UI", system-ui, sans-serif';
+      const errColor = pick('--vscode-errorForeground', '--destructive') || '#f48771';
+      return { bg, fg, muted, border, borderStrong, inputBg, accent, onAccent, font, errColor };
+    };
+    const POPOVER_HOST_ID = 'agava-model-popover-host';
+    const ERROR_BANNER_ID = 'agava-upstream-error';
+    const ERROR_MAX_AGE_MS = 5 * 60 * 1000;
+    const tr = (en, ru) => (data.language === 'ru' ? ru : en);
+    let activePopover = null;
+    let saveTimers = new Map();
+    const closePopover = () => {
+      const existingPop = document.getElementById(POPOVER_HOST_ID);
+      if (existingPop) existingPop.remove();
+      activePopover = null;
+    };
+    const stopAll = ev => {
+      ev.stopPropagation();
+      if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+    };
+    const openModelPopover = (model, anchorBtn) => {
+      if (activePopover && activePopover.modelId === model.id) { closePopover(); return; }
+      closePopover();
+      const theme = getThemeVars();
+      const popHost = document.createElement('div');
+      popHost.id = POPOVER_HOST_ID;
+      popHost.setAttribute('data-agava-ui', 'popover');
+      popHost.style.cssText = 'all: initial; position: fixed; z-index: 2147483640; left: 0; top: 0;';
+      const popShadow = popHost.attachShadow({ mode: 'open' });
+      const popSheet = new CSSStyleSheet();
+      popSheet.replaceSync(
+        ':host{all:initial}*{box-sizing:border-box}' +
+        '.pop{width:268px;max-width:calc(100vw - 16px);max-height:calc(100vh - 16px);overflow:auto;padding:10px 12px;border-radius:8px;border:1px solid ' + theme.border + ';background:' + theme.bg + ';color:' + theme.fg + ';font:12px/1.4 ' + theme.font + ';box-shadow:0 10px 30px rgba(0,0,0,0.42);}' +
+        '.hdr{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid ' + theme.border + ';}' +
+        '.title{font-weight:600;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}' +
+        '.close{border:0;background:transparent;color:' + theme.muted + ';cursor:pointer;font-size:15px;line-height:1;padding:2px 5px;border-radius:4px;}' +
+        '.close:hover{background:rgba(128,128,128,0.18);color:' + theme.fg + ';}' +
+        '.fld{display:flex;flex-direction:column;gap:3px;margin-bottom:8px;}' +
+        '.fld[hidden]{display:none;}' +
+        '.fld label{font-size:11px;color:' + theme.muted + ';}' +
+        '.fld input{width:100%;height:26px;padding:2px 7px;border-radius:5px;border:1px solid ' + theme.border + ';background:' + theme.inputBg + ';color:' + theme.fg + ';font:12px/1.2 ' + theme.font + ';outline:none;}' +
+        '.fld input:focus{border-color:' + theme.accent + ';}' +
+        '.chk{display:flex;align-items:center;gap:8px;margin:7px 0;font-size:11.5px;color:' + theme.fg + ';cursor:pointer;user-select:none;line-height:1.35;}' +
+        '.chk-ctrl{position:relative;display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;flex:0 0 16px;}' +
+        '.chk input[type="checkbox"]{-webkit-appearance:none;appearance:none;width:16px;height:16px;margin:0;padding:0;border-radius:5px;border:1px solid ' + theme.borderStrong + ';background:' + theme.inputBg + ';cursor:pointer;outline:none;transition:background-color 0.15s ease,border-color 0.15s ease,box-shadow 0.15s ease;}' +
+        '.chk input[type="checkbox"]:hover:not(:disabled){border-color:' + theme.accent + ';}' +
+        '.chk input[type="checkbox"]:checked{background:' + theme.accent + ';border-color:' + theme.accent + ';}' +
+        '.chk input[type="checkbox"]:focus-visible{outline:none;box-shadow:0 0 0 3px color-mix(in srgb,' + theme.accent + ' 32%,transparent);}' +
+        '.chk input[type="checkbox"]:disabled{opacity:0.45;cursor:not-allowed;}' +
+        '.chk-mark{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none;color:' + theme.onAccent + ';opacity:0;transform:scale(0.8);transition:opacity 0.15s ease,transform 0.15s ease;}' +
+        '.chk input[type="checkbox"]:checked + .chk-mark{opacity:1;transform:scale(1);}' +
+        '.err{margin-top:4px;font-size:11px;color:' + theme.errColor + ';white-space:pre-wrap;word-break:break-word;}'
+      );
+      popShadow.adoptedStyleSheets = [popSheet];
+      const box = document.createElement('div');
+      box.className = 'pop';
+      box.setAttribute('role', 'dialog');
+      box.setAttribute('aria-label', tr('Model settings', 'Настройки модели'));
+      const hdr = document.createElement('div'); hdr.className = 'hdr';
+      const title = document.createElement('span'); title.className = 'title'; title.textContent = model.label || model.model;
+      const closeBtn = document.createElement('button'); closeBtn.type = 'button'; closeBtn.className = 'close'; closeBtn.textContent = '×';
+      closeBtn.setAttribute('aria-label', tr('Close', 'Закрыть'));
+      closeBtn.addEventListener('click', ev => { stopAll(ev); ev.preventDefault(); closePopover(); });
+      hdr.append(title, closeBtn);
+      box.append(hdr);
+      const errNode = document.createElement('div'); errNode.className = 'err'; errNode.hidden = true;
+      const currentValues = {
+        contextWindow: Number(model.contextWindow) || 128000,
+        maxOutputTokens: Number(model.maxOutputTokens) || 8192,
+        temperature: model.temperature === '' || model.temperature === undefined || model.temperature === null ? '' : model.temperature,
+        topP: model.topP === '' || model.topP === undefined || model.topP === null ? '' : model.topP,
+        supportsImages: model.supportsImages === true,
+        advancedParameters: model.advancedParameters === true,
+      };
+      const sendUpdate = (changes, immediate = false) => {
+        const key = model.id;
+        if (saveTimers.has(key)) { clearTimeout(saveTimers.get(key)); saveTimers.delete(key); }
+        const dispatch = () => {
+          errNode.hidden = true; errNode.textContent = '';
+          const cw = Number(currentValues.contextWindow);
+          const mo = Number(currentValues.maxOutputTokens);
+          if (!Number.isSafeInteger(cw) || cw < 4096 || cw > 4000000) {
+            errNode.textContent = tr('Context window: 4096–4000000', 'Окно контекста: 4096–4000000'); errNode.hidden = false; return;
+          }
+          if (!Number.isSafeInteger(mo) || mo < 256 || mo > Math.floor(cw / 2)) {
+            errNode.textContent = tr('Max output: 256 to half of context', 'Макс. ответ: от 256 до половины контекста'); errNode.hidden = false; return;
+          }
+          if (currentValues.temperature !== '') {
+            const t = Number(currentValues.temperature);
+            if (!Number.isFinite(t) || t < 0 || t > 2) { errNode.textContent = tr('Temperature: 0–2', 'Температура: 0–2'); errNode.hidden = false; return; }
+          }
+          if (currentValues.topP !== '') {
+            const p = Number(currentValues.topP);
+            if (!Number.isFinite(p) || p < 0 || p > 1) { errNode.textContent = tr('Top P: 0–1', 'Top P: 0–1'); errNode.hidden = false; return; }
+          }
+          Object.assign(model, changes);
+          sendCmd({ type: 'update-model', profileId: model.profileId, modelId: model.id, changes });
+        };
+        if (immediate) dispatch();
+        else saveTimers.set(key, setTimeout(() => { saveTimers.delete(key); dispatch(); }, 180));
+      };
+      const makeNumField = (labelText, key, attrs) => {
+        const wrap = document.createElement('div'); wrap.className = 'fld';
+        const lbl = document.createElement('label'); lbl.textContent = labelText;
+        const inp = document.createElement('input'); inp.type = 'number';
+        inp.setAttribute('data-field', key);
+        for (const [k, v] of Object.entries(attrs)) inp.setAttribute(k, String(v));
+        inp.value = currentValues[key] === '' ? '' : String(currentValues[key]);
+        inp.addEventListener('input', ev => {
+          stopAll(ev);
+          const raw = inp.value.trim();
+          currentValues[key] = raw === '' ? '' : Number(raw);
+          sendUpdate({ [key]: currentValues[key] }, false);
+        });
+        inp.addEventListener('change', ev => {
+          stopAll(ev);
+          const raw = inp.value.trim();
+          currentValues[key] = raw === '' ? '' : Number(raw);
+          sendUpdate({ [key]: currentValues[key] }, true);
+        });
+        wrap.append(lbl, inp);
+        return wrap;
+      };
+      const cwField = makeNumField(tr('Context window (tokens)', 'Окно контекста (токены)'), 'contextWindow', { min: 4096, max: 4000000, step: 1 });
+      const moField = makeNumField(tr('Max output tokens', 'Максимум токенов ответа'), 'maxOutputTokens', { min: 256, max: 2000000, step: 1 });
+      const tempField = makeNumField(tr('Temperature (optional)', 'Температура (необязательно)'), 'temperature', { min: 0, max: 2, step: 'any', placeholder: '0–2' });
+      const topPField = makeNumField(tr('Top P (optional)', 'Top P (необязательно)'), 'topP', { min: 0, max: 1, step: 'any', placeholder: '0–1' });
+      tempField.hidden = !currentValues.advancedParameters;
+      topPField.hidden = !currentValues.advancedParameters;
+      const makeCheck = (labelText, key, onToggle) => {
+        const lbl = document.createElement('label'); lbl.className = 'chk';
+        const ctrl = document.createElement('span'); ctrl.className = 'chk-ctrl';
+        const inp = document.createElement('input'); inp.type = 'checkbox'; inp.checked = currentValues[key] === true;
+        inp.setAttribute('data-field', key);
+        inp.addEventListener('change', ev => {
+          stopAll(ev);
+          currentValues[key] = inp.checked === true;
+          if (onToggle) onToggle(currentValues[key]);
+          sendUpdate({ [key]: currentValues[key] }, true);
+        });
+        const mark = document.createElement('span'); mark.className = 'chk-mark'; mark.setAttribute('aria-hidden', 'true');
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('width', '11'); svg.setAttribute('height', '11'); svg.setAttribute('viewBox', '0 0 12 12');
+        svg.setAttribute('fill', 'none'); svg.setAttribute('stroke', 'currentColor'); svg.setAttribute('stroke-width', '2');
+        svg.setAttribute('stroke-linecap', 'round'); svg.setAttribute('stroke-linejoin', 'round');
+        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        path.setAttribute('d', 'M2.2 6.3 4.8 8.9 9.8 3.2');
+        svg.append(path);
+        mark.append(svg);
+        ctrl.append(inp, mark);
+        const span = document.createElement('span'); span.textContent = labelText;
+        lbl.append(ctrl, span);
+        return lbl;
+      };
+      const imgCheck = makeCheck(tr('Allow images', 'Разрешить изображения'), 'supportsImages');
+      const advCheck = makeCheck(tr('Advanced model parameters', 'Дополнительные параметры моделей'), 'advancedParameters', show => {
+        tempField.hidden = !show;
+        topPField.hidden = !show;
+      });
+      box.append(cwField, moField, tempField, topPField, imgCheck, advCheck, errNode);
+      for (const evt of ['mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click', 'keydown', 'keyup', 'input', 'change', 'wheel']) {
+        popHost.addEventListener(evt, ev => {
+          if (evt === 'keydown' && ev.key === 'Escape') { ev.preventDefault(); stopAll(ev); closePopover(); return; }
+          stopAll(ev);
+        });
+      }
+      popShadow.append(box);
+      document.body.append(popHost);
+      const vp = viewport();
+      const ar = anchorBtn.getBoundingClientRect();
+      const menu = anchorBtn.closest('[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-floating-ui-portal]');
+      const mr = menu ? menu.getBoundingClientRect() : ar;
+      const popW = 268;
+      const popH = Math.min(vp.h - 16, 320);
+      // Prefer placing to the left of the picker menu to never collide with Thinking effort submenu on the right.
+      let left = mr.left - popW - 8;
+      if (left < 8) left = Math.min(vp.w - popW - 8, mr.right + 8);
+      if (left < 8) left = 8;
+      let top = Math.max(8, Math.min(vp.h - popH - 8, ar.top - 8));
+      popHost.style.left = Math.round(left) + 'px';
+      popHost.style.top = Math.round(top) + 'px';
+      activePopover = { modelId: model.id, anchorBtn, menu, host: popHost };
+    };
+    const isThinkingLabel = text => /^(?:low|medium|high|extra[\\s-]?high|max)[\\s>›▸»→✓]*$/i.test(text);
+    const LEVEL_SUFFIX_RE = /^(?:[\\s·•–—-]*(?:\\(?(?:low|medium|high|extra[\\s-]?high|max)\\)?))?(?:[\\s>›▸»→✓]*)$/i;
+    const normText = value => String(value || '').replace(/\\s+/g, ' ').trim();
+    const rowSelector = '[role="menuitem"], [role="menuitemradio"], [role="option"], button, li';
+    const matchModelForRow = (row, sortedModels) => {
+      const rawText = normText(row.textContent);
+      if (!rawText || isThinkingLabel(rawText)) return null;
+      // Avoid attaching twice to both an outer container and an inner menu item.
+      if (row.querySelector) {
+        const nested = [...row.querySelectorAll(rowSelector)].filter(n => n !== row && !(n.getAttribute && n.getAttribute('data-agava-ui')) && !(n.closest && n.closest('[data-agava-ui]')));
+        if (nested.some(n => visibleRect(n.getBoundingClientRect()) && matchModelForRow(n, sortedModels))) return null;
+      }
+      for (const model of sortedModels) {
+        const label = normText(model.label);
+        if (!label) continue;
+        if (rawText === label) return model;
+        if (rawText.startsWith(label)) {
+          const rest = rawText.slice(label.length);
+          if (LEVEL_SUFFIX_RE.test(rest)) return model;
+        }
+      }
+      // Fallback: match when an inner text element equals the model displayName exactly
+      // (covers rows with adjacent level labels without spaces or trailing icons/badges).
+      if (row.querySelectorAll) {
+        const textNodes = [...row.querySelectorAll('span, div, p')].filter(n => !(n.getAttribute && n.getAttribute('data-agava-ui')) && !(n.closest && n.closest('[data-agava-ui]')));
+        for (const model of sortedModels) {
+          const label = normText(model.label);
+          if (!label) continue;
+          if (textNodes.some(n => normText(n.textContent) === label)) return model;
+        }
+      }
+      return null;
+    };
+    const findLabelElement = (row, label) => {
+      if (!row.querySelectorAll) return null;
+      const target = normText(label);
+      const nodes = [...row.querySelectorAll('span, div, p')].filter(n => !(n.getAttribute && n.getAttribute('data-agava-ui')) && !(n.closest && n.closest('[data-agava-ui]')));
+      let exact = null;
+      let prefix = null;
+      for (const n of nodes) {
+        const t = normText(n.textContent);
+        if (t === target) exact = n;
+        else if (t.startsWith(target) && LEVEL_SUFFIX_RE.test(t.slice(target.length))) prefix = n;
+      }
+      return exact || prefix;
+    };
+    const isIconSlot = el => {
+      if (!el || (el.getAttribute && el.getAttribute('data-agava-ui'))) return false;
+      if (normText(el.textContent)) return false;
+      const tag = String(el.tagName || '').toLowerCase();
+      if (tag === 'svg' || tag === 'img') return false;
+      if (el.querySelector && el.querySelector('svg, img')) return false;
+      const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+      if (r && r.width > 0 && r.width <= 28 && r.height > 0 && r.height <= 28) return true;
+      const cls = typeof el.className === 'string' ? el.className : '';
+      return /(?:^|\\s)(?:w-[345]|size-[345]|icon)(?:\\s|$)/i.test(cls);
+    };
+    const mountGearInRow = (row, btn, model) => {
+      const labelEl = findLabelElement(row, model.label);
+      if (labelEl && labelEl.parentElement && row.contains(labelEl.parentElement)) {
+        const container = labelEl.parentElement;
+        const prev = labelEl.previousElementSibling;
+        if (isIconSlot(prev)) {
+          btn.style.margin = '0';
+          prev.style.display = 'inline-flex';
+          prev.style.alignItems = 'center';
+          prev.style.justifyContent = 'center';
+          prev.append(btn);
+          return;
+        }
+        // If there's a sibling flex wrapper directly inside row holding the icon slot and text wrapper,
+        // align with the row's left slot instead of shifting text inside the inner label span.
+        if (container !== row && container.previousElementSibling && isIconSlot(container.previousElementSibling)) {
+          const slot = container.previousElementSibling;
+          btn.style.margin = '0';
+          slot.style.display = 'inline-flex';
+          slot.style.alignItems = 'center';
+          slot.style.justifyContent = 'center';
+          slot.append(btn);
+          return;
+        }
+        if (container !== row) {
+          container.insertBefore(btn, labelEl);
+          return;
+        }
+        row.insertBefore(btn, labelEl);
+        return;
+      }
+      const firstEl = row.firstElementChild || row.firstChild;
+      if (isIconSlot(firstEl)) {
+        btn.style.margin = '0';
+        firstEl.style.display = 'inline-flex';
+        firstEl.style.alignItems = 'center';
+        firstEl.style.justifyContent = 'center';
+        firstEl.append(btn);
+        return;
+      }
+      row.insertBefore(btn, row.firstChild);
+    };
+    const syncModelGearIcons = () => {
+      const models = Array.isArray(data.models) ? data.models : [];
+      if (!models.length) {
+        if (activePopover) closePopover();
+        return;
+      }
+      const sortedModels = [...models].filter(m => m && m.label).sort((a, b) => String(b.label).length - String(a.label).length);
+      const menus = document.querySelectorAll('[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]');
+      let activeMenuVisible = false;
+      for (const menu of menus) {
+        if (menu.id === POPOVER_HOST_ID || (menu.closest && menu.closest('[data-agava-ui]'))) continue;
+        const rect = menu.getBoundingClientRect();
+        if (!visibleRect(rect)) continue;
+        if (activePopover && menu === activePopover.menu) activeMenuVisible = true;
+        const rows = menu.querySelectorAll(rowSelector);
+        for (const row of rows) {
+          if (row.getAttribute && row.getAttribute('data-agava-ui')) continue;
+          if (row.closest && row.closest('[data-agava-ui]')) continue;
+          const rr = row.getBoundingClientRect();
+          if (!visibleRect(rr)) continue;
+          const matched = matchModelForRow(row, sortedModels);
+          if (!matched) continue;
+          const existingGear = row.querySelector('[data-agava-ui="gear"]');
+          if (existingGear) {
+            if (existingGear.getAttribute('data-agava-model-id') === matched.id) continue;
+            existingGear.remove();
+          }
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'agava-model-gear-btn';
+          btn.setAttribute('data-agava-ui', 'gear');
+          btn.setAttribute('data-agava-model-id', matched.id);
+          btn.setAttribute('aria-haspopup', 'dialog');
+          const tip = tr('Model settings', 'Настройки модели');
+          btn.title = tip;
+          btn.setAttribute('aria-label', tip);
+          btn.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;min-width:16px;padding:0;margin:0 6px 0 0;border:0;border-radius:4px;background:transparent;color:currentColor;opacity:0.62;cursor:pointer;flex:none;vertical-align:middle;';
+          const gearSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+          gearSvg.setAttribute('width', '14');
+          gearSvg.setAttribute('height', '14');
+          gearSvg.setAttribute('viewBox', '0 0 24 24');
+          gearSvg.setAttribute('fill', 'none');
+          gearSvg.setAttribute('stroke', 'currentColor');
+          gearSvg.setAttribute('stroke-width', '1.7');
+          gearSvg.setAttribute('stroke-linecap', 'round');
+          gearSvg.setAttribute('stroke-linejoin', 'round');
+          gearSvg.setAttribute('aria-hidden', 'true');
+          for (const d of ['M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z', 'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.42 1.09H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z']) {
+            const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+            p.setAttribute('d', d);
+            gearSvg.append(p);
+          }
+          btn.append(gearSvg);
+          btn.addEventListener('mouseenter', () => { btn.style.opacity = '1'; btn.style.background = 'rgba(128,128,128,0.18)'; });
+          btn.addEventListener('mouseleave', () => { btn.style.opacity = '0.62'; btn.style.background = 'transparent'; });
+          for (const evName of ['pointerdown', 'mousedown']) {
+            btn.addEventListener(evName, ev => { ev.preventDefault(); stopAll(ev); });
+          }
+          for (const evName of ['pointerup', 'mouseup']) {
+            btn.addEventListener(evName, ev => { stopAll(ev); });
+          }
+          btn.addEventListener('click', ev => {
+            ev.preventDefault();
+            stopAll(ev);
+            openModelPopover(matched, btn);
+          });
+          mountGearInRow(row, btn, matched);
+        }
+      }
+      if (activePopover && (!activePopover.anchorBtn.isConnected || (activePopover.menu && !activePopover.menu.isConnected) || (!activeMenuVisible && activePopover.menu))) {
+        closePopover();
+      }
+    };
+    let lastHoveredModelId = '';
+    if (typeof document.addEventListener === 'function') {
+      document.addEventListener('mouseover', ev => {
+        const target = ev.target && ev.target.closest ? ev.target.closest('[role="menuitem"], [role="option"], button, li') : null;
+        if (!target) return;
+        const gear = target.querySelector ? target.querySelector('[data-agava-ui="gear"]') : null;
+        if (gear) lastHoveredModelId = gear.getAttribute('data-agava-model-id') || '';
+      }, true);
+    }
+    const syncThinkingMaxFallback = () => {
+      const models = Array.isArray(data.models) ? data.models : [];
+      const activeModel = models.find(m => m.id === lastHoveredModelId);
+      if (!activeModel || !Array.isArray(activeModel.thinkingLevels) || !activeModel.thinkingLevels.includes('max') || activeModel.thinkingLevels.length < 2) return;
+      const menus = document.querySelectorAll('[role="menu"], [role="listbox"]');
+      for (const menu of menus) {
+        if (menu.closest && menu.closest('[data-agava-ui]')) continue;
+        const items = [...menu.querySelectorAll('[role="menuitem"], [role="menuitemradio"], [role="option"]')].filter(n => !n.getAttribute('data-agava-ui'));
+        const labels = items.map(n => String(n.textContent || '').replace(/\\s+/g, ' ').trim());
+        const levelHits = labels.filter(t => /^(low|medium|high|extra[\\s-]?high)$/i.test(t)).length;
+        if (levelHits < 2) continue;
+        const hasNativeMax = labels.some(t => /^max$/i.test(t));
+        const existingFallback = menu.querySelector('[data-agava-ui="thinking-max"]');
+        if (hasNativeMax) { if (existingFallback) existingFallback.remove(); continue; }
+        for (const item of items) {
+          if (!item._agavaClearBound) {
+            item._agavaClearBound = true;
+            item.addEventListener('click', () => {
+              if (activeModel.thinkingOverride) {
+                activeModel.thinkingOverride = '';
+                sendCmd({ type: 'thinking-override', modelId: activeModel.id, effort: '' });
+              }
+            }, true);
+          }
+        }
+        const sibling = items[items.length - 1];
+        const maxItem = existingFallback || document.createElement(sibling.tagName.toLowerCase() === 'button' ? 'button' : 'div');
+        if (!existingFallback) {
+          maxItem.setAttribute('data-agava-ui', 'thinking-max');
+          maxItem.setAttribute('role', sibling.getAttribute('role') || 'menuitem');
+          maxItem.className = sibling.className;
+          maxItem.style.cursor = 'pointer';
+          maxItem.style.display = 'flex';
+          maxItem.style.alignItems = 'center';
+          maxItem.style.justifyContent = 'space-between';
+          maxItem.addEventListener('click', ev => {
+            ev.preventDefault();
+            stopAll(ev);
+            activeModel.thinkingOverride = 'max';
+            sendCmd({ type: 'thinking-override', modelId: activeModel.id, effort: 'max' });
+            syncThinkingMaxFallback();
+          });
+          menu.append(maxItem);
+        }
+        const isMax = activeModel.thinkingOverride === 'max';
+        maxItem.textContent = isMax ? 'Max ✓' : 'Max';
+        maxItem.setAttribute('aria-checked', String(isMax));
+      }
+    };
+    const formatUpstreamError = err => {
+      if (!err || typeof err !== 'object') return '';
+      if (!Number.isFinite(err.timestamp) || (Date.now() - err.timestamp) > ERROR_MAX_AGE_MS) return '';
+      const head = err.status ? 'HTTP ' + err.status : '';
+      const tags = [err.code, err.type && err.type !== err.code ? err.type : ''].filter(Boolean).join(', ');
+      const meta = head ? (tags ? head + ' (' + tags + ')' : head) : tags;
+      const msg = String(err.message || '').trim();
+      if (!meta && !msg) return '';
+      return 'AGAVA · ' + (meta && msg ? meta + ': ' + msg : (meta || msg));
+    };
+    const RETRY_STATUS_RE = /^Model unavailable(?:,\\s*retrying in\\s+\\d+(?:\\.\\d+)?\\s*(?:ms|s|m)(?:\\s*\\(attempt\\s+\\d+(?:\\s*\\/\\s*\\d+)?\\))?)?[.…!]*$/i;
+    const IGNORED_RETRY_ANCESTOR_SEL = '[data-agava-ui], #' + POPOVER_HOST_ID + ', #agava-shadow-host, #' + ERROR_BANNER_ID + ', pre, code, textarea, input, [contenteditable="true"], [contenteditable=""], [data-message-role], [data-testid*="message" i], [data-testid*="queued" i], [aria-label*="queued" i], [class*="queued" i], [class*="markdown" i], [class*="prose" i]';
+    const isInsideQueuedSection = node => {
+      let cur = node.parentElement;
+      for (let depth = 0; cur && cur !== document.body && depth < 5; depth++) {
+        const heading = cur.querySelector ? cur.querySelector('h1, h2, h3, h4, [role="heading"]') : null;
+        if (heading && /queued\\s+messages/i.test(String(heading.textContent || ''))) return true;
+        const firstChild = cur.children && cur.children[0];
+        if (firstChild && firstChild !== node && !firstChild.contains(node)) {
+          const ft = String(firstChild.textContent || '').trim();
+          if (ft.length <= 40 && /^queued\\s+messages\\b/i.test(ft)) return true;
+        }
+        cur = cur.parentElement;
+      }
+      return false;
+    };
+    const findRetryNode = () => {
+      if (!document.body) return null;
+      const candidates = document.querySelectorAll('div, p, span');
+      let best = null;
+      let bestLen = Infinity;
+      for (const node of candidates) {
+        if (node.id === ERROR_BANNER_ID) continue;
+        if (node.closest && node.closest(IGNORED_RETRY_ANCESTOR_SEL)) continue;
+        const text = String(node.textContent || '').replace(/\\s+/g, ' ').trim();
+        if (text.length < 17 || text.length > 120) continue;
+        if (!RETRY_STATUS_RE.test(text)) continue;
+        // Skip wrapper nodes when a child element already matches the status line.
+        if (node.querySelectorAll) {
+          const childMatches = [...node.querySelectorAll('div, p, span')].some(c => c !== node && RETRY_STATUS_RE.test(String(c.textContent || '').replace(/\\s+/g, ' ').trim()));
+          if (childMatches) continue;
+        }
+        if (isInsideQueuedSection(node)) continue;
+        const rect = node.getBoundingClientRect();
+        if (!visibleRect(rect)) continue;
+        if (text.length <= bestLen) { best = node; bestLen = text.length; }
+      }
+      return best;
+    };
+    const syncUpstreamErrorBanner = () => {
+      const retryNode = findRetryNode();
+      const text = formatUpstreamError(data.lastUpstreamError);
+      const existingBanner = document.getElementById(ERROR_BANNER_ID);
+      if (!retryNode || !text || !retryNode.parentElement) {
+        if (existingBanner) existingBanner.remove();
+        return;
+      }
+      const banner = existingBanner || document.createElement('div');
+      if (!existingBanner) {
+        const theme = getThemeVars();
+        banner.id = ERROR_BANNER_ID;
+        banner.setAttribute('data-agava-ui', 'upstream-error');
+        banner.setAttribute('role', 'status');
+        banner.style.cssText = 'box-sizing:border-box;width:100%;max-width:100%;min-width:0;max-height:120px;overflow-y:auto;overflow-x:hidden;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;font-size:12px;line-height:1.4;padding:6px 10px;margin:0 0 4px 0;border-radius:6px;border:1px solid rgba(229,83,75,0.38);background:rgba(229,83,75,0.09);color:' + theme.errColor + ';font-family:' + theme.font + ';';
+      }
+      if (banner.textContent !== text) banner.textContent = text;
+      if (banner.nextSibling !== retryNode) {
+        retryNode.parentElement.insertBefore(banner, retryNode);
+      }
+    };
+    window._agavaSyncExtras = () => {
+      try { syncModelGearIcons(); } catch (_) {}
+      try { syncThinkingMaxFallback(); } catch (_) {}
+      try { syncUpstreamErrorBanner(); } catch (_) {}
+    };
+    if (typeof document.addEventListener === 'function') {
+      document.addEventListener('keydown', ev => {
+        if (ev.key === 'Escape' && activePopover) closePopover();
+      }, true);
+    }
     let pending = false;
     const schedule = () => {
       if (pending) return;
       pending = true;
-      const run = () => { pending = false; place(); };
+      const run = () => { pending = false; place(); if (typeof window._agavaSyncExtras === 'function') window._agavaSyncExtras(); };
       if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
       else setTimeout(run, 80);
     };
     if (typeof MutationObserver === 'function' && document.body) {
       const observer = new MutationObserver(records => {
-        if (records.every(record => record.target === host || (record.target && host.contains(record.target)))) return;
+        if (records.every(record => record.target === host || (record.target && host.contains(record.target)) || (record.target && record.target.id === ERROR_BANNER_ID) || (record.target && record.target.closest && record.target.closest('[data-agava-ui], #' + POPOVER_HOST_ID)))) return;
+        schedule();
         if (placement && host.isConnected && placement.row && placement.row.isConnected) {
           // Fast path: verify anchor is still visible; full rescan only if it moved/hid.
           const rect = placement.row.getBoundingClientRect();
-          if (!visibleRect(rect)) schedule();
-          else if (placement.kind === 'overlay') {
+          if (!visibleRect(rect)) return;
+          if (placement.kind === 'overlay') {
             const footerRect = placement.footer ? placement.footer.getBoundingClientRect() : { top: 0 };
             host.style.top = Math.round(Math.max(0, rect.top - footerRect.top + (rect.height - 28) / 2)) + 'px';
             updateCompact();
           } else updateCompact();
           return;
         }
-        schedule();
       });
-      observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'aria-label', 'title'] });
+      observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['class', 'aria-label', 'title'] });
     }
     window.addEventListener('resize', schedule);
     window.addEventListener('scroll', schedule, true);
-    const attach = () => { if (document.body) { place(); } else setTimeout(attach, 200); };
+    const attach = () => { if (document.body) { place(); if (typeof window._agavaSyncExtras === 'function') window._agavaSyncExtras(); } else setTimeout(attach, 200); };
     attach();
     return true;
   })();`;
@@ -1696,7 +2354,10 @@ function updatePillState() {
   const status = { healthy: ctx.healthy !== false, debug: readGlobalSettings().debugLogging === true,
     route: (() => { try { return routingSummary().mode; } catch { return 'direct'; } })(),
     triggerUrl: ctx.triggerUrl || '', triggerToken: ctx.triggerToken || '', consoleToken: ctx.triggerConsoleToken || '',
-    hotkey: getHotkeyPreference(), icon: PILL_ICON_DATA_URI, sidebar: sidebarConfig };
+    hotkey: getHotkeyPreference(), icon: PILL_ICON_DATA_URI, sidebar: sidebarConfig,
+    language: loadUiPreferences().language === 'en' ? 'en' : 'ru',
+    models: pickerModelsPayload(),
+    lastUpstreamError: getLastUpstreamError() };
   const targets = new Set();
   if (ctx.hostTargets) for (const contents of ctx.hostTargets) {
     if (!contents || (typeof contents.isDestroyed === 'function' && contents.isDestroyed())) {
@@ -1796,6 +2457,15 @@ function attachHostContents(contents) {
           toggleEmbeddedWindow({ source: 'button', clickId: trigger[2] || '', rect });
         } else {
           logEmbeddedEvent('ui_trigger_console_denied', { reason: 'token' });
+        }
+        return;
+      }
+      const cmd = /^\[AGAVA_CMD:([a-f0-9]{32,128}):(\{[^\r\n]{1,4096}\})\]$/.exec(message);
+      if (cmd) {
+        if (sameToken(cmd[1], runtimeContext?.triggerConsoleToken)) {
+          handlePickerCommand(cmd[2]);
+        } else {
+          logEmbeddedEvent('ui_cmd_console_denied', { reason: 'token' });
         }
         return;
       }
@@ -1966,5 +2636,6 @@ module.exports = {
   bindHostWindow, syncAlwaysOnTopFallback, ensureAppWindowListeners,
   findOpenWindow, positionOverHost, pillScript, PILL_STYLE, resolveIconPath, PILL_ICON_DATA_URI,
   buildRuntimeContext, sendRuntimeEvent, sendHostEvent, restartAntigravity, createLoopbackTriggerToken,
+  setRouterController, setLastUpstreamError, getLastUpstreamError, sanitizeUpstreamError, pickerModelsPayload, handlePickerCommand,
   runtimeState,
 };

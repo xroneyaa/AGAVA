@@ -4,44 +4,137 @@ const crypto = require('node:crypto');
 
 const slug = model => `bridge-${model.id}`;
 const placeholder = model => `MODEL_PLACEHOLDER_M${model.slot}`;
+// Early compaction remains intentionally disabled for a future release. Legacy
+// settings are still parsed and round-tripped, but never affect the catalog.
+const EARLY_COMPACTION_FEATURE_ENABLED = false;
+const THINKING_LEVELS = Object.freeze([
+  { thinkingSuffix: 'low', thinkingDisplayName: 'Low', effort: 'low' },
+  { thinkingSuffix: 'medium', thinkingDisplayName: 'Medium', effort: 'medium' },
+  { thinkingSuffix: 'high', thinkingDisplayName: 'High', effort: 'high' },
+  { thinkingSuffix: 'extra-high', thinkingDisplayName: 'Extra High', effort: 'xhigh' },
+  { thinkingSuffix: 'max', thinkingDisplayName: 'Max', effort: 'max' },
+]);
+const LEGACY_THINKING_EFFORTS = Object.freeze(['low', 'medium', 'high', 'xhigh']);
+const THINKING_LEVEL_EFFORTS = Object.freeze(THINKING_LEVELS.map(level => level.effort));
+const THINKING_LEVELS_SUFFIX_FIRST = [...THINKING_LEVELS].sort((a, b) => b.thinkingSuffix.length - a.thinkingSuffix.length);
+
+function normalizeThinkingLevels(value) {
+  if (!Array.isArray(value)) return null;
+  const picked = new Set();
+  for (const item of value) {
+    const effort = normalizeThinkingEffort(item);
+    if (THINKING_LEVEL_EFFORTS.includes(effort)) picked.add(effort);
+  }
+  return THINKING_LEVEL_EFFORTS.filter(effort => picked.has(effort));
+}
+
+function activeThinkingLevels(model) {
+  if (Array.isArray(model?.thinkingLevels)) {
+    const selected = normalizeThinkingLevels(model.thinkingLevels);
+    return selected && selected.length >= 2
+      ? THINKING_LEVELS.filter(level => selected.includes(level.effort))
+      : [];
+  }
+  if (model?.supportsThinking === true) {
+    return THINKING_LEVELS.filter(level => LEGACY_THINKING_EFFORTS.includes(level.effort));
+  }
+  return [];
+}
+
+function thinkingEffortFromModelId(name) {
+  if (typeof name !== 'string') return '';
+  const normalized = name.replace(/^models\//, '');
+  for (const level of THINKING_LEVELS_SUFFIX_FIRST) if (normalized.endsWith(`-${level.thinkingSuffix}`)) return level.effort;
+  return '';
+}
+
+function baseThinkingModelId(name) {
+  if (typeof name !== 'string') return name;
+  const normalized = name.replace(/^models\//, '');
+  for (const level of THINKING_LEVELS_SUFFIX_FIRST) if (normalized.endsWith(`-${level.thinkingSuffix}`)) return normalized.slice(0, -level.thinkingSuffix.length - 1);
+  return normalized;
+}
+
+function thinkingVariantId(model, effort) {
+  const level = THINKING_LEVELS.find(item => item.effort === normalizeThinkingEffort(effort));
+  return level ? `${slug(model)}-${level.thinkingSuffix}` : slug(model);
+}
+
+function thinkingEffortForModelId(model, name) {
+  const levels = activeThinkingLevels(model);
+  if (typeof name !== 'string' || levels.length < 2) return '';
+  const normalized = name.replace(/^models\//, '');
+  const suffixEffort = thinkingEffortFromModelId(normalized);
+  if (suffixEffort && levels.some(level => level.effort === suffixEffort && normalized === `${slug(model)}-${level.thinkingSuffix}`)) return suffixEffort;
+  for (const level of levels) {
+    const slot = model.thinkingSlots?.[level.effort];
+    if (Number.isInteger(slot) && normalized === placeholder({ slot })) return level.effort;
+  }
+  return '';
+}
 
 function matchesModel(model, name) {
-  return [slug(model), placeholder(model), `models/${placeholder(model)}`].includes(name);
+  if (typeof name !== 'string') return false;
+  const normalized = name.replace(/^models\//, '');
+  if ([slug(model), placeholder(model)].includes(normalized)) return true;
+  return Boolean(thinkingEffortForModelId(model, normalized));
 }
 
 function allocateCatalogSlots(catalog, models) {
   if (!catalog.models || Array.isArray(catalog.models)) throw new Error('Unrecognized Antigravity model catalog.');
-  const used = new Set(Object.values(catalog.models).map(m => m.model));
-  return models.map(model => {
-    let slot = model.slot;
-    if (used.has(placeholder({ slot }))) {
-      slot = 599;
-      while (slot >= 400 && used.has(placeholder({ slot }))) slot--;
-    }
-    if (slot < 400) throw new Error('No unused native custom-model slots remain.');
+  const used = new Set(Object.values(catalog.models).map(m => m.model).filter(value => typeof value === 'string'));
+  const MAX_SLOT = 1650;
+  const reserve = slot => {
+    if (!Number.isInteger(slot) || slot < 400 || slot > MAX_SLOT || used.has(placeholder({ slot }))) return false;
     used.add(placeholder({ slot }));
-    return { ...model, slot };
+    return true;
+  };
+  let nextSlot = 599;
+  let overflowSlot = 600;
+  const findFreeSlot = () => {
+    while (nextSlot >= 400 && used.has(placeholder({ slot: nextSlot }))) nextSlot--;
+    if (nextSlot >= 400) {
+      const slot = nextSlot--;
+      used.add(placeholder({ slot }));
+      return slot;
+    }
+    while (overflowSlot <= MAX_SLOT && used.has(placeholder({ slot: overflowSlot }))) overflowSlot++;
+    if (overflowSlot > MAX_SLOT) throw new Error('No unused native custom-model slots remain.');
+    const slot = overflowSlot++;
+    used.add(placeholder({ slot }));
+    return slot;
+  };
+  // Pass 1: keep stable existing slots first so a reassigned model never steals
+  // another model's previously allocated slot.
+  const prepared = models.map(model => {
+    const levels = activeThinkingLevels(model);
+    const slot = reserve(model.slot) ? model.slot : null;
+    const thinkingSlots = {};
+    for (const level of levels) {
+      const existing = model.thinkingSlots?.[level.effort];
+      if (reserve(existing)) thinkingSlots[level.effort] = existing;
+    }
+    return { model, levels, slot, thinkingSlots };
+  });
+  // Pass 2: assign free slots to any missing or colliding entries.
+  return prepared.map(({ model, levels, slot, thinkingSlots }) => {
+    const assignedSlot = slot ?? findFreeSlot();
+    for (const level of levels) {
+      if (thinkingSlots[level.effort] === undefined) thinkingSlots[level.effort] = findFreeSlot();
+    }
+    return { ...model, slot: assignedSlot, thinkingSlots };
   });
 }
 
-// Antigravity 2.39 reads the active conversation budget from the model's
-// checkpointer. Catalog maxTokens alone leaves the planner at its 256K default.
 function checkpointExperiment(model) {
-  const early = model.earlyCompaction === true;
-  // Opt-in headroom for gateway token-count differences, output and tool results.
-  // Only native checkpoint metadata changes: never truncate/replay a request or
-  // change the provider's configured output/reasoning limits here.
-  const percent = Number.isInteger(model.compactionPercent) && model.compactionPercent >= 50 && model.compactionPercent <= 95
-    ? model.compactionPercent : 80;
-  const limit = early ? Math.max(4096, Math.floor(model.contextWindow * percent / 100)) : model.contextWindow;
-  const config = {
+  const limit = model.contextWindow;
+  return { stringValue: JSON.stringify({
     enabled: true,
     strategy: 'CHECKPOINT_STRATEGY_SAME_MODEL',
     checkpoint_model: placeholder(model),
     use_last_planner_model: true,
     is_sync: true,
     max_token_limit: String(limit),
-    // Keep the summary and compaction margin within small custom windows too.
     max_output_tokens: String(Math.min(model.maxOutputTokens, 32768, Math.floor(limit / 4))),
     token_threshold: String(Math.min(50000, Math.floor(limit / 5))),
     max_overhead_ratio: '0.15',
@@ -50,11 +143,8 @@ function checkpointExperiment(model) {
     include_running_task_snapshots: true,
     include_subagent_snapshots: true,
     include_artifact_snapshots: true,
-    // Some gateways omit/undercount usage. The opt-in mode asks the native
-    // checkpointer to use its local estimate instead; this is still approximate.
-    use_model_reported_token_count: !early,
-  };
-  return { stringValue: JSON.stringify(config) };
+    use_model_reported_token_count: true,
+  }) };
 }
 
 function mergeCatalog(catalog, models) {
@@ -63,29 +153,82 @@ function mergeCatalog(catalog, models) {
   const reserved = new Set(Object.values(result.models).map(m => m.model));
   for (const model of models) {
     if (reserved.has(placeholder(model))) throw new Error('A custom model slot conflicts with the Google catalog.');
-    result.models[slug(model)] = {
+    const levels = activeThinkingLevels(model);
+    const hasThinkingMenu = levels.length >= 2;
+    const baseId = slug(model);
+    reserved.add(placeholder(model));
+    result.models[baseId] = {
       displayName: model.label,
-      description: `${model.profileName} - ${model.model}`,
+      description: String(model.profileName || '') + ' - ' + String(model.model || ''),
       model: placeholder(model),
+      modelId: baseId,
       apiProvider: 'API_PROVIDER_GOOGLE_GEMINI',
       modelProvider: 'MODEL_PROVIDER_GOOGLE',
       tokenizerType: 'LLAMA_WITH_SPECIAL',
       maxTokens: model.contextWindow,
       maxOutputTokens: model.maxOutputTokens,
-      ...(model.contextWindow && { modelExperiments: { experiments: {
+      supportsThinking: hasThinkingMenu,
+      ...(EARLY_COMPACTION_FEATURE_ENABLED && model.contextWindow ? { modelExperiments: { experiments: {
         CASCADE_USE_EXPERIMENT_CHECKPOINTER: checkpointExperiment(model),
-      } } }),
+      } } } : {}),
       supportsImages: model.supportsImages,
-      supportsThinking: false,
       recommended: false,
+    };
+    if (!hasThinkingMenu) {
+      delete result.groupedModels?.[baseId];
+      continue;
+    }
+    const configured = normalizeThinkingEffort(model.reasoningEffort);
+    const defaultLevel = levels.find(level => level.effort === configured)
+      || levels.find(level => level.effort === 'medium')
+      || levels[0];
+    const supportedThinkingLevels = levels.map(level => {
+      const variantId = thinkingVariantId(model, level.effort);
+      const slot = model.thinkingSlots?.[level.effort];
+      if (!Number.isInteger(slot) || slot < 400 || reserved.has(placeholder({ slot }))) {
+        throw new Error('Thinking variant slots must be allocated uniquely before catalog merge.');
+      }
+      reserved.add(placeholder({ slot }));
+      result.models[variantId] = {
+        ...result.models[baseId],
+        displayName: model.label + ' (' + level.thinkingDisplayName + ')',
+        description: String(model.profileName || '') + ' - ' + String(model.model || '') + ' (' + level.thinkingDisplayName + ')',
+        model: placeholder({ slot }),
+        modelId: variantId,
+        supportsThinking: true,
+        recommended: false,
+      };
+      return { thinkingSuffix: level.thinkingSuffix, thinkingDisplayName: level.thinkingDisplayName };
+    });
+    result.groupedModels = result.groupedModels && typeof result.groupedModels === 'object' && !Array.isArray(result.groupedModels)
+      ? result.groupedModels : {};
+    result.groupedModels[baseId] = {
+      displayName: model.label,
+      supportedThinkingLevels,
+      defaultThinkingSuffix: defaultLevel.thinkingSuffix,
     };
   }
   const sorts = Array.isArray(result.agentModelSorts) ? result.agentModelSorts : Object.values(result.agentModelSorts || {});
   for (const sort of sorts) {
-    const group = Array.isArray(sort.groups) ? sort.groups[0] : undefined;
-    if (Array.isArray(group?.modelIds)) group.modelIds.push(...models.map(slug).filter(id => !group.modelIds.includes(id)));
+    const group = Array.isArray(sort.groups) ? sort.groups.find(item => Array.isArray(item?.modelIds)) : undefined;
+    if (!group) continue;
+    for (const model of models) {
+      const levels = activeThinkingLevels(model);
+      const ids = levels.length >= 2
+        ? levels.map(level => thinkingVariantId(model, level.effort))
+        : [slug(model)];
+      for (const id of ids) if (!group.modelIds.includes(id)) group.modelIds.push(id);
+    }
   }
   return result;
+}
+
+function normalizeThinkingEffort(value) {
+  // The native GenerationConfig.ThinkingConfig enum in the inspected Antigravity
+  // binary is LOW=1, MEDIUM=2, HIGH=3, MINIMAL=4, EXTRA_HIGH=5, XHIGH=6, MAX=7.
+  if (typeof value === 'number') return ({ 1: 'low', 2: 'medium', 3: 'high', 4: 'minimal', 5: 'xhigh', 6: 'xhigh', 7: 'max' })[value] || '';
+  const level = String(value ?? '').trim().toLowerCase().replace(/[ -]+/g, '_');
+  return ({ minimal: 'low', low: 'low', medium: 'medium', high: 'high', extra: 'xhigh', extra_high: 'xhigh', xhigh: 'xhigh', max: 'max' })[level] || '';
 }
 
 function normalizeSchema(schema) {
@@ -226,15 +369,21 @@ function toChatRequest(body, model, stream) {
   const payload = { model: model.model, messages, stream };
   if (tools.length) payload.tools = tools;
   const config = body.generationConfig || body.generation_config || {};
+  const thinkingConfig = config.thinkingConfig || config.thinking_config || {};
+  const selectedThinking = normalizeThinkingEffort(thinkingConfig.thinkingLevel ?? thinkingConfig.thinking_level ?? config.thinkingLevel ?? config.thinking_level ?? body.thinkingLevel ?? body.thinking_level);
+  const hasThinkingMenu = activeThinkingLevels(model).length >= 2;
+  const reasoningEffort = hasThinkingMenu
+    ? (model.requestThinkingEffort || selectedThinking || model.reasoningEffort)
+    : (model.requestThinkingEffort || model.reasoningEffort);
   const outputLimit = Math.min(config.maxOutputTokens || config.max_output_tokens || model.maxOutputTokens, model.maxOutputTokens);
   const reasoning = /(^|\/)(o[134](?:-|$)|gpt-(?:5|6)(?:[.-]|$))/i.test(model.model);
   const tokenParameter = model.tokenParameter === 'auto' || !model.tokenParameter ? (reasoning ? 'max_completion_tokens' : 'max_tokens') : model.tokenParameter;
   if (tokenParameter !== 'none') payload[tokenParameter] = outputLimit;
-  if (model.reasoningEffort) payload.reasoning_effort = model.reasoningEffort;
+  if (reasoningEffort) payload.reasoning_effort = reasoningEffort;
   // Blank optional fields mean provider defaults, not zero. Existing explicit
   // reasoning settings remain intact; auto mode only avoids conflicting
   // sampling parameters on known thinking families. Manual mode is deliberate.
-  const samplingAllowed = model.parameterMode === 'manual' || (!reasoning && !model.reasoningEffort);
+  const samplingAllowed = model.parameterMode === 'manual' || (!reasoning && !reasoningEffort);
   const temperature = model.temperature ?? config.temperature;
   if (samplingAllowed && temperature !== '' && temperature !== null && Number.isFinite(temperature)) payload.temperature = temperature;
   if (samplingAllowed && model.topP !== '' && model.topP !== null && Number.isFinite(model.topP)) payload.top_p = model.topP;
@@ -573,5 +722,5 @@ class StreamTranslator {
   }
 }
 
-module.exports = { slug, placeholder, matchesModel, allocateCatalogSlots, mergeCatalog, normalizeSchema, toolAlias, toChatRequest, toResponsesRequest,
+module.exports = { slug, placeholder, matchesModel, THINKING_LEVELS, THINKING_LEVEL_EFFORTS, LEGACY_THINKING_EFFORTS, normalizeThinkingLevels, activeThinkingLevels, thinkingEffortFromModelId, thinkingEffortForModelId, baseThinkingModelId, allocateCatalogSlots, mergeCatalog, checkpointExperiment, EARLY_COMPACTION_FEATURE_ENABLED, normalizeThinkingEffort, normalizeSchema, toolAlias, toChatRequest, toResponsesRequest,
   fromChatResponse, fromResponsesResponse, StreamTranslator, nativeResponse };

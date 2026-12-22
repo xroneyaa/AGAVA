@@ -1,7 +1,7 @@
 'use strict';
 
 const crypto = require('node:crypto');
-const { nativeResponse } = require('./protocol.cjs');
+const { nativeResponse, activeThinkingLevels } = require('./protocol.cjs');
 const { OPENCODE_USER_AGENT } = require('./config.cjs');
 
 const ANTHROPIC_VERSION = '2023-06-01';
@@ -254,6 +254,11 @@ function toAnthropicRequest(chat, model = {}) {
     stream: Boolean(chat.stream),
   };
   if (systemParts.length) request.system = systemParts.join('\n\n');
+  const thinkingEffort = chat.reasoning_effort;
+  if (thinkingEffort && thinkingEffort !== 'none') {
+    if (activeThinkingLevels(model).length >= 2 || model.supportsThinking === true) request.thinking = { type: 'adaptive' };
+    request.output_config = { effort: thinkingEffort === 'xhigh' || thinkingEffort === 'max' ? 'max' : thinkingEffort === 'minimal' ? 'low' : thinkingEffort };
+  }
   if (Array.isArray(chat.tools) && chat.tools.length) {
     request.tools = chat.tools.map(tool => {
       const fn = tool?.function || tool || {};

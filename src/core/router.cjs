@@ -8,8 +8,8 @@ const { endpoint, OPENCODE_USER_AGENT } = require('./config.cjs');
 const { request, decodeStream, readLimited, parseSSE } = require('./transport.cjs');
 const { systemProxy, resolveGoogleRouting } = require('./system-proxy.cjs');
 const { compressResponsesInput } = require('./turn-guard.cjs');
-const { normalizeCompatFlags, normalizeProviderError } = require('./compat-errors.cjs');
-const { matchesModel, allocateCatalogSlots, mergeCatalog, checkpointExperiment, toChatRequest, toResponsesRequest, fromChatResponse, fromResponsesResponse, StreamTranslator } = require('./protocol.cjs');
+const { normalizeCompatFlags, normalizeProviderError, extractProviderErrorDetail } = require('./compat-errors.cjs');
+const { matchesModel, thinkingEffortFromModelId, thinkingEffortForModelId, baseThinkingModelId, allocateCatalogSlots, mergeCatalog, normalizeThinkingEffort, toChatRequest, toResponsesRequest, fromChatResponse, fromResponsesResponse, StreamTranslator } = require('./protocol.cjs');
 const { anthropicHeaders, toAnthropicRequest, fromAnthropicResponse, AnthropicStreamTranslator } = require('./anthropic-protocol.cjs');
 const { normalizeGoogleSystemPromptSettings, applyGoogleSystemPrompt, applySystemPrompt, extractGoogleSystemPromptText, captureSystemPrompt, normalizeSystemPromptSettings } = require('./system-prompt.cjs');
 const { validateGlobalSettings, readGlobalSettingsConfig } = require('./config.cjs');
@@ -326,10 +326,18 @@ async function providerRequest(model, nativeBody, stream, signal, relayManager) 
     event: 'provider_response_headers', requestId: model.requestId || null, url: redactUrl(targetUrl),
     status: response.statusCode, durationMs: Date.now() - startedAt, headers: headersForLog(response.headers),
   });
-  return { response: response.statusCode >= 200 && response.statusCode < 300 ? decodeStream(response) : response, names };
+  const isRelay = Boolean(model.relay?.enabled);
+  const originalProfileId = model.profileId;
+  return {
+    response: response.statusCode >= 200 && response.statusCode < 300 ? decodeStream(response) : response,
+    names,
+    getUpstreamErrorDetail: isRelay && relayManager && typeof relayManager.getLastUpstreamError === 'function'
+      ? () => relayManager.getLastUpstreamError(originalProfileId)
+      : null,
+  };
 }
 
-async function forwardCustom(model, body, stream, res, controller, relayManager, onDiagnostic) {
+async function forwardCustom(model, body, stream, res, controller, relayManager, onDiagnostic, onErrorState = () => {}) {
   let phase = 'request';
   const requestId = crypto.randomUUID();
   const startedAt = Date.now();
@@ -340,7 +348,7 @@ async function forwardCustom(model, body, stream, res, controller, relayManager,
   const timeout = setTimeout(() => controller.abort(), model.timeoutMs || 180000);
   timeout.unref?.();
   try {
-    const { response, names } = await providerRequest({ ...model, requestId }, body, stream, controller.signal, relayManager);
+    const { response, names, getUpstreamErrorDetail } = await providerRequest({ ...model, requestId }, body, stream, controller.signal, relayManager);
     if (response.statusCode < 200 || response.statusCode >= 300) {
       let errorBody = '';
       try { errorBody = (await readLimited(decodeStream(response), 64 * 1024)).toString('utf8'); } catch { /* Body detection is best effort. */ }
@@ -349,6 +357,17 @@ async function forwardCustom(model, body, stream, res, controller, relayManager,
       onDiagnostic(`Custom provider returned HTTP ${response.statusCode}; stopped without retry or route changes.`);
       logDebug({ event: 'custom_response_error', level: 'error', requestId, status, durationMs: Date.now() - startedAt, errorBody: redactText(errorBody, [model.apiKey, ...Object.values(model.headers || {})]).slice(0, 16 * 1024) });
       const normalized = normalizeProviderError(status, errorBody, model);
+      const relayDetail = typeof getUpstreamErrorDetail === 'function' ? getUpstreamErrorDetail() : null;
+      const detail = relayDetail && relayDetail.status === status ? relayDetail : extractProviderErrorDetail(status, errorBody, model);
+      onErrorState({
+        timestamp: Date.now(),
+        providerName: String(model.profileName || model.profileId || ''),
+        modelId: String(model.model || model.id || ''),
+        status,
+        code: detail.code || normalized.code || '',
+        type: detail.type || '',
+        message: detail.message || normalized.message || '',
+      });
       if (normalized.code === 'location_restricted') {
         json(res, status, { error: { code: normalized.code, reason: normalized.reason, message: `${normalized.message} (HTTP ${status})`, messageRu: normalized.messageRu } });
         return;
@@ -374,6 +393,7 @@ async function forwardCustom(model, body, stream, res, controller, relayManager,
       }
       translator.end();
       res.end();
+      onErrorState(null);
       if (debugOn) logDebug({ event: 'custom_response_sse', requestId, status: response.statusCode, durationMs: Date.now() - startedAt, events: rawEvents.slice(0, 4000), eventCount: rawEvents.length });
     } else {
       phase = 'response';
@@ -388,11 +408,23 @@ async function forwardCustom(model, body, stream, res, controller, relayManager,
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
         res.end(`data: ${JSON.stringify(envelope(mapped))}\n\n`);
       } else json(res, 200, envelope(mapped));
+      onErrorState(null);
     }
   } catch (error) {
     if (!error || typeof error !== 'object') error = new Error('Provider request failed.');
     error.bridgePhase = phase;
     logDebug({ event: 'custom_request_error', level: 'error', requestId, durationMs: Date.now() - startedAt, phase, error });
+    const failure = providerFailure(error);
+    const canceled = error.name === 'AbortError';
+    onErrorState({
+      timestamp: Date.now(),
+      providerName: String(model.profileName || model.profileId || ''),
+      modelId: String(model.model || model.id || ''),
+      status: Number.isInteger(error.statusCode) ? error.statusCode : (Number.isInteger(error.status) ? error.status : (canceled ? 504 : 502)),
+      code: canceled ? 'ECANCELED' : failure.reason,
+      type: '',
+      message: canceled ? 'Request was canceled or timed out.' : failure.message,
+    });
     throw error;
   } finally { clearTimeout(timeout); }
 }
@@ -483,13 +515,19 @@ async function googleRequest(target, options, proxy, fallbackDirect, strictProxy
   throw error;
 }
 
-async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOUD, genaiOrigin = GOOGLE_GENAI, onDiagnostic = () => {}, googlePromptConfig = null, bypass = null, bypassConfig = null, environment = process.env, uiTrigger = null, uiStatus = null }) {
+async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOUD, genaiOrigin = GOOGLE_GENAI, onDiagnostic = () => {}, onUpstreamError = () => {}, googlePromptConfig = null, bypass = null, bypassConfig = null, environment = process.env, uiTrigger = null, uiStatus = null }) {
   const token = crypto.randomBytes(32).toString('hex');
   const prefix = `/bridge/${token}`;
   const triggerToken = uiTrigger && typeof uiTrigger.token === 'string' && /^[a-f0-9]{32,128}$/i.test(uiTrigger.token)
     ? uiTrigger.token : null;
   const triggerPath = triggerToken ? `/agava-ui/${triggerToken}` : null;
   const catalogSlots = new Map();
+  const thinkingOverrides = new Map();
+  let lastUpstreamError = null;
+  const setUpstreamError = next => {
+    lastUpstreamError = next && typeof next === 'object' ? { ...next } : null;
+    try { onUpstreamError(lastUpstreamError ? { ...lastUpstreamError } : null); } catch { /* Listener must never affect routing. */ }
+  };
   const readBypass = () => {
     if (typeof bypassConfig === 'function') {
       try { return bypassConfig(); } catch { return null; }
@@ -607,7 +645,7 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
       if (!lane || !['POST', 'GET'].includes(req.method)) { json(res, 404, { error: { message: 'Unknown bridge route.' } }); return; }
       const route = tail.slice(lane.length + 1);
       const raw = await readLimited(req, 32 * 1024 * 1024);
-      const models = loadModels().map(m => ({ ...m, slot: catalogSlots.get(m.id) ?? m.slot }));
+      const models = loadModels().map(m => ({ ...m, ...(catalogSlots.get(m.id) || {}) }));
       const generation = isGoogleGenerationRoute(route);
       if (req.method === 'POST' && raw.length) {
         try {
@@ -632,6 +670,10 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
         const id = data.model || data.modelId || data.model_id;
         requestModelId = typeof id === 'string' ? id : requestModelId;
         const model = models.find(m => matchesModel(m, id));
+        const nativeEffort = model ? thinkingEffortForModelId(model, id) : '';
+        const overrideEffort = model ? (thinkingOverrides.get(model.id) || '') : '';
+        const requestThinkingEffort = overrideEffort || nativeEffort;
+        const routedModel = model && requestThinkingEffort ? { ...model, requestThinkingEffort } : model;
         try {
           const promptNow = googlePrompt();
           const promptForLog = resolvePromptForLog(promptNow, requestModelId);
@@ -641,14 +683,14 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
             parameters: summarizePrompt(data.request || data, promptNow, requestModelId)?.parameters,
           });
         } catch { /* Debug logging must never affect routing. */ }
-        if (model) {
+        if (routedModel) {
           clearTimeout(deadline); // forwardCustom owns the provider timeout.
-          await forwardCustom(model, data.request || data, route.includes('streamGenerateContent'), res, controller, relayManager, onDiagnostic);
+          await forwardCustom(routedModel, data.request || data, route.includes('streamGenerateContent'), res, controller, relayManager, onDiagnostic, setUpstreamError);
           return;
         }
-        if (typeof id === 'string' && (id.startsWith('bridge-') || [...catalogSlots.values()].some(slot => [
-          `MODEL_PLACEHOLDER_M${slot}`, `models/MODEL_PLACEHOLDER_M${slot}`,
-        ].includes(id)))) {
+        if (typeof id === 'string' && (id.startsWith('bridge-') || [...catalogSlots.values()].some(model => [
+          model.slot, ...Object.values(model.thinkingSlots || {}),
+        ].some(slot => [`MODEL_PLACEHOLDER_M${slot}`, `models/MODEL_PLACEHOLDER_M${slot}`].includes(id))))) {
           json(res, 404, { error: { message: 'Custom model is disabled or has been removed. Choose an available model.' } });
           return;
         }
@@ -702,12 +744,7 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
           if (route.split('?')[0] === '/v1internal:fetchAvailableModels' && models.length) {
             const assigned = allocateCatalogSlots(data, models);
             data = mergeCatalog(data, assigned);
-            for (const m of assigned) catalogSlots.set(m.id, m.slot);
-            try {
-              const guarded = assigned.filter(model => model.earlyCompaction === true);
-              if (guarded.length) logEvent({ module: 'router', event: 'early_compaction_catalog_applied', requestId, count: guarded.length,
-                models: guarded.map(model => { const exp = JSON.parse(checkpointExperiment(model).stringValue); return { id: model.id, slot: model.slot, contextWindow: model.contextWindow, budgetPercent: model.compactionPercent, maxTokenLimit: exp.max_token_limit }; }) });
-            } catch { /* Diagnostics must not affect Google's catalog response. */ }
+            for (const m of assigned) catalogSlots.set(m.id, { slot: m.slot, thinkingSlots: m.thinkingSlots });
           }
           bytes = Buffer.from(JSON.stringify(data).split(GOOGLE_CLOUD).join(`${base}/cloud`).split(GOOGLE_GENAI).join(`${base}/genai`));
         } catch (error) {
@@ -788,6 +825,15 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
     cloudUrl: `${base}/cloud`, genaiUrl: `${base}/genai`,
     uiTriggerUrl: triggerPath ? `${originBase}${triggerPath}` : null,
     uiTriggerToken: triggerToken,
+    getLastUpstreamError: () => lastUpstreamError ? { ...lastUpstreamError } : null,
+    clearLastUpstreamError: () => setUpstreamError(null),
+    setThinkingOverride: (modelId, effort) => {
+      if (typeof modelId !== 'string' || !modelId) return;
+      const normalized = normalizeThinkingEffort(effort);
+      if (normalized) thinkingOverrides.set(modelId, normalized);
+      else thinkingOverrides.delete(modelId);
+    },
+    getThinkingOverrides: () => Object.fromEntries(thinkingOverrides.entries()),
     close: () => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }),
   };
 }

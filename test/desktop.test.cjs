@@ -25,7 +25,7 @@ function mock(overrides = {}) {
     initial: track('initial', () => ({ profiles, providerPresets: [{ id: 'sample', name: 'Sample', nameRu: 'Образец',
       description: '<script>bad</script>', descriptionRu: 'Рекомендация', baseUrl: 'https://preset.invalid/v1', apiMode: 'chat',
       models: [{ ...H.GENERIC_MODEL, model: 'new-model' }] }], customPresets: [], language: 'ru', secureStorage: true,
-      version: '2.0.3', supportedVersion: '2.41.1', installDir: 'C:\\Fixture' })),
+      version: '2.1.0', supportedVersion: '2.41.1', installDir: 'C:\\Fixture' })),
     setLanguage: track('setLanguage'), setTheme: track('setTheme', value => value),
     save: track('save', input => { profiles = [{ ...profiles[0], ...input, revision: 'r2' }]; return profiles; }),
     remove: track('remove', () => []), duplicate: track('duplicate', () => profiles),
@@ -129,7 +129,7 @@ test('model search/status use effective enabled state and parameter validation p
 test('initialization and focus never write profiles or run provider/relay diagnostics', async () => {
   const api = mock(); const ui = await load(api.bridge, { uiDir: 'src/core/ui' });
   assert.equal(ui.document.documentElement.lang, 'ru');
-  assert.equal(ui.document.title, 'AGAVA · 2.0.3');
+  assert.equal(ui.document.title, 'AGAVA · 2.1.0');
   assert.deepEqual(api.calls.map(call => call[0]), ['initial']);
   assert.equal(ui.find('.card-title h2').textContent, fixture().name);
   assert.equal(ui.find('.card-title h2').children.length, 0);
@@ -178,44 +178,44 @@ test('invalid JSON and sampling fail locally without losing fields', async () =>
   await ui.input('#custom-headers', ''); await ui.input('.temperature', '3'); await ui.submit(); assert.equal(called(api, 'save').length, 0);
 });
 
-test('early compaction is unchecked for new models, survives draft operations and is saved only on explicit submit', async () => {
-  const api = mock(); const ui = await load(api.bridge, { uiDir: 'src/core/ui' }); await edit(ui);
-  assert.equal(ui.find('.early-compaction').checked, false);
-  assert.equal(ui.find('.compaction-percent').disabled, true);
-  assert.equal(ui.find('.compaction-percent').value, '80');
-  await ui.input('.early-compaction', true, 'change');
-  assert.equal(ui.find('.compaction-percent').disabled, false);
-  await ui.input('.compaction-percent', '50');
-  assert.equal(ui.find('.compaction-percent-value').textContent, '50%');
-  await ui.input('.compaction-percent', '95');
-  assert.equal(ui.find('.compaction-percent').getAttribute('aria-valuetext'), '95%');
-  await ui.input('.compaction-percent', '85');
-  await ui.input('#editor-language', 'en', 'change'); ui.events.emit('focus'); await ui.settle();
-  assert.equal(ui.find('.early-compaction').checked, true);
+test('compaction controls are absent; legacy settings, advanced toggle, and thinking levels survive draft operations', async () => {
+  const profile = fixture();
+  Object.assign(profile.models[0], { earlyCompaction: true, compactionPercent: 85, supportsThinking: true, temperature: 0.7, topP: 0.9 });
+  const api = mock({ initial: () => ({ profiles: [profile], providerPresets: [], customPresets: [], language: 'ru', version: '2.1.0' }) });
+  const ui = await load(api.bridge, { uiDir: 'src/core/ui' }); await edit(ui);
+  assert.equal(ui.document.querySelector('.early-compaction'), null);
+  assert.equal(ui.document.querySelector('.compaction-percent'), null);
+  assert.equal(ui.document.querySelector('.supports-thinking'), null);
+  assert.equal(ui.find('.advanced-parameters').checked, true);
+  assert.equal(ui.find('.temperature-field').hidden, false);
+  assert.equal(ui.find('.top-p-field').hidden, false);
+  // Unchecking hides Temperature and Top P without clearing saved values.
+  await ui.input('.advanced-parameters', false, 'change');
+  assert.equal(ui.find('.temperature-field').hidden, true);
+  assert.equal(ui.find('.top-p-field').hidden, true);
+  assert.equal(ui.find('.temperature').value, '0.7');
+  assert.equal(ui.find('.top-p').value, '0.9');
+  const checkedLevels = [...ui.document.querySelectorAll('.thinking-level')].filter(el => el.checked).map(el => el.value);
+  assert.deepEqual(checkedLevels, ['low', 'medium', 'high', 'xhigh']);
+  await ui.input('.thinking-level[value="max"]', true, 'change');
   await ui.click('.autofill-model');
-  assert.equal(ui.find('.early-compaction').checked, true);
   await ui.input('.model-preset', 'fast', 'change'); await ui.click('.apply-model-preset');
-  assert.equal(ui.find('.early-compaction').checked, true);
   await ui.click('#smart-setup'); await ui.click('#apply-smart-setup');
-  assert.equal(ui.find('.early-compaction').checked, true);
-  await ui.input('#custom-preset-name', 'Guard'); await ui.click('#save-preset');
-  assert.equal(called(api, 'savePreset')[0][1].profile.models[0].earlyCompaction, true);
-  assert.equal(called(api, 'savePreset')[0][1].profile.models[0].compactionPercent, 85);
-  assert.equal(ui.find('.compaction-percent').value, '85');
-  assert.equal(ui.find('.compaction-percent-value').textContent, '85%');
+  await ui.input('#custom-preset-name', 'Legacy'); await ui.click('#save-preset');
+  const savedPreset = called(api, 'savePreset')[0][1].profile.models[0];
+  assert.equal(savedPreset.earlyCompaction, true);
+  assert.equal(savedPreset.compactionPercent, 85);
+  assert.equal(savedPreset.supportsThinking, true);
+  assert.deepEqual([...savedPreset.thinkingLevels], ['low', 'medium', 'high', 'xhigh', 'max']);
+  assert.equal(savedPreset.advancedParameters, false);
   assert.equal(called(api, 'save').length, 0);
-  for (const name of ['testModel', 'testRelay', 'prepare', 'apply']) assert.equal(called(api, name).length, 0);
   await ui.submit();
-  assert.equal(called(api, 'save')[0][1].models[0].earlyCompaction, true);
-  assert.equal(called(api, 'save')[0][1].models[0].compactionPercent, 85);
-  await edit(ui);
-  assert.equal(ui.find('.early-compaction').checked, true);
-  assert.equal(ui.find('.compaction-percent').value, '85');
-  await ui.input('.early-compaction', false, 'change');
-  assert.equal(ui.find('.compaction-percent').disabled, true);
-  await ui.submit();
-  assert.equal(called(api, 'save')[1][1].models[0].earlyCompaction, false);
-  assert.equal(called(api, 'save')[1][1].models[0].compactionPercent, 85);
+  const saved = called(api, 'save')[0][1].models[0];
+  assert.equal(saved.earlyCompaction, true);
+  assert.equal(saved.compactionPercent, 85);
+  assert.equal(saved.supportsThinking, true);
+  assert.deepEqual([...saved.thinkingLevels], ['low', 'medium', 'high', 'xhigh', 'max']);
+  assert.equal(saved.advancedParameters, false);
 });
 
 test('autofill and model modes require confirmation and reveal resolved values', async () => {

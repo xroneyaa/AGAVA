@@ -2,7 +2,7 @@
 
 const DEFAULT_META = Object.freeze({
   APP_NAME: 'AGAVA',
-  RUNTIME_VERSION: '2.0.3',
+  RUNTIME_VERSION: '2.1.0',
   REPOSITORY_URL: 'https://github.com/xroneyaa/AGAVA.git',
   DOCS_URL: 'https://github.com/xroneyaa/AGAVA#readme',
   SUPPORT_URL: 'https://antigravity.google/support',

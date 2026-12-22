@@ -7,6 +7,7 @@ const crypto = require('node:crypto');
 const { normalizeProxyUrl, redactProxyUrl } = require('./net-proxy.cjs');
 const dataDirs = require('./data-dir.cjs');
 const { normalizeSystemPromptPreset, normalizeSystemPromptSettings, isKnownSystemPromptPreset } = require('./system-prompt.cjs');
+const { LEGACY_THINKING_EFFORTS, THINKING_LEVEL_EFFORTS, normalizeThinkingEffort } = require('./protocol.cjs');
 
 const CONFIG_DIR = dataDirs.dataDir();
 const RUNTIME_DIR = dataDirs.runtimeDir();
@@ -133,12 +134,11 @@ function validateModel(input, previous, slot) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Model settings must be an object.');
   const contextWindow = integer(input.contextWindow ?? 128000, 4096, 4000000, 'Context window');
   const maxOutputTokens = integer(input.maxOutputTokens ?? 8192, 256, Math.floor(contextWindow / 2), 'Output tokens');
+  // Retain the legacy values for round-trip compatibility only. Runtime catalog
+  // and request handling intentionally ignore them.
   const earlyCompaction = boolean(input.earlyCompaction, previous?.earlyCompaction === true, 'Early compaction');
   const compactionPercent = integer(input.compactionPercent === undefined ? previous?.compactionPercent ?? 80 : input.compactionPercent,
     50, 95, 'Compaction percent');
-  if (earlyCompaction && Math.max(4096, Math.floor(contextWindow * compactionPercent / 100)) <= maxOutputTokens) {
-    throw new Error('Early compaction budget must exceed maximum output tokens. Increase the percentage or lower the output budget.');
-  }
   const reasoningEffort = input.reasoningEffort ?? '';
   const tokenParameter = input.tokenParameter ?? 'auto';
   const parameterMode = input.parameterMode === undefined ? 'auto' : input.parameterMode;
@@ -149,17 +149,45 @@ function validateModel(input, previous, slot) {
   if (presetId !== undefined && !MODEL_PRESETS.includes(presetId)) throw new Error('Invalid model preset.');
   const temperature = optionalNumber(input.temperature, 0, 2, 'Temperature');
   const topP = optionalNumber(input.topP, 0, 1, 'Top P');
+  const hasSampling = temperature !== undefined || topP !== undefined;
+  const advancedParameters = input.advancedParameters !== undefined
+    ? boolean(input.advancedParameters, false, 'Advanced model parameters')
+    : (previous?.advancedParameters !== undefined ? previous.advancedParameters === true : hasSampling);
+  let thinkingLevels;
+  let supportsThinking;
+  if (input.thinkingLevels !== undefined) {
+    if (!Array.isArray(input.thinkingLevels)) throw new Error('Thinking levels must be an array.');
+    const picked = new Set();
+    for (const item of input.thinkingLevels) {
+      const normalized = normalizeThinkingEffort(item);
+      if (!THINKING_LEVEL_EFFORTS.includes(normalized)) throw new Error('Unsupported thinking level.');
+      picked.add(normalized);
+    }
+    thinkingLevels = THINKING_LEVEL_EFFORTS.filter(level => picked.has(level));
+    supportsThinking = thinkingLevels.length >= 2;
+  } else if (Array.isArray(previous?.thinkingLevels)) {
+    const picked = new Set(previous.thinkingLevels.map(item => normalizeThinkingEffort(item)).filter(level => THINKING_LEVEL_EFFORTS.includes(level)));
+    thinkingLevels = THINKING_LEVEL_EFFORTS.filter(level => picked.has(level));
+    supportsThinking = thinkingLevels.length >= 2;
+  } else {
+    supportsThinking = boolean(input.supportsThinking, previous?.supportsThinking === true, 'Thinking support');
+    thinkingLevels = supportsThinking ? [...LEGACY_THINKING_EFFORTS] : [];
+  }
   return {
     id: previous?.id || crypto.randomBytes(8).toString('hex'),
     slot: previous?.slot ?? slot,
     model: text(input.model, 'Model ID', 300),
     label: text(input.label || input.model, 'Model label', 120),
     contextWindow, maxOutputTokens, reasoningEffort, tokenParameter, parameterMode,
-    earlyCompaction, compactionPercent,
+    earlyCompaction,
+    compactionPercent,
     ...(temperature === undefined ? {} : { temperature }),
     ...(topP === undefined ? {} : { topP }),
     ...(presetId === undefined ? {} : { presetId }),
+    advancedParameters,
     supportsImages: boolean(input.supportsImages, false, 'Image support'),
+    supportsThinking,
+    thinkingLevels,
     enabled: boolean(input.enabled, true, 'Model enabled'),
   };
 }
@@ -421,7 +449,22 @@ function visibleProfiles(profiles) {
       preserveIdeContext: prompt.preserveIdeBase,
       captureSystemPrompt: prompt.capture,
       relay: { ...relay, proxyUrl: redactProxyUrl(relay.proxyUrl) },
-      models: p.models.map(m => ({ ...m, parameterMode: m.parameterMode ?? 'auto', earlyCompaction: m.earlyCompaction === true, compactionPercent: m.compactionPercent ?? 80 })),
+      models: p.models.map(m => {
+        const hasSampling = (m.temperature !== undefined && m.temperature !== '') || (m.topP !== undefined && m.topP !== '');
+        const thinkingLevels = Array.isArray(m.thinkingLevels)
+          ? THINKING_LEVEL_EFFORTS.filter(level => m.thinkingLevels.map(normalizeThinkingEffort).includes(level))
+          : (m.supportsThinking === true ? [...LEGACY_THINKING_EFFORTS] : []);
+        const supportsThinking = Array.isArray(m.thinkingLevels) ? thinkingLevels.length >= 2 : m.supportsThinking === true;
+        return {
+          ...m,
+          parameterMode: m.parameterMode ?? 'auto',
+          earlyCompaction: m.earlyCompaction === true,
+          compactionPercent: m.compactionPercent ?? 80,
+          advancedParameters: m.advancedParameters !== undefined ? m.advancedParameters === true : hasSampling,
+          supportsThinking,
+          thinkingLevels,
+        };
+      }),
       keyHint: p.keyHint || '', hasCredentials: Boolean(credentials), revision: profileRevision(profile) };
   });
 }
@@ -689,9 +732,17 @@ class ConfigStore {
     const spoofOpenCode = profile.spoofOpenCode === true;
     const headers = context?.headers || applyOpenCodeProfile(validateHeaders(secrets.headers), spoofOpenCode);
     const prompt = context?.prompt || this.resolveProfilePrompt(profile);
+    const hasSampling = (model.temperature !== undefined && model.temperature !== '') || (model.topP !== undefined && model.topP !== '');
+    const thinkingLevels = Array.isArray(model.thinkingLevels)
+      ? THINKING_LEVEL_EFFORTS.filter(level => model.thinkingLevels.map(normalizeThinkingEffort).includes(level))
+      : (model.supportsThinking === true ? [...LEGACY_THINKING_EFFORTS] : []);
+    const supportsThinking = Array.isArray(model.thinkingLevels) ? thinkingLevels.length >= 2 : model.supportsThinking === true;
     return {
       ...model,
       parameterMode: model.parameterMode ?? 'auto',
+      advancedParameters: model.advancedParameters !== undefined ? model.advancedParameters === true : hasSampling,
+      supportsThinking,
+      thinkingLevels,
       earlyCompaction: model.earlyCompaction === true,
       compactionPercent: model.compactionPercent ?? 80,
       profileId: profile.id,

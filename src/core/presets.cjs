@@ -65,7 +65,10 @@ function applyModelPreset(id, model, apiMode = 'chat') {
     maxOutputTokens: Math.min(budgets[id], Math.floor(contextWindow / 2)),
     reasoningEffort: adjustableReasoning ? efforts[id] : '',
     supportsImages: model.supportsImages === undefined ? defaults.supportsImages : model.supportsImages,
-    // Mode budgets must not silently disable a separately enabled guard.
+    supportsThinking: model.supportsThinking,
+    thinkingLevels: model.thinkingLevels,
+    advancedParameters: model.advancedParameters,
+    // Preserve inactive legacy settings without enabling the feature.
     earlyCompaction: model.earlyCompaction,
     compactionPercent: model.compactionPercent,
     enabled: model.enabled,

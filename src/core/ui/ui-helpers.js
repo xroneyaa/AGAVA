@@ -7,9 +7,19 @@
   else root.BridgeUI = Object.freeze(api);
 })(typeof globalThis === 'object' ? globalThis : this, () => {
   const MODEL_FIELDS = Object.freeze(['model', 'label', 'contextWindow', 'maxOutputTokens', 'reasoningEffort',
-    'tokenParameter', 'supportsImages', 'enabled', 'parameterMode', 'temperature', 'topP', 'presetId', 'earlyCompaction', 'compactionPercent']);
+    'tokenParameter', 'supportsImages', 'supportsThinking', 'thinkingLevels', 'advancedParameters', 'enabled', 'parameterMode', 'temperature', 'topP', 'presetId', 'earlyCompaction', 'compactionPercent']);
   const GENERIC_MODEL = Object.freeze({ model: '', label: '', contextWindow: 32768, maxOutputTokens: 4096,
-    reasoningEffort: '', tokenParameter: 'auto', supportsImages: false, enabled: true, parameterMode: 'auto', earlyCompaction: false, compactionPercent: 80 });
+    reasoningEffort: '', tokenParameter: 'auto', supportsImages: false, supportsThinking: false, thinkingLevels: Object.freeze([]), advancedParameters: false, enabled: true, parameterMode: 'auto', earlyCompaction: false, compactionPercent: 80 });
+  const THINKING_LEVEL_ORDER = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']);
+  const LEGACY_THINKING_LEVELS = Object.freeze(['low', 'medium', 'high', 'xhigh']);
+  function normalizeThinkingLevels(value, supportsThinking = false) {
+    if (Array.isArray(value)) {
+      const picked = new Set(value.map(item => String(item ?? '').trim().toLowerCase().replace(/[ -]+/g, '_'))
+        .map(item => item === 'extra_high' || item === 'extra' ? 'xhigh' : item));
+      return THINKING_LEVEL_ORDER.filter(level => picked.has(level));
+    }
+    return supportsThinking === true ? [...LEGACY_THINKING_LEVELS] : [];
+  }
   const RELAY_DEFAULTS = Object.freeze({ enabled: false, proxyMode: 'direct', proxyUrl: '',
     forceStream: false, filterPlaceholders: false, timeoutMs: 180000 });
   const BYPASS_DEFAULTS = Object.freeze({ proxyEnabled: false, proxyMode: 'custom', proxyUrl: '',
@@ -190,7 +200,16 @@
     return result;
   }
   function modelInput(source, preserveId = true) {
-    return project(source, preserveId ? ['id', ...MODEL_FIELDS] : MODEL_FIELDS);
+    const out = project(source, preserveId ? ['id', ...MODEL_FIELDS] : MODEL_FIELDS);
+    if (source && typeof source === 'object') {
+      if (source.thinkingLevels !== undefined || source.supportsThinking === true) {
+        out.thinkingLevels = normalizeThinkingLevels(source.thinkingLevels, source.supportsThinking === true);
+        out.supportsThinking = Array.isArray(source.thinkingLevels) ? out.thinkingLevels.length >= 2 : source.supportsThinking === true;
+      }
+      if (source.advancedParameters !== undefined) out.advancedParameters = source.advancedParameters === true;
+      else if (source.temperature !== undefined || source.topP !== undefined) out.advancedParameters = true;
+    }
+    return out;
   }
   function relayInput(source) {
     return { ...RELAY_DEFAULTS, ...project(source, Object.keys(RELAY_DEFAULTS)) };
@@ -333,15 +352,19 @@
     if (!Number.isSafeInteger(input.timeoutMs) || input.timeoutMs < 5000 || input.timeoutMs > 600000) errors.push('timeoutInvalid');
     if (!input.models?.length) errors.push('modelsRequired');
     for (const model of input.models || []) {
+      // Inactive legacy fields round-trip without enforcing obsolete budgets.
       if (model.earlyCompaction !== undefined && typeof model.earlyCompaction !== 'boolean') errors.push('earlyCompactionInvalid');
       const percent = model.compactionPercent ?? 80;
       if (!Number.isInteger(percent) || percent < 50 || percent > 95) errors.push('compactionPercentInvalid');
-      if (model.earlyCompaction === true && Math.max(4096, Math.floor(model.contextWindow * percent / 100)) <= model.maxOutputTokens) errors.push('compactionBudgetInvalid');
       if (!String(model.model || '').trim() || model.model.length > 300 || /[\x00-\x1f\x7f]/.test(model.model)) errors.push('modelRequired');
       if (!Number.isSafeInteger(model.contextWindow) || model.contextWindow < 4096 || model.contextWindow > 4000000 ||
           !Number.isSafeInteger(model.maxOutputTokens) || model.maxOutputTokens < 256 || model.maxOutputTokens > Math.floor(model.contextWindow / 2)) errors.push('tokensInvalid');
       for (const [key, max] of [['temperature', 2], ['topP', 1]]) {
         if (model[key] !== undefined && (typeof model[key] !== 'number' || !Number.isFinite(model[key]) || model[key] < 0 || model[key] > max)) errors.push('samplingInvalid');
+      }
+      if (model.thinkingLevels !== undefined && (!Array.isArray(model.thinkingLevels) ||
+          model.thinkingLevels.some(level => !THINKING_LEVEL_ORDER.includes(String(level ?? '').trim().toLowerCase())))) {
+        errors.push('thinkingLevelsInvalid');
       }
     }
     const relay = relayInput(input.relay);
@@ -370,9 +393,16 @@
         status: Number.isInteger(check.status) ? check.status : undefined,
         durationMs: Number.isFinite(check.durationMs) ? Math.max(0, Math.round(check.durationMs)) : undefined,
         category: String(check.category || '').slice(0, 100), message: String(check.message || '').slice(0, 2000),
+        ...(typeof check.detail === 'string' && check.detail.trim() ? { detail: check.detail.slice(0, 2000) } : {}),
+        ...(check.providerError && typeof check.providerError === 'object' ? { providerError: {
+          ...(Number.isInteger(check.providerError.status) ? { status: check.providerError.status } : {}),
+          ...(typeof check.providerError.code === 'string' ? { code: check.providerError.code.slice(0, 64) } : {}),
+          ...(typeof check.providerError.type === 'string' ? { type: check.providerError.type.slice(0, 64) } : {}),
+          ...(typeof check.providerError.message === 'string' ? { message: check.providerError.message.slice(0, 1500) } : {}),
+        } } : {}),
       })) };
   }
-  return { MODEL_FIELDS, GENERIC_MODEL, RELAY_DEFAULTS, BYPASS_DEFAULTS, THEMES, normalizeTheme, API_MODES,
+  return { MODEL_FIELDS, GENERIC_MODEL, THINKING_LEVEL_ORDER, LEGACY_THINKING_LEVELS, normalizeThinkingLevels, RELAY_DEFAULTS, BYPASS_DEFAULTS, THEMES, normalizeTheme, API_MODES,
     SYSTEM_PROMPT_MODES, SYSTEM_PROMPT_PRESETS, PROFILE_PROMPT_PRESETS, SYSTEM_PROMPT_DEFAULTS, UNCENSORED_SYSTEM_PROMPT,
     OPENCODE_SYSTEM_PROMPT, MINIMAL_SYSTEM_PROMPT, SURGICAL_DEBUGGER_SYSTEM_PROMPT, REVERSE_DEBUG_SYSTEM_PROMPT,
     AUTONOMOUS_SYSTEM_PROMPT, ARCHITECT_SYSTEM_PROMPT, DEBUGGER_SYSTEM_PROMPT, SYSTEM_PROMPT_PRESET_TEXTS,

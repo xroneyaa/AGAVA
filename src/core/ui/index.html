@@ -253,13 +253,24 @@
       <details class="model-details"><summary data-i18n="modelOptions">Model parameters & token budgets</summary><div class="form-grid advanced">
         <label><span data-i18n="contextWindow">Context window (tokens)</span><input class="context-window" type="number" min="4096" max="4000000" step="1" required><small data-i18n="contextWindowHelp">Used for the context meter; must exceed the output budget.</small></label>
         <label><span data-i18n="maxOutput">Maximum output tokens</span><input class="output-tokens" type="number" min="256" max="2000000" step="1" required></label>
-        <label><span data-i18n="temperature">Temperature (optional)</span><input class="temperature" type="number" min="0" max="2" step="any" placeholder="0–2"><small data-i18n="blankDefault">Blank means omit; the provider decides.</small></label>
-        <label><span data-i18n="topP">Top P (optional)</span><input class="top-p" type="number" min="0" max="1" step="any" placeholder="0–1"><small data-i18n="blankDefault">Blank means omit; the provider decides.</small></label>
+        <label class="temperature-field" hidden><span data-i18n="temperature">Temperature (optional)</span><input class="temperature" type="number" min="0" max="2" step="any" placeholder="0–2"><small data-i18n="blankDefault">Blank means omit; the provider decides.</small></label>
+        <label class="top-p-field" hidden><span data-i18n="topP">Top P (optional)</span><input class="top-p" type="number" min="0" max="1" step="any" placeholder="0–1"><small data-i18n="blankDefault">Blank means omit; the provider decides.</small></label>
         <label><span data-i18n="reasoning">Reasoning effort</span><select class="reasoning-effort"><option value="" data-i18n="providerDefault">Provider default</option><option>none</option><option>minimal</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select><small data-i18n="reasoningHelp">Non-default levels require provider/model support. An unknown gateway model ID is not a capability guarantee.</small></label>
         <label><span data-i18n="tokenParameter">Chat token limit parameter</span><select class="token-parameter"><option value="auto" data-i18n="automatic">Automatic</option><option value="max_tokens">max_tokens</option><option value="max_completion_tokens">max_completion_tokens</option><option value="none" data-i18n="doNotSend">Do not send</option></select></label>
+        <div class="thinking-levels-group wide">
+          <span class="field-label" data-i18n="thinkingLevelsLabel">Thinking effort levels in Antigravity menu</span>
+          <div class="thinking-level-chips" role="group" aria-label="Thinking effort levels">
+            <label class="thinking-level-chip"><input type="checkbox" class="thinking-level" value="low"><span>Low</span></label>
+            <label class="thinking-level-chip"><input type="checkbox" class="thinking-level" value="medium"><span>Medium</span></label>
+            <label class="thinking-level-chip"><input type="checkbox" class="thinking-level" value="high"><span>High</span></label>
+            <label class="thinking-level-chip"><input type="checkbox" class="thinking-level" value="xhigh"><span>Extra High</span></label>
+            <label class="thinking-level-chip"><input type="checkbox" class="thinking-level" value="max"><span>Max</span></label>
+          </div>
+          <small class="muted" data-i18n="thinkingLevelsHelp">Select 2+ levels to show the native Thinking effort submenu. With 0–1 level, the model uses 1 slot and the default reasoning effort.</small>
+        </div>
         <label class="checkbox wide"><input class="supports-images" type="checkbox"><span data-i18n="supportsImages">Allow image input (verify provider support)</span></label>
-        <label class="checkbox wide"><input class="early-compaction" type="checkbox"><span><span data-i18n="earlyCompaction">Early context compaction (experimental)</span><small data-i18n="earlyCompactionHelp">Off by default. Uses a reduced native checkpoint budget (50–95% of context, minimum 4096) and local token estimates instead of gateway usage. This option adds no history truncation or retries. More frequent compaction may cost API credits and lose older detail. Requires the updated integration, restart and a new conversation.</small></span></label>
-        <label class="wide"><span><span data-i18n="compactionPercent">Checkpoint budget</span> · <span class="compaction-percent-value">80%</span></span><input class="compaction-percent" type="range" min="50" max="95" step="1" value="80" disabled><small data-i18n="compactionPercentHelp">50% means earlier compaction; 95% keeps more history but leaves less headroom. The percentage requests a native budget, not an exact trigger. Used only when early compaction is enabled.</small></label>
+        <label class="checkbox wide"><input class="advanced-parameters" type="checkbox"><span data-i18n="advancedParameters">Advanced model parameters</span></label>
+
       </div><p class="small muted spaced" data-i18n="parameterHelp">Auto may omit optional sampling and choose safe family defaults at request time. The saved values stay visible and unchanged. Manual sends selected optional values; unsupported combinations can fail. No arbitrary request JSON is added.</p></details>
       <button type="button" class="remove-model danger small" data-i18n="removeModel">Remove model…</button>
     </fieldset>

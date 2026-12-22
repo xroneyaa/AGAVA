@@ -4,6 +4,9 @@
 // conversation at 100 turns. Once a conversation reaches that limit, replace
 // older turns with a compact, deterministic digest. The most recent turns stay
 // native so the model can continue tool work without losing the current state.
+// Early compaction is intentionally disabled. Keep the deterministic implementation
+// below available for a later opt-in release, but never mutate live requests now.
+const EARLY_COMPACTION_FEATURE_ENABLED = false;
 const COMPRESS_AT = 100;
 const KEEP_RECENT = 20;
 const MAX_DIGEST_CHARS = 50000;
@@ -124,6 +127,7 @@ function compressHistory(input, end) {
 }
 
 function compressResponsesInput(input, baseUrl) {
+  if (!EARLY_COMPACTION_FEATURE_ENABLED) return input;
   if (!Array.isArray(input) || input.length < COMPRESS_AT) return input;
   let host;
   try { host = new URL(baseUrl).hostname; } catch { return input; }
@@ -132,4 +136,4 @@ function compressResponsesInput(input, baseUrl) {
   return end ? compressHistory(input, end) : input;
 }
 
-module.exports = { COMPRESS_AT, KEEP_RECENT, compressResponsesInput, guardResponsesInput: compressResponsesInput };
+module.exports = { EARLY_COMPACTION_FEATURE_ENABLED, COMPRESS_AT, KEEP_RECENT, compressResponsesInput, guardResponsesInput: compressResponsesInput };

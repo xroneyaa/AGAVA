@@ -47,6 +47,7 @@ const api = {
   openDocs: () => invoke('agava:open-docs'),
   getHotkey: () => invoke('agava:get-hotkey'),
   setHotkey: value => invoke('agava:set-hotkey', value),
+  getLastUpstreamError: () => invoke('agava:last-upstream-error'),
   onRuntimeEvent: callback => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('agava:event', listener);

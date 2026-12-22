@@ -215,6 +215,13 @@ class RelayManager {
     });
   }
 
+  getLastUpstreamError(id) {
+    try {
+      const owned = this.relays.get(id);
+      return owned?.relay?.getLastUpstreamError?.() || null;
+    } catch { return null; }
+  }
+
   stop(id) {
     profileId({ id });
     return this.serial(id, async () => {

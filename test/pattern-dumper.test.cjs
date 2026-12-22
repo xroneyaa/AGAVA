@@ -80,7 +80,7 @@ test('pattern dumper reports ok/missing/ambiguous, finds candidates and writes r
     role: "navigation"
     ref:p,...(b?{["data-sidebar-scroll-container"]:"true"}:void 0)
   `;
-  const result = await dumper.dumpPatterns({ patterns: patternsDoc, archivePath: fixture.archivePath, dumpsDir: dumps, hubSourceText: hubText, hubUrl: 'fixture-hub', agavaVersion: '2.0.3' });
+  const result = await dumper.dumpPatterns({ patterns: patternsDoc, archivePath: fixture.archivePath, dumpsDir: dumps, hubSourceText: hubText, hubUrl: 'fixture-hub', agavaVersion: '2.1.0' });
   assert.equal(result.summary.total, 13);
   assert.equal(result.summary.ok, 13, JSON.stringify(result.checks.filter(c => c.status !== 'ok')));
   assert.equal(result.summary.missing, 0);
@@ -116,7 +116,7 @@ test('pattern dumper marks missing and ambiguous anchors without overwriting the
   const dumps = path.join(fixture.root, 'dumps');
   const result = await dumper.dumpPatterns({
     patterns: patterns.loadEmbeddedPatterns(), archivePath: fixture.archivePath, dumpsDir: dumps,
-    hubSourceText: '', hubUrl: null, agavaVersion: '2.0.3',
+    hubSourceText: '', hubUrl: null, agavaVersion: '2.1.0',
   });
   const start = result.checks.find(c => c.id === 'start-language-server');
   const env = result.checks.find(c => c.id === 'login-shell-env');

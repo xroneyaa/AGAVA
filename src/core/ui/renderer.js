@@ -750,35 +750,48 @@
     const suggestion = row._suggestion;
     note.textContent = `${t(suggestion.source === 'family' ? 'sourceFamily' : 'sourceGeneric')} ${localized(suggestion, 'note')}`;
   }
-  function syncCompaction(row) {
-    const range = row.querySelector('.compaction-percent');
-    row.querySelector('.compaction-percent-value').textContent = `${range.value}%`;
-    range.setAttribute('aria-valuetext', `${range.value}%`);
-    range.disabled = state.busy || !row.querySelector('.early-compaction').checked;
+  function syncAdvancedParameters(row) {
+    const toggle = row.querySelector('.advanced-parameters');
+    const show = toggle ? toggle.checked === true : false;
+    for (const selector of ['.temperature-field', '.top-p-field']) {
+      const field = row.querySelector(selector);
+      if (field) field.hidden = !show;
+    }
   }
   function writeModel(row, input) {
     const model = H.modelValues(input);
     row.dataset.id = model.id || '';
     row.dataset.presetId = model.presetId || '';
+    row._legacyCompaction = { earlyCompaction: model.earlyCompaction, compactionPercent: model.compactionPercent };
     for (const [selector, key] of [['.model-id', 'model'], ['.model-label', 'label'], ['.context-window', 'contextWindow'],
       ['.output-tokens', 'maxOutputTokens'], ['.reasoning-effort', 'reasoningEffort'], ['.token-parameter', 'tokenParameter'],
       ['.parameter-mode', 'parameterMode'], ['.temperature', 'temperature'], ['.top-p', 'topP']]) row.querySelector(selector).value = model[key] ?? '';
     row.querySelector('.supports-images').checked = model.supportsImages === true;
-    row.querySelector('.early-compaction').checked = model.earlyCompaction === true;
-    row.querySelector('.compaction-percent').value = model.compactionPercent;
-    syncCompaction(row);
+    const hasSampling = (model.temperature !== undefined && model.temperature !== '' && model.temperature !== null) ||
+      (model.topP !== undefined && model.topP !== '' && model.topP !== null);
+    const advancedToggle = row.querySelector('.advanced-parameters');
+    if (advancedToggle) advancedToggle.checked = model.advancedParameters !== undefined ? model.advancedParameters === true : hasSampling;
+    syncAdvancedParameters(row);
+    const selectedLevels = new Set(H.normalizeThinkingLevels(input?.thinkingLevels ?? model.thinkingLevels, model.supportsThinking === true));
+    for (const checkbox of $$('.thinking-level', row)) {
+      checkbox.checked = selectedLevels.has(checkbox.value);
+    }
     row.querySelector('.model-enabled').checked = model.enabled !== false;
     row.querySelector('.model-preset').value = model.presetId || '';
   }
   function readModel(row) {
+    const thinkingLevels = $$('.thinking-level', row).filter(checkbox => checkbox.checked).map(checkbox => checkbox.value);
+    const advancedParameters = Boolean(row.querySelector('.advanced-parameters')?.checked);
     return {
       id: row.dataset.id || undefined, model: row.querySelector('.model-id').value.trim(), label: row.querySelector('.model-label').value.trim(),
       contextWindow: row.querySelector('.context-window').value.trim() === '' ? undefined : Number(row.querySelector('.context-window').value),
       maxOutputTokens: row.querySelector('.output-tokens').value.trim() === '' ? undefined : Number(row.querySelector('.output-tokens').value),
       reasoningEffort: row.querySelector('.reasoning-effort').value, tokenParameter: row.querySelector('.token-parameter').value,
       parameterMode: row.querySelector('.parameter-mode').value,
-      earlyCompaction: row.querySelector('.early-compaction').checked,
-      compactionPercent: Number(row.querySelector('.compaction-percent').value),
+      ...row._legacyCompaction,
+      advancedParameters,
+      thinkingLevels,
+      supportsThinking: thinkingLevels.length >= 2,
       temperature: H.optionalNumber(row.querySelector('.temperature').value, 0, 2), topP: H.optionalNumber(row.querySelector('.top-p').value, 0, 1),
       supportsImages: row.querySelector('.supports-images').checked, enabled: row.querySelector('.model-enabled').checked,
       presetId: row.dataset.presetId || undefined,
@@ -788,8 +801,11 @@
     const row = $('#model-template').content.firstElementChild.cloneNode(true);
     row.dataset.existing = String(existing);
     writeModel(row, model); translate(row);
-    row.querySelector('.early-compaction').addEventListener('change', () => syncCompaction(row));
-    row.querySelector('.compaction-percent').addEventListener('input', () => syncCompaction(row));
+    const advancedToggle = row.querySelector('.advanced-parameters');
+    if (advancedToggle) advancedToggle.addEventListener('change', () => { syncAdvancedParameters(row); markDirty(); });
+    for (const checkbox of $$('.thinking-level', row)) {
+      checkbox.addEventListener('change', () => markDirty());
+    }
     row.querySelector('.remove-model').addEventListener('click', () => {
       if (state.busy) return;
       if ($$('.model-form').length < 2) { showFormError(['atLeastOneModel']); return; }
@@ -805,7 +821,9 @@
       const current = readModel(row);
       const values = H.modelValues(suggestion.values);
       writeModel(row, { ...values, id: current.id, model: current.model, label: current.label, enabled: current.enabled,
-        earlyCompaction: current.earlyCompaction, compactionPercent: current.compactionPercent, presetId: undefined });
+        earlyCompaction: current.earlyCompaction, compactionPercent: current.compactionPercent,
+        advancedParameters: current.advancedParameters, thinkingLevels: current.thinkingLevels,
+        supportsThinking: current.supportsThinking, presetId: undefined });
       row._suggestion = suggestion; renderModelNote(row); row.querySelector('details').open = true; markDirty();
     }, true));
     row.querySelector('.apply-model-preset').addEventListener('click', () => void action(async () => {
@@ -815,7 +833,10 @@
       if (!mode) { showFormError(['chooseModeError']); return; }
       if (!window.confirm(t('modeConfirm', { mode: t(mode === 'provider-default' ? 'providerDefault' : mode) }))) return;
       const resolved = await call('applyModelPreset', mode, H.modelInput(current), $('#api-mode').value);
-      writeModel(row, { ...H.modelValues(resolved), id: current.id, model: current.model, label: current.label, enabled: current.enabled });
+      writeModel(row, { ...H.modelValues(resolved), id: current.id, model: current.model, label: current.label, enabled: current.enabled,
+        earlyCompaction: current.earlyCompaction, compactionPercent: current.compactionPercent,
+        advancedParameters: current.advancedParameters, thinkingLevels: current.thinkingLevels,
+        supportsThinking: current.supportsThinking });
       row._suggestion = null; row.dataset.resolved = 'true'; renderModelNote(row); row.querySelector('details').open = true; markDirty();
       notify('appliedModelMode');
     }, true));
@@ -1034,6 +1055,11 @@
       if (check.status !== undefined) detail.append(element('span', 'pill', `HTTP ${check.status}`));
       if (check.category) detail.append(element('p', 'small', `${t('reportCategory')}: ${categoryLabel(check.category)}`));
       detail.append(element('p', 'small', safeMessage(reportText(check.message))));
+      if (check.detail) {
+        const block = element('pre', 'diagnostic-detail', safeMessage(check.detail));
+        block.setAttribute('aria-label', t('diagnosticProviderError'));
+        detail.append(block);
+      }
       row.append(detail, element('td', 'nowrap', check.durationMs === undefined ? '—' : t('milliseconds', { value: check.durationMs })));
       body.append(row);
     }
@@ -1272,7 +1298,6 @@
     if ($('#integration-auto-update')) $('#integration-auto-update').disabled = !available('setIntegrationAutoUpdate') || state.busy;
     if ($('#prune-backups')) $('#prune-backups').disabled = !available('pruneBackups') || !(state.inspection?.backupChain || []).length;
     for (const row of $$('.model-form')) {
-      syncCompaction(row);
       if (row.querySelector('.autofill-model')) row.querySelector('.autofill-model').disabled = !available('modelDefaults');
       if (row.querySelector('.apply-model-preset')) row.querySelector('.apply-model-preset').disabled = !available('applyModelPreset');
     }
@@ -1597,6 +1622,8 @@
       } else if (event.type === 'hotkey-changed' && event.hotkey) {
         state.hotkey = { ...(state.hotkey || {}), ...event.hotkey };
         renderHotkey();
+      } else if (event.type === 'profiles-changed' && Array.isArray(event.profiles) && !$('#profile-dialog')?.open && !state.busy) {
+        adoptProfiles(event.profiles);
       }
     });
   }

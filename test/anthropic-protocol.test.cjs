@@ -91,6 +91,15 @@ test('toAnthropicRequest maps system, messages, text/images, tools, tool_choice,
   ]);
 });
 
+test('Anthropic thinking effort uses adaptive mode and provider output_config mapping', () => {
+  const { toAnthropicRequest } = require('../src/core/anthropic-protocol.cjs');
+  for (const [effort, expected] of [['low', 'low'], ['medium', 'medium'], ['high', 'high'], ['xhigh', 'max']]) {
+    const request = toAnthropicRequest({ model: 'claude-test', messages: [{ role: 'user', content: 'Think' }], max_tokens: 1000, reasoning_effort: effort }, { supportsThinking: true });
+    assert.deepEqual(request.thinking, { type: 'adaptive' });
+    assert.deepEqual(request.output_config, { effort: expected });
+  }
+});
+
 test('toAnthropicRequest orders parallel tool_results before attachments across separate messages and uses safe max_tokens default', () => {
   const request = toAnthropicRequest({
     model: 'claude-test',

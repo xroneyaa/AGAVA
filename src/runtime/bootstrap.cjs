@@ -91,6 +91,9 @@ async function start(options = {}) {
   const triggerToken = embedded && typeof embedded.createLoopbackTriggerToken === 'function' ? embedded.createLoopbackTriggerToken() : null;
   router = await startRouter({ loadModels, relayManager,
     bypassConfig: readBypass,
+    onUpstreamError: err => {
+      try { if (embedded && typeof embedded.setLastUpstreamError === 'function') embedded.setLastUpstreamError(err); } catch { /* ignore */ }
+    },
     uiTrigger: triggerToken && embedded ? { token: triggerToken, onTrigger: payload => {
       try {
         if (typeof embedded.toggleEmbeddedWindow === 'function') {
@@ -99,6 +102,9 @@ async function start(options = {}) {
       } catch { /* ignore */ }
     } } : null,
     onDiagnostic: message => console.warn(`[AGAVA] ${message}`) });
+  if (embedded && typeof embedded.setRouterController === 'function') {
+    try { embedded.setRouterController(router); } catch { /* ignore */ }
+  }
   const defaults = require('../lsDefaults.js');
   defaults.LS_CLOUD_CODE_ENDPOINT = router.cloudUrl;
   defaults.LS_API_SERVER_URL = router.genaiUrl;

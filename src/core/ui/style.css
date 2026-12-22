@@ -448,6 +448,52 @@ dialog .warning-strip { border-color: var(--warning-outline); background: var(--
 .embedded-overlay .window-shell.is-closing { opacity: 0; transform: translate3d(var(--drag-x,0px),var(--drag-y,0px),0) scale(.96); transition-duration: 130ms; transition-timing-function: cubic-bezier(.4,0,1,1); pointer-events: none; }
 .embedded-overlay main > section > header, .embedded-overlay .sidebar > .brand { -webkit-app-region: no-drag; cursor: default; }
 .embedded-overlay .sidebar .brand-icon { -webkit-app-region: no-drag; cursor: grab; user-select: none; -webkit-user-drag: none; }
+.thinking-levels-group { display: flex; flex-direction: column; gap: 6px; }
+.thinking-levels-group .field-label { font-size: 12px; color: var(--label); font-weight: 500; }
+.thinking-level-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.thinking-level-chip { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; padding: 5px 10px; min-height: 28px; border: 1px solid var(--outline); border-radius: 999px; background: var(--surface-inset); color: var(--foreground); font-size: 12px; cursor: pointer; user-select: none; }
+.thinking-level-chip:hover { background: var(--button-hover); border-color: var(--outline-strong); }
+.thinking-level-chip:has(input:checked) { border-color: var(--accent); background: var(--selection); color: var(--foreground); }
+input[type="checkbox"]:not(.provider-toggle-input) {
+  -webkit-appearance: none; appearance: none; position: relative; display: inline-grid; place-content: center;
+  width: 16px; height: 16px; min-width: 16px; min-height: 16px; padding: 0; margin: 0; flex-shrink: 0;
+  border: 1px solid var(--outline-strong); border-radius: 5px; background-color: var(--surface-inset);
+  cursor: pointer; vertical-align: middle;
+  transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+input[type="checkbox"]:not(.provider-toggle-input)::after {
+  content: ""; width: 5px; height: 9px;
+  border-right: 2px solid var(--on-accent); border-bottom: 2px solid var(--on-accent); border-radius: 1px;
+  transform: translateY(-1px) rotate(45deg) scale(0); opacity: 0;
+  transition: transform 0.15s ease, opacity 0.15s ease;
+}
+input[type="checkbox"]:not(.provider-toggle-input):hover:not(:disabled) {
+  border-color: var(--accent); background-color: var(--surface-high);
+}
+input[type="checkbox"]:not(.provider-toggle-input):checked {
+  background-color: var(--accent); border-color: var(--accent);
+}
+input[type="checkbox"]:not(.provider-toggle-input):checked:hover:not(:disabled) {
+  background-color: var(--accent-hover); border-color: var(--accent-hover);
+}
+input[type="checkbox"]:not(.provider-toggle-input):checked::after {
+  transform: translateY(-1px) rotate(45deg) scale(1); opacity: 1;
+}
+input[type="checkbox"]:not(.provider-toggle-input):focus-visible {
+  outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 32%, transparent);
+}
+input[type="checkbox"]:not(.provider-toggle-input):disabled { opacity: 0.45; cursor: not-allowed; }
+.toggle-row > input[type="checkbox"]:not(.provider-toggle-input) {
+  position: absolute; opacity: 0; width: 42px; height: 24px; min-width: 42px; min-height: 24px; margin: 0; pointer-events: none;
+}
+.toggle-row > input[type="checkbox"]:not(.provider-toggle-input)::after { content: none; }
+.thinking-level-chip input[type="checkbox"]:not(.provider-toggle-input) {
+  width: 14px; height: 14px; min-width: 14px; min-height: 14px; border-radius: 4px; margin: 0;
+}
+.thinking-level-chip input[type="checkbox"]:not(.provider-toggle-input)::after {
+  width: 4px; height: 7.5px; border-right-width: 1.75px; border-bottom-width: 1.75px;
+}
+.diagnostic-detail { margin: 8px 0 0; padding: 8px 10px; border: 1px solid var(--error-outline); border-radius: 6px; background: var(--surface-inset); color: var(--foreground); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; max-height: 240px; overflow: auto; }
 .embedded-overlay .is-dragging, .embedded-overlay .is-dragging .sidebar .brand-icon { cursor: grabbing; user-select: none; }
 .embedded-overlay .is-dragging { transition: none; user-select: none; }
 main, .sidebar, dialog, .settings-preview, #profiles, #diagnostic-report { scrollbar-width: thin; scrollbar-color: var(--outline-strong) transparent; }

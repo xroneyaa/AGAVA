@@ -51,26 +51,56 @@ function detectLocationRestriction(status, body) {
   return null;
 }
 
+function sanitizeProviderText(value, options = {}) {
+  const secrets = [options.apiKey, ...(options.knownSecrets || []),
+    ...Object.values(options.headers || {}), ...Object.values(options.customHeaders || {})];
+  for (const secret of [...secrets]) {
+    if (typeof secret === 'string' && /^(?:Bearer|Basic) /i.test(secret)) secrets.push(secret.replace(/^\S+\s+/, ''));
+  }
+  return redactText(typeof value === 'string' ? value : '', secrets)
+    .replace(/\b(?:sk|rk|pk)-[A-Za-z0-9_-]+/g, '[redacted]')
+    .replace(/\bAIza[A-Za-z0-9_-]+/g, '[redacted]')
+    .replace(/([?&](?:key|password|secret|credential|auth)=)[^&#\s]+/gi, '$1[redacted]')
+    .replace(/<[^>]*>/g, ' ').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
 function providerDetails(body, options = {}) {
   const raw = bodyText(body).slice(0, 64 * 1024);
   let parsed;
   try { parsed = JSON.parse(raw); } catch { parsed = null; }
   const error = parsed?.error ?? parsed;
-  const code = typeof error?.code === 'string' ? error.code : '';
+  const code = typeof error?.code === 'string' ? error.code : (Number.isInteger(error?.code) ? String(error.code) : '');
+  const type = typeof error?.type === 'string' ? error.type : '';
   const message = typeof error?.message === 'string' ? error.message
     : typeof error === 'string' ? error : raw;
   const secrets = [options.apiKey, ...(options.knownSecrets || []),
     ...Object.values(options.headers || {}), ...Object.values(options.customHeaders || {})];
-  for (const secret of [...secrets]) if (typeof secret === 'string' && /^(?:Bearer|Basic) /i.test(secret)) secrets.push(secret.replace(/^\S+\s+/,''));
+  for (const secret of [...secrets]) if (typeof secret === 'string' && /^(?:Bearer|Basic) /i.test(secret)) secrets.push(secret.replace(/^\S+\s+/, ''));
   // Mask whole values before truncating: never expose a partial key or URL password.
-  const safe = redactText(typeof message === 'string' ? message : '', secrets)
-    .replace(/\b(?:sk|rk|pk)-[A-Za-z0-9_-]+/g, '[redacted]')
-    .replace(/\bAIza[A-Za-z0-9_-]+/g, '[redacted]')
-    .replace(/([?&](?:key|password|secret|credential|auth)=)[^&#\s]+/gi, '$1[redacted]')
-    .replace(/<[^>]*>/g, ' ').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
-  return { code: redactText(code, secrets).replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 64),
-    message: safe, context: code === 'context_length_exceeded' ||
+  const safe = sanitizeProviderText(message, options);
+  const safeCode = redactText(code, secrets).replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 64);
+  const safeType = redactText(type, secrets).replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 64);
+  return { code: safeCode, type: safeType,
+    message: safe, context: safeCode === 'context_length_exceeded' ||
       /maximum context length|too many tokens|context[ _-]length|input token count exceeds|(?:token|токен).{0,40}(?:limit|exceed|лимит|превыш)|(?:limit|exceed|лимит|превыш).{0,40}(?:token|токен)|\d+\s*万\s*tokens?|上下文.{0,20}(?:超|限制)|(?:超过|超出).{0,20}(?:token|令牌)/i.test(message) };
+}
+
+function extractProviderErrorDetail(status, body, options = {}) {
+  const safeStatus = Number.isInteger(status) && status >= 100 && status <= 599 ? status : undefined;
+  const details = providerDetails(body, options);
+  const MAX_LEN = Number.isInteger(options.maxLength) && options.maxLength > 0 ? Math.min(2000, options.maxLength) : 1500;
+  const rawMessage = details.message.slice(0, MAX_LEN);
+  const tags = [details.code, details.type && details.type !== details.code ? details.type : ''].filter(Boolean).join(', ');
+  const head = safeStatus !== undefined ? `HTTP ${safeStatus}` : 'HTTP error';
+  const label = tags ? `${head} (${tags})` : head;
+  const formatted = rawMessage ? `${label}: ${rawMessage}`.slice(0, MAX_LEN + 160) : label;
+  return {
+    ...(safeStatus !== undefined ? { status: safeStatus } : {}),
+    code: details.code,
+    type: details.type,
+    message: rawMessage,
+    formatted,
+  };
 }
 
 function normalizeProviderError(status, body, options = {}) {
@@ -93,4 +123,4 @@ function normalizeProviderError(status, body, options = {}) {
     message, messageRu: message, normalized: flags.normalizeCompatState, ...metadata };
 }
 
-module.exports = { LOCATION_RULES, LOCATION_MESSAGES, normalizeCompatFlags, detectLocationRestriction, normalizeProviderError, providerDetails };
+module.exports = { LOCATION_RULES, LOCATION_MESSAGES, normalizeCompatFlags, detectLocationRestriction, normalizeProviderError, providerDetails, extractProviderErrorDetail, sanitizeProviderText };

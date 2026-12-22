@@ -43,6 +43,7 @@ test('native model listing and custom generation isolate Google authorization an
   const headers = { 'content-type': 'application/json', authorization: 'Bearer google-secret', 'x-goog-user-project': 'private-google-project' };
   const catalog = await fetch(`${router.cloudUrl}/v1internal:fetchAvailableModels`, { method: 'POST', headers, body: '{}' }).then(r => r.json());
   assert.equal(catalog.models['bridge-abc'].displayName, 'Custom');
+  assert.equal(catalog.models['bridge-abc'].supportsThinking, false);
   assert.equal(catalog.models.google.quotaInfo.remainingFraction, .5);
   const custom = await fetch(`${router.cloudUrl}/v1internal:generateContent`, { method: 'POST', headers, body: JSON.stringify(nativeBody('bridge-abc')) }).then(r => r.json());
   assert.equal(custom.response.candidates[0].content.parts[0].text, 'Provider answer');
@@ -51,6 +52,66 @@ test('native model listing and custom generation isolate Google authorization an
   const builtin = await fetch(`${router.cloudUrl}/v1internal:generateContent`, { method: 'POST', headers, body: JSON.stringify(nativeBody('google')) }).then(r => r.json());
   assert.equal(builtin.originalGoogleResponse, true);
   assert.equal(googleCalls, 2);
+});
+
+test('native Thinking catalog is served with model support, grouped variants, sorting and per-request effort', async t => {
+  let providerPayload;
+  const google = await server(t, async (req, res) => {
+    if (req.url === '/v1internal:fetchAvailableModels') {
+      send(res, { models: { builtin: { model: 'GOOGLE' } }, groupedModels: {},
+        agentModelSorts: [{ groups: [{ modelIds: ['builtin'] }, { modelIds: [] }] }] });
+      return;
+    }
+    send(res, { google: true });
+  });
+  const effortRequests = [];
+  const provider = await server(t, async (req, res) => {
+    providerPayload = JSON.parse(await read(req));
+    effortRequests.push(providerPayload.reasoning_effort);
+    send(res, { choices: [{ message: { content: 'Thinking answer' }, finish_reason: 'stop' }] });
+  });
+  const model = { id: 'reasoner', slot: 412, label: 'GPT Reasoner', profileName: 'Jarvis',
+    model: 'gpt-6.1-sol', baseUrl: `${provider}/v1`, apiMode: 'chat', maxOutputTokens: 8192,
+    contextWindow: 256000, supportsThinking: true, reasoningEffort: 'medium' };
+  const router = await startRouter({ loadModels: () => [model], cloudOrigin: google, genaiOrigin: google });
+  t.after(router.close);
+
+  const catalog = await fetch(`${router.cloudUrl}/v1internal:fetchAvailableModels`, {
+    method: 'POST', body: '{}',
+  }).then(response => response.json());
+  assert.equal(catalog.models['bridge-reasoner'].supportsThinking, true);
+  assert.equal(catalog.models['bridge-reasoner'].modelId, 'bridge-reasoner');
+  assert.equal(catalog.models['bridge-reasoner'].isCustom, undefined);
+  assert.deepEqual(catalog.groupedModels['bridge-reasoner'], {
+    displayName: 'GPT Reasoner',
+    supportedThinkingLevels: [
+      { thinkingSuffix: 'low', thinkingDisplayName: 'Low' },
+      { thinkingSuffix: 'medium', thinkingDisplayName: 'Medium' },
+      { thinkingSuffix: 'high', thinkingDisplayName: 'High' },
+      { thinkingSuffix: 'extra-high', thinkingDisplayName: 'Extra High' },
+    ],
+    defaultThinkingSuffix: 'medium',
+  });
+  assert.deepEqual(catalog.agentModelSorts[0].groups[0].modelIds,
+    ['builtin', 'bridge-reasoner-low', 'bridge-reasoner-medium', 'bridge-reasoner-high', 'bridge-reasoner-extra-high']);
+  for (const effort of ['low', 'medium', 'high', 'extra-high']) {
+    assert.equal(catalog.models[`bridge-reasoner-${effort}`].modelId, `bridge-reasoner-${effort}`);
+  }
+  await fetch(`${router.cloudUrl}/v1internal:fetchAvailableModels`, { method: 'POST', body: '{}' });
+  const next = await fetch(`${router.cloudUrl}/v1internal:fetchAvailableModels`, { method: 'POST', body: '{}' }).then(response => response.json());
+  for (const variant of ['low', 'medium', 'high', 'extra-high']) {
+    assert.equal(next.models[`bridge-reasoner-${variant}`].model, catalog.models[`bridge-reasoner-${variant}`].model);
+  }
+
+  for (const [variant, expected] of [['low', 'low'], ['medium', 'medium'], ['high', 'high'], ['extra-high', 'xhigh']]) {
+    const generated = await fetch(`${router.cloudUrl}/v1internal:generateContent`, {
+      method: 'POST', body: JSON.stringify(nativeBody(catalog.models[`bridge-reasoner-${variant}`].model)),
+    }).then(response => response.json());
+    assert.equal(generated.response.candidates[0].content.parts[0].text, 'Thinking answer');
+    assert.equal(providerPayload.model, 'gpt-6.1-sol');
+    assert.equal(providerPayload.reasoning_effort, expected);
+  }
+  assert.deepEqual(effortRequests, ['low', 'medium', 'high', 'xhigh']);
 });
 
 test('streamed text and complete tool calls reach Antigravity in Cloud Code envelopes', async t => {

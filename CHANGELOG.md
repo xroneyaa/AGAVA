@@ -6,6 +6,26 @@
 
 ## English
 
+## [2.1.0] — 2026-12-22
+
+### Added
+- Native `Thinking effort` support for `Max` (`low`, `medium`, `high`, `extra-high`, `max`) with a per-model displayed-levels chip selector in the AGAVA UI (2+ selected levels emit the native submenu; 0–1 level uses 1 slot and the default reasoning effort; legacy `supportsThinking: true` configs keep the 4-level default).
+- Compact native 14px settings gear icon to the left of each custom AGAVA model in the Antigravity model picker (aligned inside the left logo slot, including grouped `Thinking effort` rows) opening a theme-matched Shadow DOM popover (`Context window`, `Max output tokens`, `Temperature`/`Top P` when advanced parameters are enabled, `Allow images`, and `Advanced model parameters`, excluding `Chat token limit parameter` and duplicate `Thinking effort`), isolated from picker events and persisted immediately via an authenticated command channel.
+- Full sanitized provider error details in **Model checks** (HTTP status, `error.code`/`error.type`, and redacted `error.message` or stripped text/HTML up to ~1500 chars, never leaking API keys or tokens) displayed in a wrapped `white-space: pre-wrap` block.
+- Live upstream error display directly above the real `Model unavailable, retrying in ...` status line in Antigravity chat, updating in place on countdown ticks and clearing automatically when the retry row disappears or a model request succeeds.
+
+### Changed
+- Disabled and hidden `Early compaction` across UI and runtime (including legacy enabled flags), preserving stored config fields and full context/provider usage.
+- Replaced the `Enable native Thinking effort picker` checkbox with **Advanced model parameters**, hiding `Temperature` and `Top P` when unchecked without clearing saved values.
+- Expanded placeholder slot allocation with 2-pass reservation and overflow beyond `599` up to `1650` (`MODEL_PLACEHOLDER_M*` range) to prevent collisions across multi-level models.
+- Unified checkboxes in both the picker popover and main AGAVA UI into soft rounded theme-matched controls (`16×16px`, `5px` radius, smooth transitions, crisp rounded checkmark, and soft accent focus ring) without altering provider toggle switches or chip layout.
+- Added the `2.0.3` → `2.1.0` `Safe Re-patch` upgrade path and updated release metadata and regression tests.
+
+### Fixed
+- Fixed `defaultThinkingSuffix` to emit the suffix string (`extra-high`, `max`, etc.) instead of the internal effort alias.
+- Fixed missing gear icon on grouped `Thinking effort` picker rows (including adjacent `<span>` labels without spaces and trailing chevrons) by matching model labels flexibly and mounting the icon inside the left logo slot without shifting text or affecting the right submenu.
+- Fixed `#agava-upstream-error` false positives by matching only short leaf retry status lines and explicitly ignoring user messages, `Queued Messages`, `<code>`/`<pre>`, inputs, and prose containers; fixed clipped right border by setting `box-sizing: border-box; width: 100%; max-width: 100%; min-width: 0` with `max-height: 120px` and vertical scrolling for long errors.
+
 ## [2.0.3] — 2026-12-21
 
 ### Added
@@ -77,6 +97,26 @@
 ---
 
 ## Русский
+
+## [2.1.0] — 2026-12-22
+
+### Добавлено
+- Нативная поддержка уровня `Max` в `Thinking effort` (`low`, `medium`, `high`, `extra-high`, `max`) и селектор отображаемых уровней в настройках модели (2+ уровня создают штатное подменю; 0–1 уровень оставляет 1 слот и дефолтный `Уровень рассуждений`; старые конфиги с `supportsThinking: true` сохраняют дефолт из 4 уровней).
+- Компактная нативная 14px мини-иконка настроек (шестерёнка) слева от каждой кастомной модели AGAVA в пикере Antigravity (ровно в слоте логотипа, включая строки с `Thinking effort`) с Shadow DOM-поповером в теме IDE (`Окно контекста`, `Максимум токенов ответа`, `Температура`/`Top P` при включённых доп. параметрах, `Разрешить изображения` и `Дополнительные параметры моделей`; без `Параметра лимита токенов Chat` и дублирующего `Thinking effort`). События внутри поповера изолированы, изменения сохраняются и применяются сразу.
+- Полный очищенный текст ошибки провайдера в **Проверке моделей** (HTTP-статус, `error.code`/`error.type`, `error.message` или очищенный фрагмент текста/HTML до ~1500 символов без утечки ключей и токенов) в читаемом блоке с переносом строк.
+- Компактный блок с последней свежей ошибкой апстрима прямо над строкой `Model unavailable, retrying in ...` в чате Antigravity с обновлением на месте при тике таймера и автоматическим удалением при исчезновении ретрая или успешном ответе модели.
+
+### Изменено
+- `Early compaction` временно отключено и скрыто из UI и рантайма (включая старые включённые флаги), при сохранении обратной совместимости старых конфигов и полного контекста/usage провайдера.
+- Чекбокс `Включить штатный выбор Thinking effort` заменён на **Дополнительные параметры моделей** (в выключенном состоянии `Температура` и `Top P` скрыты без потери сохранённых значений).
+- Расширено распределение placeholder-слотов: 2-проходное резервирование и переполнение диапазона `400..599` в `600..1650` (в пределах диапазона `MODEL_PLACEHOLDER_M*` Antigravity) без коллизий при большом числе моделей с несколькими уровнями.
+- Чекбоксы в поповере пикера и основном UI AGAVA приведены к единому мягкому скруглённому стилю в цветах темы IDE (`16×16px`, радиус `5px`, плавные переходы, скруглённая галочка и мягкое кольцо фокуса) без влияния на тумблеры провайдеров и чипы уровней.
+- Добавлен путь `Safe Re-patch` с `2.0.3` на `2.1.0`, обновлены метаданные и регрессионные тесты.
+
+### Исправлено
+- Исправлен `defaultThinkingSuffix` — теперь передаётся суффикс (`extra-high`, `max` и т.д.), а не внутренний алиас уровня.
+- Исправлено отсутствие шестерёнки у сгруппированных строк `Thinking effort` (включая склеенные `<span>` без пробела и хвостовую стрелку подменю): сопоставление учитывает суффиксы уровней, а иконка вставляется в левый слот логотипа без смещения текста и без конфликта с правым подменю.
+- Устранены ложные срабатывания блока `#agava-upstream-error` на текст сообщений, `Queued Messages`, `<code>`/`<pre>`, поля ввода и контейнеры сообщений (строгое совпадение с короткой статусной строкой ретрая); исправлена обрезанная правая рамка (`box-sizing: border-box; width: 100%; max-width: 100%; min-width: 0`) и добавлена вертикальная прокрутка (`max-height: 120px`) для длинных ошибок.
 
 ## [2.0.3] — 2026-12-21
 

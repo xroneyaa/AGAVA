@@ -66,6 +66,9 @@ function projectModel(input) {
     topP: input.topP,
     presetId: input.presetId,
     supportsImages: input.supportsImages,
+    supportsThinking: input.supportsThinking,
+    thinkingLevels: input.thinkingLevels,
+    advancedParameters: input.advancedParameters,
     enabled: input.enabled,
   };
   const { id, slot, ...model } = validateModel(candidate, undefined, undefined);
