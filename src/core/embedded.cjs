@@ -1810,14 +1810,28 @@ function pillScript(payload) {
         }
         return '';
       };
+      const contrastThumb = c => {
+        const s = String(c || '').trim();
+        let r = 0, g = 0, b = 0, ok = false;
+        const h6 = /^#([0-9a-f]{6})$/i.exec(s);
+        const h3 = /^#([0-9a-f]{3})$/i.exec(s);
+        const rgb = /^rgba?\\(\\s*(\\d+)[,\\s]+(\\d+)[,\\s]+(\\d+)/i.exec(s);
+        if (h6) { r = parseInt(h6[1].slice(0,2),16); g = parseInt(h6[1].slice(2,4),16); b = parseInt(h6[1].slice(4,6),16); ok = true; }
+        else if (h3) { r = parseInt(h3[1][0]+h3[1][0],16); g = parseInt(h3[1][1]+h3[1][1],16); b = parseInt(h3[1][2]+h3[1][2],16); ok = true; }
+        else if (rgb) { r = Number(rgb[1]); g = Number(rgb[2]); b = Number(rgb[3]); ok = true; }
+        if (!ok) return '#ffffff';
+        const lum = [r,g,b].map(v => v/255).map(v => v <= 0.04045 ? v/12.92 : Math.pow((v+0.055)/1.055,2.4));
+        const l = 0.2126*lum[0] + 0.7152*lum[1] + 0.0722*lum[2];
+        return l > 0.42 ? '#111111' : '#ffffff';
+      };
       const bg = pick('--vscode-editorWidget-background', '--popover', '--card', '--vscode-editor-background', '--background') || '#1b1d22';
       const fg = pick('--vscode-foreground', '--popover-foreground', '--foreground') || '#e6e7ea';
-      const muted = pick('--vscode-descriptionForeground', '--muted-foreground') || '#9a9ea8';
+      const muted = pick('--vscode-descriptionForeground', '--muted-foreground') || 'color-mix(in srgb, ' + fg + ' 62%, transparent)';
       const border = pick('--vscode-widget-border', '--border', '--vscode-panel-border') || 'color-mix(in srgb, ' + fg + ' 16%, transparent)';
       const borderStrong = pick('--vscode-input-border', '--vscode-widget-border', '--border', '--vscode-panel-border') || 'color-mix(in srgb, ' + fg + ' 26%, transparent)';
       const inputBg = pick('--vscode-input-background', '--input', '--secondary') || 'color-mix(in srgb, ' + fg + ' 7%, transparent)';
       const accent = pick('--vscode-button-background', '--primary', '--ring') || '#0078d4';
-      const onAccent = pick('--vscode-button-foreground', '--primary-foreground') || '#ffffff';
+      const onAccent = pick('--vscode-button-foreground', '--primary-foreground') || contrastThumb(accent);
       const font = (bodyStyle && bodyStyle.fontFamily) || '"Segoe UI", system-ui, sans-serif';
       const errColor = pick('--vscode-errorForeground', '--destructive') || '#f48771';
       return { bg, fg, muted, border, borderStrong, inputBg, accent, onAccent, font, errColor };
@@ -1903,14 +1917,15 @@ function pillScript(payload) {
         '.fld input{width:100%;height:26px;padding:2px 7px;border-radius:5px;border:1px solid ' + theme.border + ';background:' + theme.inputBg + ';color:' + theme.fg + ';font:12px/1.2 ' + theme.font + ';outline:none;}' +
         '.fld input:focus{border-color:' + theme.accent + ';}' +
         '.chk{display:flex;align-items:center;gap:8px;margin:7px 0;font-size:11.5px;color:' + theme.fg + ';cursor:pointer;user-select:none;line-height:1.35;}' +
-        '.chk-ctrl{position:relative;display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;flex:0 0 16px;}' +
-        '.chk input[type="checkbox"]{-webkit-appearance:none;appearance:none;width:16px;height:16px;margin:0;padding:0;border-radius:5px;border:1px solid ' + theme.borderStrong + ';background:' + theme.inputBg + ';cursor:pointer;outline:none;transition:background-color 0.15s ease,border-color 0.15s ease,box-shadow 0.15s ease;}' +
-        '.chk input[type="checkbox"]:hover:not(:disabled){border-color:' + theme.accent + ';}' +
+        '.chk-ctrl{position:relative;display:inline-flex;align-items:center;justify-content:center;width:30px;height:17px;flex:0 0 30px;}' +
+        '.chk input[type="checkbox"]{-webkit-appearance:none;appearance:none;position:relative;width:30px;height:17px;min-width:30px;margin:0;padding:0;border-radius:999px;border:1px solid ' + theme.borderStrong + ';background:' + theme.inputBg + ';cursor:pointer;outline:none;transition:background-color 0.16s ease,border-color 0.16s ease,box-shadow 0.16s ease;}' +
+        '.chk input[type="checkbox"]::after{content:"";position:absolute;top:2px;left:2px;width:11px;height:11px;border-radius:50%;background:' + theme.muted + ';transform:translateX(0);transition:transform 0.16s ease,background-color 0.16s ease;}' +
+        '.chk:hover input[type="checkbox"]:not(:disabled):not(:checked){border-color:' + theme.accent + ';background:color-mix(in srgb,' + theme.fg + ' 10%,' + theme.inputBg + ');}' +
         '.chk input[type="checkbox"]:checked{background:' + theme.accent + ';border-color:' + theme.accent + ';}' +
+        '.chk:hover input[type="checkbox"]:checked:not(:disabled){background:color-mix(in srgb,' + theme.accent + ' 88%,' + theme.onAccent + ');border-color:color-mix(in srgb,' + theme.accent + ' 88%,' + theme.onAccent + ');}' +
+        '.chk input[type="checkbox"]:checked::after{transform:translateX(13px);background:' + theme.onAccent + ';}' +
         '.chk input[type="checkbox"]:focus-visible{outline:none;box-shadow:0 0 0 3px color-mix(in srgb,' + theme.accent + ' 32%,transparent);}' +
         '.chk input[type="checkbox"]:disabled{opacity:0.45;cursor:not-allowed;}' +
-        '.chk-mark{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none;color:' + theme.onAccent + ';opacity:0;transform:scale(0.8);transition:opacity 0.15s ease,transform 0.15s ease;}' +
-        '.chk input[type="checkbox"]:checked + .chk-mark{opacity:1;transform:scale(1);}' +
         '.err{margin-top:4px;font-size:11px;color:' + theme.errColor + ';white-space:pre-wrap;word-break:break-word;}'
       );
       popShadow.adoptedStyleSheets = [popSheet];
@@ -2001,16 +2016,7 @@ function pillScript(payload) {
           if (onToggle) onToggle(currentValues[key]);
           sendUpdate({ [key]: currentValues[key] }, true);
         });
-        const mark = document.createElement('span'); mark.className = 'chk-mark'; mark.setAttribute('aria-hidden', 'true');
-        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-        svg.setAttribute('width', '11'); svg.setAttribute('height', '11'); svg.setAttribute('viewBox', '0 0 12 12');
-        svg.setAttribute('fill', 'none'); svg.setAttribute('stroke', 'currentColor'); svg.setAttribute('stroke-width', '2');
-        svg.setAttribute('stroke-linecap', 'round'); svg.setAttribute('stroke-linejoin', 'round');
-        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-        path.setAttribute('d', 'M2.2 6.3 4.8 8.9 9.8 3.2');
-        svg.append(path);
-        mark.append(svg);
-        ctrl.append(inp, mark);
+        ctrl.append(inp);
         const span = document.createElement('span'); span.textContent = labelText;
         lbl.append(ctrl, span);
         return lbl;

@@ -190,7 +190,7 @@ test('launcher keeps patch/re-patch/restore active while Antigravity is running 
   let running = true;
   const backup = { id: 'openai-bridge-backup-0123456789abcdef', valid: true, version: '2.41.1', sourceSha256: '0123456789abcdef0123' };
   const bridge = {
-    initial: track('initial', () => ({ installDir: 'C:\\Antigravity', version: '2.1.2', supportedVersion: '2.39.0 / 2.41.1', language: 'ru', dataDirectory: 'C:\\Data', logsDirectory: 'C:\\Data\\logs' })),
+    initial: track('initial', () => ({ installDir: 'C:\\Antigravity', version: '2.1.3', supportedVersion: '2.39.0 / 2.41.1', language: 'ru', dataDirectory: 'C:\\Data', logsDirectory: 'C:\\Data\\logs' })),
     inspect: track('inspect', () => ({ version: '2.41.1', supported: true, verifiedVersion: true, untestedVersion: false, installed: true, canUpgrade: true, canRepatch: true, running, backupChain: [backup] })),
     prepare: track('prepare', () => ({ version: '2.41.1', directory: 'stage', files: ['dist/languageServer.js'], sourceSha256: 'abc', stagedSha256: 'def' })),
     apply: track('apply', () => { running = false; return { canceled: false }; }),

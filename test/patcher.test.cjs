@@ -73,7 +73,7 @@ Module._load = function (request, parent, isMain) {
 const root = ${JSON.stringify(extracted)};
 const meta = require(path.join(root, 'dist', 'openai-bridge', 'core', 'meta.cjs'));
 assert.equal(meta.APP_NAME, 'AGAVA');
-assert.equal(meta.RUNTIME_VERSION, '2.1.2');
+assert.equal(meta.RUNTIME_VERSION, '2.1.3');
 assert.notEqual(meta.RUNTIME_VERSION, '2.41.1');
 const bootstrap = require(path.join(root, 'dist', 'openai-bridge', 'bootstrap.cjs'));
 assert.equal(typeof bootstrap.beforeStart, 'function');

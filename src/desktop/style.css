@@ -78,7 +78,61 @@ input[type="text"], select {
   border-radius: 8px;
   background: var(--surface-inset);
 }
-input[type="checkbox"] { width: 15px; height: 15px; accent-color: var(--accent); }
+input[type="checkbox"] {
+  -webkit-appearance: none;
+  appearance: none;
+  position: relative;
+  display: inline-block;
+  width: 36px;
+  height: 20px;
+  min-width: 36px;
+  min-height: 20px;
+  margin: 0;
+  padding: 0;
+  flex-shrink: 0;
+  border: 1px solid var(--outline-strong);
+  border-radius: 999px;
+  background-color: var(--surface-inset);
+  cursor: pointer;
+  vertical-align: middle;
+  transition: background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+input[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background-color: var(--muted);
+  transform: translateX(0);
+  transition: transform 0.16s ease, background-color 0.16s ease;
+}
+input[type="checkbox"]:hover:not(:disabled) {
+  border-color: var(--accent);
+  background-color: var(--button-hover);
+}
+input[type="checkbox"]:checked {
+  background-color: var(--accent);
+  border-color: var(--accent);
+}
+input[type="checkbox"]:checked:hover:not(:disabled) {
+  background-color: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+input[type="checkbox"]:checked::after {
+  transform: translateX(16px);
+  background-color: var(--on-accent);
+}
+input[type="checkbox"]:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 32%, transparent);
+}
+input[type="checkbox"]:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 .topbar {
   display: flex;
   align-items: center;
@@ -177,7 +231,7 @@ p { margin: 0; }
   display: grid;
   gap: 6px;
 }
-.checkbox { display: inline-flex; align-items: flex-start; gap: 8px; }
+.checkbox { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; user-select: none; }
 .pill {
   padding: 2px 8px;
   border: 1px solid var(--outline);

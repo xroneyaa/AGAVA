@@ -6,6 +6,14 @@
 
 ## English
 
+## [2.1.3] — 2026-12-22
+
+### Changed
+- Replaced square checkboxes across the entire application (main AGAVA UI, Antigravity picker Shadow DOM popover, and desktop launcher) with unified pill toggle switches matching the provider card switches (`36×20px` standard, `30×17px` compact inside model cards and the picker popover, `0.16s ease` transitions, and soft focus rings), keeping `input[type="checkbox"]`, label clicks, and keyboard navigation intact.
+- Refined `Thinking effort` level chips into clean clickable accent pills with visually hidden accessible checkboxes instead of nested switches.
+- Bound all switch track, border, muted thumb, accent fill, and contrast thumb colors strictly to theme CSS variables across dark, light, and custom Antigravity themes (with luminance-based thumb contrast fallback in the picker popover).
+- Added `'2.1.2'` to `LEGACY_VERSIONS` for clean `2.1.2` → `2.1.3` `Safe Re-patch` upgrades.
+
 ## [2.1.2] — 2026-12-22
 
 ### Changed
@@ -111,6 +119,14 @@
 ---
 
 ## Русский
+
+## [2.1.3] — 2026-12-22
+
+### Изменено
+- Все квадратные чекбоксы по всему приложению (основной UI AGAVA, Shadow DOM-поповер в пикере Antigravity и десктоп-патчер) заменены на единые тумблеры-переключатели в стиле свитчей на карточках провайдеров (`36×20px` стандартный, `30×17px` компактный в карточках моделей и поповере пикера, плавные переходы `0.16s ease` и мягкое кольцо фокуса) с полным сохранением `input[type="checkbox"]`, кликов по `<label>` и клавиатурной навигации.
+- Чипы уровней `Thinking effort` оформлены как аккуратные кликабельные пилюли с акцентной заливкой выбранных уровней и скрытым доступным `input[type="checkbox"]` без громоздкого свитча внутри.
+- Все цвета трека, рамки, приглушённого бегунка, акцентного фона и контрастного бегунка привязаны строго к CSS-переменным темы для тёмных, светлых и кастомных тем Antigravity (с автоподбором контраста бегунка в поповере по яркости акцента).
+- В `LEGACY_VERSIONS` добавлена версия `'2.1.2'` для чистого `Safe Re-patch` с `2.1.2` на `2.1.3`.
 
 ## [2.1.2] — 2026-12-22
 

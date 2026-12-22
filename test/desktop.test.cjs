@@ -25,7 +25,7 @@ function mock(overrides = {}) {
     initial: track('initial', () => ({ profiles, providerPresets: [{ id: 'sample', name: 'Sample', nameRu: 'Образец',
       description: '<script>bad</script>', descriptionRu: 'Рекомендация', baseUrl: 'https://preset.invalid/v1', apiMode: 'chat',
       models: [{ ...H.GENERIC_MODEL, model: 'new-model' }] }], customPresets: [], language: 'ru', secureStorage: true,
-      version: '2.1.2', supportedVersion: '2.41.1', installDir: 'C:\\Fixture' })),
+      version: '2.1.3', supportedVersion: '2.41.1', installDir: 'C:\\Fixture' })),
     setLanguage: track('setLanguage'), setTheme: track('setTheme', value => value),
     save: track('save', input => { profiles = [{ ...profiles[0], ...input, revision: 'r2' }]; return profiles; }),
     remove: track('remove', () => []), duplicate: track('duplicate', () => profiles),
@@ -84,6 +84,17 @@ test('static UI has unique IDs, labeled controls and correct tab relationships',
     for (const tab of root.querySelectorAll('[role="tab"]')) assert.equal(document.querySelector(`#${tab.getAttribute('aria-controls')}`).getAttribute('aria-labelledby'), tab.id);
   }
   assert.match(fs.readFileSync(path.join(desktop, 'style.css'), 'utf8'), /:focus-visible/);
+  const css = fs.readFileSync(path.join(desktop, 'style.css'), 'utf8');
+  assert.match(css, /input\[type="checkbox"\]:not\(\.provider-toggle-input\)[\s\S]*border-radius:\s*999px/);
+  assert.match(css, /input\[type="checkbox"\]:not\(\.provider-toggle-input\)[\s\S]*width:\s*36px;\s*height:\s*20px/);
+  assert.match(css, /\.model-form input\[type="checkbox"\]:not\(\.provider-toggle-input\)[\s\S]*width:\s*30px;\s*height:\s*17px/);
+  assert.match(css, /\.thinking-level-chip:has\(input:checked\)\s*\{[^}]*background:\s*var\(--accent\)[^}]*color:\s*var\(--on-accent\)/);
+  assert.match(css, /\.thinking-level-chip input\[type="checkbox"\]:not\(\.provider-toggle-input\)[^}]*opacity:\s*0/);
+  const launcherCss = fs.readFileSync(path.resolve(__dirname, '../src/desktop/style.css'), 'utf8');
+  assert.match(launcherCss, /input\[type="checkbox"\][\s\S]*border-radius:\s*999px/);
+  assert.match(launcherCss, /input\[type="checkbox"\][\s\S]*background-color:\s*var\(--surface-inset\)/);
+  assert.match(launcherCss, /input\[type="checkbox"\]:checked[\s\S]*background-color:\s*var\(--accent\)/);
+  assert.match(launcherCss, /input\[type="checkbox"\]:checked::after[\s\S]*background-color:\s*var\(--on-accent\)/);
 });
 
 test('all translated copy is present in both languages, including renderer keys', () => {
@@ -129,7 +140,7 @@ test('model search/status use effective enabled state and parameter validation p
 test('initialization and focus never write profiles or run provider/relay diagnostics', async () => {
   const api = mock(); const ui = await load(api.bridge, { uiDir: 'src/core/ui' });
   assert.equal(ui.document.documentElement.lang, 'ru');
-  assert.equal(ui.document.title, 'AGAVA · 2.1.2');
+  assert.equal(ui.document.title, 'AGAVA · 2.1.3');
   assert.deepEqual(api.calls.map(call => call[0]), ['initial']);
   assert.equal(ui.find('.card-title h2').textContent, fixture().name);
   assert.equal(ui.find('.card-title h2').children.length, 0);
@@ -181,7 +192,7 @@ test('invalid JSON and sampling fail locally without losing fields', async () =>
 test('compaction controls are absent; legacy settings, advanced toggle, and thinking levels survive draft operations', async () => {
   const profile = fixture();
   Object.assign(profile.models[0], { earlyCompaction: true, compactionPercent: 85, supportsThinking: true, temperature: 0.7, topP: 0.9 });
-  const api = mock({ initial: () => ({ profiles: [profile], providerPresets: [], customPresets: [], language: 'ru', version: '2.1.2' }) });
+  const api = mock({ initial: () => ({ profiles: [profile], providerPresets: [], customPresets: [], language: 'ru', version: '2.1.3' }) });
   const ui = await load(api.bridge, { uiDir: 'src/core/ui' }); await edit(ui);
   assert.equal(ui.document.querySelector('.early-compaction'), null);
   assert.equal(ui.document.querySelector('.compaction-percent'), null);

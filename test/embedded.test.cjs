@@ -330,7 +330,7 @@ test('loopback UI trigger requires POST, loopback host, valid origin and per-ses
 });
 
 test('embedded runtime constants, pill injection code and host attachment are safe without Electron', () => {
-  assert.equal(embedded.RUNTIME_VERSION, '2.1.2');
+  assert.equal(embedded.RUNTIME_VERSION, '2.1.3');
   assert.deepEqual(embedded.HOTKEY_KEYS, ['F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11']);
   assert.equal(embedded.DEFAULT_HOTKEY, 'F8');
   const script = embedded.pillScript({ healthy: true, debug: true, route: 'custom', triggerUrl: 'http://127.0.0.1:1234/agava-ui/abc', triggerToken: 'abc', consoleToken: 'c'.repeat(48), hotkey: 'F8', icon: 'data:image/png;base64,AAAA' });
@@ -597,7 +597,7 @@ test('console trigger channel and HTTP loopback channel share clickId deduplicat
 });
 
 test('pill mounts in the Settings footer row and remains inside the sidebar without Settings', () => {
-  const payload = { version: '2.1.2', enabled: true, healthy: true, hotkey: 'F8', triggerUrl: 'http://127.0.0.1:1/agava-ui/' + 'a'.repeat(48), triggerToken: 'a'.repeat(48) };
+  const payload = { version: '2.1.3', enabled: true, healthy: true, hotkey: 'F8', triggerUrl: 'http://127.0.0.1:1/agava-ui/' + 'a'.repeat(48), triggerToken: 'a'.repeat(48) };
   for (const withSettings of [true, false]) {
     const dom = createFakeDom({ withSettings });
     const context = vm.createContext({
@@ -1552,4 +1552,60 @@ test('popover stays open across checkbox clicks, Shadow DOM composedPath events,
   const outsideEl = makeEl('div');
   fireDoc('pointerdown', { target: outsideEl, path: [outsideEl, document.body] });
   assert.equal(document.getElementById('agava-model-popover-host'), null, 'Outside pointerdown must close popover');
+});
+
+test('popover renders compact pill toggle switches adapted to bright and dark custom Antigravity accents', () => {
+  for (const [accent, expectedThumb] of [['#e5c07b', '#111111'], ['#7c3aed', '#ffffff']]) {
+    const sheets = [];
+    const { window, document } = createFakeDom({ withSettings: true });
+    const origCreate = document.createElement.bind(document);
+    const makeEl = tag => {
+      const el = origCreate(tag);
+      el._listeners = {};
+      el.addEventListener = (type, fn) => { (el._listeners[type] ||= []).push(fn); };
+      el.dispatch = (type, ev = {}) => {
+        const event = {
+          type, key: ev.key || '', composedPath: () => [el],
+          preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {}, target: el,
+        };
+        for (const fn of el._listeners[type] || []) fn(event);
+        return event;
+      };
+      el.closest = sel => {
+        let cur = el;
+        while (cur) { if (cur.matches && cur.matches(sel)) return cur; cur = cur.parentElement; }
+        return null;
+      };
+      return el;
+    };
+    document.createElement = makeEl;
+    document.createElementNS = (_ns, tag) => makeEl(tag);
+    document.addEventListener = () => {};
+    window.addEventListener = () => {};
+    const menu = makeEl('div'); menu.setAttribute('role', 'menu'); menu._rect = { left: 400, top: 200, width: 240, height: 80 };
+    const row = makeEl('div'); row.setAttribute('role', 'menuitem'); row._rect = { left: 400, top: 210, width: 240, height: 32 };
+    const lbl = makeEl('span'); lbl.textContent = 'Custom Model';
+    row.append(lbl); menu.append(row); document.body.append(menu);
+    const code = embedded.pillScript({
+      healthy: true, debug: false, route: 'direct', triggerUrl: '', triggerToken: '', consoleToken: 'f'.repeat(48),
+      hotkey: 'F8', icon: '', sidebar: {}, language: 'en',
+      models: [{ id: 'm1', profileId: 'p1', profileName: 'API', model: 'm1', label: 'Custom Model', contextWindow: 128000, maxOutputTokens: 8192, temperature: '', topP: '', supportsImages: false, advancedParameters: false, reasoningEffort: '', thinkingLevels: [] }],
+      lastUpstreamError: null,
+    });
+    const ctx = vm.createContext({
+      window, document, CSSStyleSheet: class { replaceSync(css) { sheets.push(css); } }, MutationObserver: undefined,
+      getComputedStyle: () => ({ display: 'block', flexDirection: 'row', position: 'static', fontFamily: 'Segoe UI', getPropertyValue: name => name === '--vscode-button-background' ? accent : '' }),
+      console: { info: () => {}, warn: () => {} }, setTimeout, clearTimeout, requestAnimationFrame: fn => fn(), fetch: async () => ({ ok: true }),
+      Date, Math, JSON, Object, Array, String, Number, Boolean, Map, Set, RegExp,
+    });
+    vm.runInContext(code, ctx);
+    row.querySelector('[data-agava-ui="gear"]').dispatch('click');
+    const css = sheets.join('\n');
+    assert.match(css, /width:30px;height:17px/);
+    assert.match(css, /border-radius:999px/);
+    assert.match(css, /translateX\(13px\)/);
+    assert.ok(css.includes('background:' + accent));
+    assert.ok(css.includes('background:' + expectedThumb));
+    assert.equal(css.includes('chk-mark'), false);
+  }
 });
