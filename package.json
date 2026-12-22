@@ -1,6 +1,6 @@
 {
   "name": "agava",
-  "version": "2.1.0",
+  "version": "2.1.2",
   "description": "AGAVA - Antigravity Gateway for API Virtualization & Access: local relay, presets and diagnostics for OpenAI-compatible models in Antigravity.",
   "author": "xroneyaa",
   "license": "MIT",

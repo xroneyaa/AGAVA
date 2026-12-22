@@ -325,9 +325,19 @@
     if (state.patterns?.activePatternSource && state.patterns.activePatternSource.ok === false) return false;
     return true;
   }
-  function canApply() { return state.prepared && state.preparedDir === $('#install-dir').value.trim() && canPrepare() && state.inspection?.running === false; }
+  function canApply() { return state.prepared && state.preparedDir === $('#install-dir').value.trim() && canPrepare(); }
   function refreshControls() {
-    if (state.busy || state.patterns?.busy) { for (const node of $$('button, input, select')) node.disabled = true; return; }
+    if (state.busy || state.patterns?.busy) {
+      for (const node of $$('button, input, select')) node.disabled = true;
+      const modal = $('#close-caution-modal');
+      if (modal && !modal.hidden) {
+        const cancelBtn = $('#close-caution-cancel');
+        const confirmBtn = $('#close-caution-confirm');
+        if (cancelBtn) cancelBtn.disabled = false;
+        if (confirmBtn) confirmBtn.disabled = false;
+      }
+      return;
+    }
     const repatch = canRepatch();
     const prepare = $('#prepare');
     prepare.textContent = t(repatch ? 'repatchPatch' : 'preparePatch');
@@ -338,7 +348,7 @@
     prepare.disabled = !available('prepare') || !canPrepare();
     $('#apply').disabled = !available('apply') || !canApply();
     const chosenBackup = selectedBackup();
-    $('#restore').disabled = !available('restore') || !state.inspection?.installed || state.inspection?.running !== false || !chosenBackup;
+    $('#restore').disabled = !available('restore') || !state.inspection?.installed || !chosenBackup;
     $('#refresh-backups').disabled = !available('inspect') || !$('#install-dir').value.trim();
     $('#restart-antigravity').disabled = !available('restartAntigravity');
     $('#check-update').disabled = !available('checkUpdate') || state.busy;
@@ -381,7 +391,38 @@
     if (!available('setLanguage')) return;
     void action(async () => { try { await call('setLanguage', value); } catch { /* keep local preference */ } });
   }
+  let closeCautionResolve = null;
+  function settleCloseCaution(accepted) {
+    const modal = $('#close-caution-modal');
+    if (modal) modal.hidden = true;
+    const resolve = closeCautionResolve;
+    closeCautionResolve = null;
+    refreshControls();
+    if (resolve) resolve(Boolean(accepted));
+  }
+  function confirmCloseAntigravity(detail = '') {
+    const modal = $('#close-caution-modal');
+    const cancelBtn = $('#close-caution-cancel');
+    const confirmBtn = $('#close-caution-confirm');
+    const body = $('#close-caution-body');
+    if (!modal || !cancelBtn || !confirmBtn) return Promise.resolve(window.confirm(t('closeCautionBody') + (detail ? '\n' + detail : '')));
+    if (body) body.textContent = t('closeCautionBody') + (detail ? ' ' + detail : '');
+    if (closeCautionResolve) settleCloseCaution(false);
+    modal.hidden = false;
+    refreshControls();
+    return new Promise(resolve => {
+      closeCautionResolve = resolve;
+      if (typeof confirmBtn.focus === 'function') confirmBtn.focus();
+    });
+  }
   function bind() {
+    $('#close-caution-cancel')?.addEventListener('click', () => settleCloseCaution(false));
+    $('#close-caution-confirm')?.addEventListener('click', () => settleCloseCaution(true));
+    if (typeof document.addEventListener === 'function') {
+      document.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && closeCautionResolve) { event.preventDefault(); settleCloseCaution(false); }
+      });
+    }
     $('#patterns-source-mode')?.addEventListener('change', event => {
       const nextMode = event.target.value;
       if (nextMode === 'file') {
@@ -447,9 +488,18 @@
       if (!state.prepared) throw new Error(t('inspectFirst'));
       const info = state.inspection || await inspect();
       if (info?.untestedVersion === true && !state.cautionConfirmed) throw new Error(t('cautionMessage', { version: info.version || '—', verified: state.supportedVersion || '—' }));
-      if (!window.confirm(t(canRepatch() ? 'repatchConfirm' : 'applyConfirm') + (info?.untestedVersion === true ? '\n' + t('applyUntestedDetail') : ''))) return;
-      const options = info?.untestedVersion === true ? { allowUntestedVersion: true } : undefined;
-      const result = await call('apply', options);
+      const untestedNote = info?.untestedVersion === true ? t('applyUntestedDetail') : '';
+      let confirmCloseRunning = false;
+      if (info?.running === true) {
+        if (!await confirmCloseAntigravity(untestedNote)) return;
+        confirmCloseRunning = true;
+        notify('closingAntigravity');
+      } else if (!window.confirm(t(canRepatch() ? 'repatchConfirm' : 'applyConfirm') + (untestedNote ? '\n' + untestedNote : ''))) return;
+      const options = {
+        ...(info?.untestedVersion === true ? { allowUntestedVersion: true } : {}),
+        ...(confirmCloseRunning ? { confirmCloseRunning: true } : {}),
+      };
+      const result = await call('apply', Object.keys(options).length ? options : undefined);
       if (!result?.canceled) { invalidatePlan(); await inspect(); notify('applied'); }
     }));
     $('#restore').addEventListener('click', () => void action(async () => {
@@ -457,9 +507,15 @@
       if (!chosen) return;
       await inspect();
       if (!state.inspection?.installed) return;
-      if (state.inspection.running !== false) throw new Error(t('appRunning'));
-      if (!window.confirm(t('restoreConfirm'))) return;
-      const result = await call('restore', $('#install-dir').value.trim(), chosen.id);
+      let confirmCloseRunning = false;
+      if (state.inspection.running === true) {
+        if (!await confirmCloseAntigravity()) return;
+        confirmCloseRunning = true;
+        notify('closingAntigravity');
+      } else if (!window.confirm(t('restoreConfirm'))) return;
+      const result = confirmCloseRunning
+        ? await call('restore', $('#install-dir').value.trim(), chosen.id, { confirmCloseRunning: true })
+        : await call('restore', $('#install-dir').value.trim(), chosen.id);
       if (!result?.canceled) { await inspect(); notify('restored'); }
     }));
     $('#restart-antigravity').addEventListener('click', () => void action(async () => {

@@ -30,6 +30,57 @@ function defaultKill(platform, imageName) {
 
 function sleep(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
 
+function isAsarUnlocked(asarPath) {
+  if (!asarPath || typeof asarPath !== 'string') return true;
+  try {
+    if (!fs.existsSync(asarPath)) return true;
+    const fd = fs.openSync(asarPath, 'r+');
+    fs.closeSync(fd);
+    return true;
+  } catch (error) {
+    if (error && (error.code === 'EBUSY' || error.code === 'EPERM' || error.code === 'EACCES')) return false;
+    return true;
+  }
+}
+
+async function stopAntigravity({
+  platform = process.platform,
+  killImpl,
+  isRunningImpl,
+  isUnlockedImpl = isAsarUnlocked,
+  asarPath = '',
+  waitImpl = sleep,
+  pollMs = 200,
+  timeoutMs = 10000,
+  processes = ANTIGRAVITY_PROCESSES,
+} = {}) {
+  const kill = typeof killImpl === 'function' ? killImpl : (image => defaultKill(platform, image));
+  const killed = [];
+  for (const image of processes) {
+    try {
+      const result = kill(image);
+      if (result && (result.status === 0 || result.status === undefined)) killed.push(image);
+    } catch { /* A process that is not running or access denied should not block other process names. */ }
+  }
+  const deadline = Date.now() + Math.max(0, timeoutMs);
+  let attempts = 0;
+  for (;;) {
+    attempts++;
+    let running = false;
+    if (typeof isRunningImpl === 'function') {
+      try { running = Boolean(isRunningImpl()); } catch { running = false; }
+    }
+    const unlocked = asarPath ? Boolean(isUnlockedImpl(asarPath)) : true;
+    if (!running && unlocked) return { stopped: true, killed, attempts };
+    if (pollMs <= 0 || Date.now() >= deadline) {
+      throw new Error(running
+        ? 'Timed out waiting for Antigravity processes to close. Close Antigravity manually and try again.'
+        : 'Timed out waiting for app.asar to be unlocked. Close Antigravity manually and try again.');
+    }
+    await waitImpl(pollMs);
+  }
+}
+
 async function restartAntigravity(installDir, {
   platform = process.platform,
   killImpl,
@@ -53,4 +104,4 @@ async function restartAntigravity(installDir, {
   return { restarted: true, executable, killed, pid: child?.pid ?? null };
 }
 
-module.exports = { ANTIGRAVITY_PROCESSES, findAntigravityExecutable, restartAntigravity };
+module.exports = { ANTIGRAVITY_PROCESSES, findAntigravityExecutable, isAsarUnlocked, stopAntigravity, restartAntigravity };

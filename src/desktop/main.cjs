@@ -9,7 +9,7 @@ const patcher = require('../core/patcher.cjs');
 const { ensureDataDirs, migrateLegacyData, dumpsDir } = require('../core/data-dir.cjs');
 const { defaultLogger } = require('../core/logger.cjs');
 const { checkForUpdate } = require('../core/updater.cjs');
-const { restartAntigravity } = require('../core/antigravity-control.cjs');
+const { restartAntigravity, stopAntigravity } = require('../core/antigravity-control.cjs');
 const { createLauncherPatternsService } = require('../core/launcher-patterns.cjs');
 const { normalizePatternSource } = require('../core/patterns.cjs');
 const { readLauncherTheme } = require('../core/launcher-theme.cjs');
@@ -71,10 +71,26 @@ function handle(channel, fn) {
   });
 }
 
-async function confirm(message, detail, accept) {
-  const result = await dialog.showMessageBox(window, { type: 'question', buttons: [locale('Отмена', 'Cancel'), accept],
+async function confirm(message, detail, accept, type = 'question') {
+  const result = await dialog.showMessageBox(window, { type, buttons: [locale('Отмена', 'Cancel'), accept],
     defaultId: 0, cancelId: 0, message, detail });
   return result.response === 1;
+}
+async function ensureAntigravityClosed(targetDir, confirmCloseRunning) {
+  if (!antigravityRunning()) return true;
+  if (!confirmCloseRunning) {
+    const ok = await confirm(
+      locale('Antigravity сейчас запущена', 'Antigravity is running'),
+      locale('Для выполнения операции запущенная Antigravity будет закрыта. Сохраните несохранённую работу перед продолжением.',
+        'To continue this operation, AGAVA will close all running Antigravity processes. Save your work before proceeding.'),
+      locale('Закрыть и продолжить', 'Close Antigravity & continue'),
+      'warning',
+    );
+    if (!ok) return false;
+  }
+  const asarPath = targetDir ? path.join(path.resolve(targetDir), 'resources', 'app.asar') : '';
+  await stopAntigravity({ isRunningImpl: antigravityRunning, asarPath });
+  return true;
 }
 
 app.whenReady().then(async () => {
@@ -163,24 +179,30 @@ app.whenReady().then(async () => {
   });
   handle('bridge:apply', async options => {
     if (!currentPlan) throw new Error('Prepare the integration first.');
-    if (antigravityRunning()) throw new Error(locale('Antigravity работает. Полностью закройте его, включая трей.', 'Antigravity is running. Exit it completely, including the tray.'));
     const allowUntestedVersion = Boolean(options && typeof options === 'object' && options.allowUntestedVersion === true);
+    const confirmCloseRunning = Boolean(options && typeof options === 'object' && options.confirmCloseRunning === true);
     if (currentPlan.untestedVersion === true && !allowUntestedVersion) {
       throw new Error(`Antigravity App ${currentPlan.version || 'unknown'} is not a verified version. Explicit confirmation (allowUntestedVersion: true) is required before applying.`);
     }
     const untestedDetail = currentPlan.untestedVersion === true
       ? `\n\nCAUTION: Antigravity ${currentPlan.version} — ${locale(`непроверенная версия (проверены ${patcher.SUPPORTED_VERSIONS.join(' / ')}). Установка на ваш риск.`, `untested version (verified: ${patcher.SUPPORTED_VERSIONS.join(' / ')}). Install at your own risk.`)}`
       : '';
-    if (!await confirm(locale('Установить подготовленное обновление?', 'Install the prepared integration?'),
+    if (antigravityRunning()) {
+      const closed = await ensureAntigravityClosed(currentPlan.installDir || currentPlan.directory, confirmCloseRunning);
+      if (!closed) return { canceled: true };
+    } else if (!await confirm(locale('Установить подготовленное обновление?', 'Install the prepared integration?'),
       `Antigravity ${currentPlan.version}\n${currentPlan.installDir}\n\n` + locale('Проверяются оригинальная резервная копия и контрольные суммы.',
         'The original backup and checksums are verified.') + untestedDetail, locale('Установить', 'Install'))) return { canceled: true };
     const result = patcher.apply(currentPlan.directory, currentPlan.untestedVersion === true ? { allowUntestedVersion: true } : undefined);
     log('info', 'patch_applied', { version: currentPlan.version, bridgeVersion: result.bridgeVersion });
     return result;
   });
-  handle('bridge:restore', async (directory, backupId) => {
-    if (antigravityRunning()) throw new Error(locale('Полностью закройте Antigravity перед восстановлением.', 'Close Antigravity completely before restoring.'));
-    if (!await confirm(locale('Вернуть оригинальное приложение?', 'Restore the original application?'),
+  handle('bridge:restore', async (directory, backupId, options) => {
+    const confirmCloseRunning = Boolean(options && typeof options === 'object' && options.confirmCloseRunning === true);
+    if (antigravityRunning()) {
+      const closed = await ensureAntigravityClosed(directory, confirmCloseRunning);
+      if (!closed) return { canceled: true };
+    } else if (!await confirm(locale('Вернуть оригинальное приложение?', 'Restore the original application?'),
       locale('Интеграция AGAVA будет удалена. Профили и беседы сохраняются. Проверяется SHA256 резервной копии.',
         'The AGAVA integration will be removed. Profiles and conversations are kept. The backup SHA256 is verified.'), locale('Восстановить', 'Restore'))) return { canceled: true };
     const result = patcher.restore(directory, typeof backupId === 'string' && backupId ? { backupId } : undefined);

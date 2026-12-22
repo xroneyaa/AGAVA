@@ -11,7 +11,7 @@ function bootstrap(startRouter, bypass = null) {
   const noop = () => {};
   class ConfigStore { resolvedModels() { throw new Error('Unreadable encrypted profile'); } readBypass() { return bypass || { proxyEnabled: false, proxyMode: 'custom', proxyUrl: '', injectChildProxyEnv: false, strictProxyNoFallback: false }; } }
   const embedded = {
-    RUNTIME_VERSION: '2.1.0', createLoopbackTriggerToken: () => 'a'.repeat(48),
+    RUNTIME_VERSION: '2.1.2', createLoopbackTriggerToken: () => 'a'.repeat(48),
     buildRuntimeContext: noop, attachHost: noop, detachHost: noop, toggleEmbeddedWindow: noop,
   };
   const modules = {
@@ -32,7 +32,7 @@ function bootstrap(startRouter, bypass = null) {
       } catch { return ''; }
     } },
     './core/data-dir.cjs': { ensureDataDirs: noop, migrateLegacyData: () => ({ copied: 0, skipped: 0, target: '.' }), runtimeDir: () => '.' },
-    './core/meta.cjs': { RUNTIME_VERSION: '2.1.0' },
+    './core/meta.cjs': { RUNTIME_VERSION: '2.1.2' },
     './core/logger.cjs': { defaultLogger: () => ({ info: noop, warn: noop, error: noop }) },
     './core/embedded.cjs': embedded,
     '../lsDefaults.js': defaults,

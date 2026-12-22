@@ -1787,11 +1787,12 @@ function pillScript(payload) {
         if (typeof next.hotkey === 'string') data.hotkey = next.hotkey;
         if (next.icon) data.icon = next.icon;
         if (typeof next.language === 'string') data.language = next.language;
-        if (Array.isArray(next.models)) data.models = next.models;
+        if (Array.isArray(next.models)) { data.models = next.models; }
         if (Object.prototype.hasOwnProperty.call(next, 'lastUpstreamError')) data.lastUpstreamError = next.lastUpstreamError;
         button.title = 'AGAVA' + hotkeyText();
       }
       place();
+      if (typeof window._agavaSyncPopover === 'function') window._agavaSyncPopover();
       if (typeof window._agavaSyncExtras === 'function') window._agavaSyncExtras();
     };
     const sendCmd = payload => {
@@ -1827,10 +1828,53 @@ function pillScript(payload) {
     const tr = (en, ru) => (data.language === 'ru' ? ru : en);
     let activePopover = null;
     let saveTimers = new Map();
+    const isEventInsidePopover = ev => {
+      if (!activePopover || !ev) return false;
+      const path = typeof ev.composedPath === 'function' ? ev.composedPath() : null;
+      if (Array.isArray(path) && path.length) {
+        return path.includes(activePopover.host) || path.includes(activePopover.anchorBtn);
+      }
+      const t = ev.target;
+      if (!t) return false;
+      if (t === activePopover.host || t === activePopover.anchorBtn) return true;
+      if (activePopover.host && activePopover.host.contains && activePopover.host.contains(t)) return true;
+      if (activePopover.anchorBtn && activePopover.anchorBtn.contains && activePopover.anchorBtn.contains(t)) return true;
+      return false;
+    };
     const closePopover = () => {
       const existingPop = document.getElementById(POPOVER_HOST_ID);
       if (existingPop) existingPop.remove();
       activePopover = null;
+    };
+    const syncOpenPopover = () => {
+      if (!activePopover) return;
+      const models = Array.isArray(data.models) ? data.models : [];
+      const fresh = models.find(m => m && m.id === activePopover.modelId);
+      if (!fresh) return;
+      activePopover.model = fresh;
+      const cv = activePopover.currentValues;
+      const ctrls = activePopover.controls;
+      const focused = activePopover.shadow && activePopover.shadow.activeElement;
+      const nextCw = Number(fresh.contextWindow) || 128000;
+      const nextMo = Number(fresh.maxOutputTokens) || 8192;
+      const nextTemp = fresh.temperature === '' || fresh.temperature === undefined || fresh.temperature === null ? '' : fresh.temperature;
+      const nextTopP = fresh.topP === '' || fresh.topP === undefined || fresh.topP === null ? '' : fresh.topP;
+      const nextImg = fresh.supportsImages === true;
+      const nextAdv = fresh.advancedParameters === true;
+      cv.contextWindow = nextCw;
+      cv.maxOutputTokens = nextMo;
+      cv.temperature = nextTemp;
+      cv.topP = nextTopP;
+      cv.supportsImages = nextImg;
+      cv.advancedParameters = nextAdv;
+      if (ctrls.contextWindow && focused !== ctrls.contextWindow) ctrls.contextWindow.value = String(nextCw);
+      if (ctrls.maxOutputTokens && focused !== ctrls.maxOutputTokens) ctrls.maxOutputTokens.value = String(nextMo);
+      if (ctrls.temperature && focused !== ctrls.temperature) ctrls.temperature.value = nextTemp === '' ? '' : String(nextTemp);
+      if (ctrls.topP && focused !== ctrls.topP) ctrls.topP.value = nextTopP === '' ? '' : String(nextTopP);
+      if (ctrls.supportsImages) ctrls.supportsImages.checked = nextImg;
+      if (ctrls.advancedParameters) ctrls.advancedParameters.checked = nextAdv;
+      if (ctrls.tempField) ctrls.tempField.hidden = !nextAdv;
+      if (ctrls.topPField) ctrls.topPField.hidden = !nextAdv;
     };
     const stopAll = ev => {
       ev.stopPropagation();
@@ -1894,6 +1938,7 @@ function pillScript(payload) {
         const key = model.id;
         if (saveTimers.has(key)) { clearTimeout(saveTimers.get(key)); saveTimers.delete(key); }
         const dispatch = () => {
+          const liveModel = (activePopover && activePopover.modelId === key && activePopover.model) || model;
           errNode.hidden = true; errNode.textContent = '';
           const cw = Number(currentValues.contextWindow);
           const mo = Number(currentValues.maxOutputTokens);
@@ -1911,8 +1956,8 @@ function pillScript(payload) {
             const p = Number(currentValues.topP);
             if (!Number.isFinite(p) || p < 0 || p > 1) { errNode.textContent = tr('Top P: 0–1', 'Top P: 0–1'); errNode.hidden = false; return; }
           }
-          Object.assign(model, changes);
-          sendCmd({ type: 'update-model', profileId: model.profileId, modelId: model.id, changes });
+          Object.assign(liveModel, changes);
+          sendCmd({ type: 'update-model', profileId: liveModel.profileId, modelId: liveModel.id, changes });
         };
         if (immediate) dispatch();
         else saveTimers.set(key, setTimeout(() => { saveTimers.delete(key); dispatch(); }, 180));
@@ -1976,7 +2021,7 @@ function pillScript(payload) {
         topPField.hidden = !show;
       });
       box.append(cwField, moField, tempField, topPField, imgCheck, advCheck, errNode);
-      for (const evt of ['mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click', 'keydown', 'keyup', 'input', 'change', 'wheel']) {
+      for (const evt of ['mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click', 'dblclick', 'keydown', 'keyup', 'keypress', 'input', 'change', 'wheel', 'focusin', 'focusout']) {
         popHost.addEventListener(evt, ev => {
           if (evt === 'keydown' && ev.key === 'Escape') { ev.preventDefault(); stopAll(ev); closePopover(); return; }
           stopAll(ev);
@@ -1997,8 +2042,19 @@ function pillScript(payload) {
       let top = Math.max(8, Math.min(vp.h - popH - 8, ar.top - 8));
       popHost.style.left = Math.round(left) + 'px';
       popHost.style.top = Math.round(top) + 'px';
-      activePopover = { modelId: model.id, anchorBtn, menu, host: popHost };
+      const controls = {
+        contextWindow: cwField.querySelector ? cwField.querySelector('input') : null,
+        maxOutputTokens: moField.querySelector ? moField.querySelector('input') : null,
+        temperature: tempField.querySelector ? tempField.querySelector('input') : null,
+        topP: topPField.querySelector ? topPField.querySelector('input') : null,
+        supportsImages: imgCheck.querySelector ? imgCheck.querySelector('input') : null,
+        advancedParameters: advCheck.querySelector ? advCheck.querySelector('input') : null,
+        tempField,
+        topPField,
+      };
+      activePopover = { modelId: model.id, model, anchorBtn, menu, host: popHost, shadow: popShadow, currentValues, controls };
     };
+    window._agavaSyncPopover = syncOpenPopover;
     const isThinkingLabel = text => /^(?:low|medium|high|extra[\\s-]?high|max)[\\s>›▸»→✓]*$/i.test(text);
     const LEVEL_SUFFIX_RE = /^(?:[\\s·•–—-]*(?:\\(?(?:low|medium|high|extra[\\s-]?high|max)\\)?))?(?:[\\s>›▸»→✓]*)$/i;
     const normText = value => String(value || '').replace(/\\s+/g, ' ').trim();
@@ -2106,12 +2162,10 @@ function pillScript(payload) {
       }
       const sortedModels = [...models].filter(m => m && m.label).sort((a, b) => String(b.label).length - String(a.label).length);
       const menus = document.querySelectorAll('[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]');
-      let activeMenuVisible = false;
       for (const menu of menus) {
         if (menu.id === POPOVER_HOST_ID || (menu.closest && menu.closest('[data-agava-ui]'))) continue;
         const rect = menu.getBoundingClientRect();
         if (!visibleRect(rect)) continue;
-        if (activePopover && menu === activePopover.menu) activeMenuVisible = true;
         const rows = menu.querySelectorAll(rowSelector);
         for (const row of rows) {
           if (row.getAttribute && row.getAttribute('data-agava-ui')) continue;
@@ -2122,7 +2176,10 @@ function pillScript(payload) {
           if (!matched) continue;
           const existingGear = row.querySelector('[data-agava-ui="gear"]');
           if (existingGear) {
-            if (existingGear.getAttribute('data-agava-model-id') === matched.id) continue;
+            if (existingGear.getAttribute('data-agava-model-id') === matched.id) {
+              if (activePopover && activePopover.modelId === matched.id) activePopover.anchorBtn = existingGear;
+              continue;
+            }
             existingGear.remove();
           }
           const btn = document.createElement('button');
@@ -2162,71 +2219,12 @@ function pillScript(payload) {
           btn.addEventListener('click', ev => {
             ev.preventDefault();
             stopAll(ev);
-            openModelPopover(matched, btn);
+            const liveModel = (Array.isArray(data.models) ? data.models.find(m => m && m.id === matched.id) : null) || matched;
+            openModelPopover(liveModel, btn);
           });
           mountGearInRow(row, btn, matched);
+          if (activePopover && activePopover.modelId === matched.id) activePopover.anchorBtn = btn;
         }
-      }
-      if (activePopover && (!activePopover.anchorBtn.isConnected || (activePopover.menu && !activePopover.menu.isConnected) || (!activeMenuVisible && activePopover.menu))) {
-        closePopover();
-      }
-    };
-    let lastHoveredModelId = '';
-    if (typeof document.addEventListener === 'function') {
-      document.addEventListener('mouseover', ev => {
-        const target = ev.target && ev.target.closest ? ev.target.closest('[role="menuitem"], [role="option"], button, li') : null;
-        if (!target) return;
-        const gear = target.querySelector ? target.querySelector('[data-agava-ui="gear"]') : null;
-        if (gear) lastHoveredModelId = gear.getAttribute('data-agava-model-id') || '';
-      }, true);
-    }
-    const syncThinkingMaxFallback = () => {
-      const models = Array.isArray(data.models) ? data.models : [];
-      const activeModel = models.find(m => m.id === lastHoveredModelId);
-      if (!activeModel || !Array.isArray(activeModel.thinkingLevels) || !activeModel.thinkingLevels.includes('max') || activeModel.thinkingLevels.length < 2) return;
-      const menus = document.querySelectorAll('[role="menu"], [role="listbox"]');
-      for (const menu of menus) {
-        if (menu.closest && menu.closest('[data-agava-ui]')) continue;
-        const items = [...menu.querySelectorAll('[role="menuitem"], [role="menuitemradio"], [role="option"]')].filter(n => !n.getAttribute('data-agava-ui'));
-        const labels = items.map(n => String(n.textContent || '').replace(/\\s+/g, ' ').trim());
-        const levelHits = labels.filter(t => /^(low|medium|high|extra[\\s-]?high)$/i.test(t)).length;
-        if (levelHits < 2) continue;
-        const hasNativeMax = labels.some(t => /^max$/i.test(t));
-        const existingFallback = menu.querySelector('[data-agava-ui="thinking-max"]');
-        if (hasNativeMax) { if (existingFallback) existingFallback.remove(); continue; }
-        for (const item of items) {
-          if (!item._agavaClearBound) {
-            item._agavaClearBound = true;
-            item.addEventListener('click', () => {
-              if (activeModel.thinkingOverride) {
-                activeModel.thinkingOverride = '';
-                sendCmd({ type: 'thinking-override', modelId: activeModel.id, effort: '' });
-              }
-            }, true);
-          }
-        }
-        const sibling = items[items.length - 1];
-        const maxItem = existingFallback || document.createElement(sibling.tagName.toLowerCase() === 'button' ? 'button' : 'div');
-        if (!existingFallback) {
-          maxItem.setAttribute('data-agava-ui', 'thinking-max');
-          maxItem.setAttribute('role', sibling.getAttribute('role') || 'menuitem');
-          maxItem.className = sibling.className;
-          maxItem.style.cursor = 'pointer';
-          maxItem.style.display = 'flex';
-          maxItem.style.alignItems = 'center';
-          maxItem.style.justifyContent = 'space-between';
-          maxItem.addEventListener('click', ev => {
-            ev.preventDefault();
-            stopAll(ev);
-            activeModel.thinkingOverride = 'max';
-            sendCmd({ type: 'thinking-override', modelId: activeModel.id, effort: 'max' });
-            syncThinkingMaxFallback();
-          });
-          menu.append(maxItem);
-        }
-        const isMax = activeModel.thinkingOverride === 'max';
-        maxItem.textContent = isMax ? 'Max ✓' : 'Max';
-        maxItem.setAttribute('aria-checked', String(isMax));
       }
     };
     const formatUpstreamError = err => {
@@ -2301,10 +2299,21 @@ function pillScript(payload) {
     };
     window._agavaSyncExtras = () => {
       try { syncModelGearIcons(); } catch (_) {}
-      try { syncThinkingMaxFallback(); } catch (_) {}
       try { syncUpstreamErrorBanner(); } catch (_) {}
     };
+    if (typeof window.addEventListener === 'function') {
+      for (const evt of ['focusin', 'focusout']) {
+        window.addEventListener(evt, ev => {
+          if (activePopover && isEventInsidePopover(ev)) stopAll(ev);
+        }, true);
+      }
+    }
     if (typeof document.addEventListener === 'function') {
+      document.addEventListener('pointerdown', ev => {
+        if (!activePopover) return;
+        if (isEventInsidePopover(ev)) return;
+        closePopover();
+      }, true);
       document.addEventListener('keydown', ev => {
         if (ev.key === 'Escape' && activePopover) closePopover();
       }, true);

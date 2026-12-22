@@ -330,7 +330,7 @@ test('loopback UI trigger requires POST, loopback host, valid origin and per-ses
 });
 
 test('embedded runtime constants, pill injection code and host attachment are safe without Electron', () => {
-  assert.equal(embedded.RUNTIME_VERSION, '2.1.0');
+  assert.equal(embedded.RUNTIME_VERSION, '2.1.2');
   assert.deepEqual(embedded.HOTKEY_KEYS, ['F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11']);
   assert.equal(embedded.DEFAULT_HOTKEY, 'F8');
   const script = embedded.pillScript({ healthy: true, debug: true, route: 'custom', triggerUrl: 'http://127.0.0.1:1234/agava-ui/abc', triggerToken: 'abc', consoleToken: 'c'.repeat(48), hotkey: 'F8', icon: 'data:image/png;base64,AAAA' });
@@ -597,7 +597,7 @@ test('console trigger channel and HTTP loopback channel share clickId deduplicat
 });
 
 test('pill mounts in the Settings footer row and remains inside the sidebar without Settings', () => {
-  const payload = { version: '2.1.0', enabled: true, healthy: true, hotkey: 'F8', triggerUrl: 'http://127.0.0.1:1/agava-ui/' + 'a'.repeat(48), triggerToken: 'a'.repeat(48) };
+  const payload = { version: '2.1.2', enabled: true, healthy: true, hotkey: 'F8', triggerUrl: 'http://127.0.0.1:1/agava-ui/' + 'a'.repeat(48), triggerToken: 'a'.repeat(48) };
   for (const withSettings of [true, false]) {
     const dom = createFakeDom({ withSettings });
     const context = vm.createContext({
@@ -1341,4 +1341,215 @@ test('upstream error banner ignores messages, Queued Messages, and code blocks, 
   assert.match(banner.style.cssText, /overflow-x:hidden/);
   assert.match(banner.style.cssText, /overflow-wrap:anywhere/);
   assert.match(banner.style.cssText, /word-break:break-word/);
+});
+
+test('embedded script never injects Max into stock Thinking effort submenus or main model list', () => {
+  const { window, document } = createFakeDom({ withSettings: true });
+  const origCreate = document.createElement.bind(document);
+  const makeEl = tag => {
+    const el = origCreate(tag);
+    el.addEventListener = () => {};
+    el.closest = sel => {
+      let cur = el;
+      while (cur) {
+        if (cur.matches && cur.matches(sel)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    };
+    el._rect = { left: 400, top: 200, width: 260, height: 30 };
+    return el;
+  };
+  document.createElement = makeEl;
+  document.createElementNS = (_ns, tag) => makeEl(tag);
+  document.addEventListener = () => {};
+  window.addEventListener = () => {};
+
+  const mainMenu = makeEl('div');
+  mainMenu.setAttribute('role', 'menu');
+  mainMenu._rect = { left: 400, top: 100, width: 260, height: 300 };
+  for (const text of ['Custom GPT', 'Gemini Neon', 'Low', 'Medium', 'High', 'Upgrade to AI Ultra']) {
+    const item = makeEl('div');
+    item.setAttribute('role', 'menuitem');
+    item.textContent = text;
+    mainMenu.append(item);
+  }
+  const stockSubmenu = makeEl('div');
+  stockSubmenu.setAttribute('role', 'menu');
+  stockSubmenu._rect = { left: 660, top: 160, width: 160, height: 120 };
+  for (const text of ['Low', 'Medium', 'High']) {
+    const item = makeEl('div');
+    item.setAttribute('role', 'menuitemradio');
+    item.textContent = text;
+    stockSubmenu.append(item);
+  }
+  document.body.append(mainMenu, stockSubmenu);
+
+  const code = embedded.pillScript({
+    healthy: true, debug: false, route: 'direct', triggerUrl: '', triggerToken: '', consoleToken: 'd'.repeat(48),
+    hotkey: 'F8', icon: '', sidebar: {}, language: 'ru',
+    models: [{
+      id: 'm1', profileId: 'p1', profileName: 'API', model: 'gpt-x', label: 'Custom GPT',
+      contextWindow: 128000, maxOutputTokens: 8192, temperature: '', topP: '',
+      supportsImages: false, advancedParameters: false, reasoningEffort: 'high',
+      thinkingLevels: ['low', 'medium', 'high', 'max'], supportsThinking: true,
+    }],
+    lastUpstreamError: null,
+  });
+  const ctx = vm.createContext({
+    window, document, CSSStyleSheet: class { replaceSync() {} }, MutationObserver: undefined,
+    getComputedStyle: () => ({ display: 'flex', flexDirection: 'row', position: 'static', fontFamily: 'Segoe UI', getPropertyValue: () => '' }),
+    console: { info: () => {}, warn: () => {} }, setTimeout, clearTimeout, requestAnimationFrame: fn => fn(), fetch: async () => ({ ok: true }),
+    Date, Math, JSON, Object, Array, String, Number, Boolean, Map, Set, RegExp,
+  });
+  vm.runInContext(code, ctx);
+  window._agavaSyncExtras();
+
+  assert.equal(document.body.querySelector('[data-agava-ui="thinking-max"]'), null);
+  assert.equal(mainMenu.children.length, 6);
+  assert.equal(stockSubmenu.children.length, 3);
+  assert.equal(mainMenu.textContent.includes('Max'), false);
+  assert.equal(stockSubmenu.textContent.includes('Max'), false);
+});
+
+test('popover stays open across checkbox clicks, Shadow DOM composedPath events, focusin, menu re-renders, and refreshed model state', () => {
+  const { window, document } = createFakeDom({ withSettings: true });
+  const docListeners = {};
+  const winListeners = {};
+  const commands = [];
+  const origCreate = document.createElement.bind(document);
+  const makeEl = tag => {
+    const el = origCreate(tag);
+    el._listeners = {};
+    el.addEventListener = (type, fn, opts) => { (el._listeners[type] ||= []).push({ fn, capture: opts === true || Boolean(opts && opts.capture) }); };
+    el.dispatch = (type, ev = {}) => {
+      const event = {
+        type, key: ev.key || '', prevented: false, stopped: false,
+        composedPath: () => ev.path || [el],
+        preventDefault() { this.prevented = true; },
+        stopPropagation() { this.stopped = true; },
+        stopImmediatePropagation() { this.stopped = true; },
+        target: ev.target || el,
+      };
+      for (const entry of el._listeners[type] || []) entry.fn(event);
+      return event;
+    };
+    el.closest = sel => {
+      let cur = el;
+      while (cur) {
+        if (cur.matches && cur.matches(sel)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    };
+    el.value = '';
+    el.checked = false;
+    el.hidden = false;
+    return el;
+  };
+  document.createElement = makeEl;
+  document.createElementNS = (_ns, tag) => makeEl(tag);
+  document.addEventListener = (type, fn) => { (docListeners[type] ||= []).push(fn); };
+  window.addEventListener = (type, fn) => { (winListeners[type] ||= []).push(fn); };
+  const fireDoc = (type, ev) => {
+    const event = {
+      type, key: ev.key || '', target: ev.target,
+      composedPath: () => ev.path || [],
+      preventDefault() { this.prevented = true; },
+      stopPropagation() { this.stopped = true; },
+      stopImmediatePropagation() { this.stopped = true; },
+    };
+    for (const fn of docListeners[type] || []) fn(event);
+    return event;
+  };
+  const fireWin = (type, ev) => {
+    const event = {
+      type, key: ev.key || '', target: ev.target,
+      composedPath: () => ev.path || [],
+      preventDefault() { this.prevented = true; },
+      stopPropagation() { this.stopped = true; },
+      stopImmediatePropagation() { this.stopped = true; },
+    };
+    for (const fn of winListeners[type] || []) fn(event);
+    return event;
+  };
+
+  const menu = makeEl('div');
+  menu.setAttribute('role', 'menu');
+  menu._rect = { left: 400, top: 200, width: 240, height: 120 };
+  const row = makeEl('div');
+  row.setAttribute('role', 'menuitem');
+  row._rect = { left: 400, top: 210, width: 240, height: 32 };
+  const labelSpan = makeEl('span');
+  labelSpan.textContent = 'Custom GPT';
+  row.append(labelSpan);
+  menu.append(row);
+  document.body.append(menu);
+
+  const baseModel = {
+    id: 'm1', profileId: 'p1', profileName: 'API', model: 'gpt-x', label: 'Custom GPT',
+    contextWindow: 128000, maxOutputTokens: 8192, temperature: 0.4, topP: 0.9,
+    supportsImages: false, advancedParameters: false, reasoningEffort: 'high',
+    thinkingLevels: ['low', 'high', 'max'], supportsThinking: true,
+  };
+  const code = embedded.pillScript({
+    healthy: true, debug: false, route: 'direct', triggerUrl: '', triggerToken: '', consoleToken: 'e'.repeat(48),
+    hotkey: 'F8', icon: '', sidebar: {}, language: 'ru', models: [baseModel], lastUpstreamError: null,
+  });
+  const ctx = vm.createContext({
+    window, document, CSSStyleSheet: class { replaceSync() {} }, MutationObserver: undefined,
+    getComputedStyle: () => ({ display: 'block', flexDirection: 'row', position: 'static', fontFamily: 'Segoe UI', getPropertyValue: () => '' }),
+    console: { info: msg => commands.push(String(msg)), warn: () => {} }, setTimeout, clearTimeout, requestAnimationFrame: fn => fn(), fetch: async () => ({ ok: true }),
+    Date, Math, JSON, Object, Array, String, Number, Boolean, Map, Set, RegExp,
+  });
+  vm.runInContext(code, ctx);
+
+  const host = document.getElementById('agava-shadow-host');
+  const gear = row.querySelector('[data-agava-ui="gear"]');
+  gear.dispatch('click');
+  const popHost = document.getElementById('agava-model-popover-host');
+  assert.ok(popHost && popHost.shadowRoot, 'Popover must open on gear click');
+  const imgInput = popHost.shadowRoot.querySelector('[data-field="supportsImages"]');
+  const advInput = popHost.shadowRoot.querySelector('[data-field="advancedParameters"]');
+  const tempInput = popHost.shadowRoot.querySelector('[data-field="temperature"]');
+  const topPInput = popHost.shadowRoot.querySelector('[data-field="topP"]');
+  assert.equal(tempInput.parentElement.hidden, true);
+  assert.equal(topPInput.parentElement.hidden, true);
+
+  // Shadow DOM retargeted pointerdown inside popover must NOT close it
+  fireDoc('pointerdown', { target: popHost, path: [imgInput, popHost.shadowRoot, popHost, document.body] });
+  assert.ok(document.getElementById('agava-model-popover-host'), 'pointerdown inside Shadow DOM must not close popover');
+
+  // focusin/focusout inside popover are stopped on window capture
+  const fi = fireWin('focusin', { target: popHost, path: [imgInput, popHost.shadowRoot, popHost, document.body] });
+  assert.equal(fi.stopped, true);
+  const fo = fireWin('focusout', { target: popHost, path: [imgInput, popHost.shadowRoot, popHost, document.body] });
+  assert.equal(fo.stopped, true);
+
+  // Click checkboxes and simulate backend state refresh push + picker menu removal
+  imgInput.checked = true;
+  imgInput.dispatch('change');
+  advInput.checked = true;
+  advInput.dispatch('change');
+  assert.ok(commands.some(c => c.includes('"supportsImages":true')));
+  assert.ok(commands.some(c => c.includes('"advancedParameters":true')));
+  assert.equal(tempInput.parentElement.hidden, false);
+  assert.equal(topPInput.parentElement.hidden, false);
+
+  menu.remove(); // simulate Antigravity picker re-render / transient dismiss
+  host._agavaRefresh({
+    models: [{ ...baseModel, supportsImages: true, advancedParameters: true, contextWindow: 200000 }],
+  });
+  const stillOpen = document.getElementById('agava-model-popover-host');
+  assert.strictEqual(stillOpen, popHost, 'Popover must remain open and not be recreated after state refresh or menu re-render');
+  assert.equal(imgInput.checked, true);
+  assert.equal(advInput.checked, true);
+  assert.equal(tempInput.parentElement.hidden, false);
+  assert.equal(topPInput.parentElement.hidden, false);
+  assert.equal(popHost.shadowRoot.querySelector('[data-field="contextWindow"]').value, '200000');
+
+  // Real click outside closes popover
+  const outsideEl = makeEl('div');
+  fireDoc('pointerdown', { target: outsideEl, path: [outsideEl, document.body] });
+  assert.equal(document.getElementById('agava-model-popover-host'), null, 'Outside pointerdown must close popover');
 });

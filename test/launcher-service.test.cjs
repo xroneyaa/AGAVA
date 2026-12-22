@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { compareVersions, selectAsset, parseRelease, checkForUpdate } = require('../src/core/updater.cjs');
-const { findAntigravityExecutable, restartAntigravity } = require('../src/core/antigravity-control.cjs');
+const { findAntigravityExecutable, stopAntigravity, restartAntigravity } = require('../src/core/antigravity-control.cjs');
 const { load, parse } = require('./helpers/desktop-dom.cjs');
 
 test('update checker compares versions and selects Windows x64 portable asset from GitHub release payload', async () => {
@@ -152,4 +152,84 @@ test('launcher renderer checks installation, prepares/applies with CAUTION confi
   assert.deepEqual(calls.filter(call => call[0] === 'openFolder').map(call => call[1]), ['data', 'logs']);
   await ui.input('#language', 'en', 'change');
   assert.match(ui.find('.hint-strip strong').textContent, /inside Antigravity/);
+});
+
+test('stopAntigravity kills only Antigravity processes, waits for exit/unlock, and rejects on timeout', async () => {
+  const killed = [];
+  let runningChecks = 0;
+  let unlockChecks = 0;
+  const ok = await stopAntigravity({
+    platform: 'win32',
+    killImpl: image => { killed.push(image); return { status: 0 }; },
+    isRunningImpl: () => (++runningChecks < 2),
+    isUnlockedImpl: () => (++unlockChecks >= 2),
+    asarPath: 'C:\\Antigravity\\resources\\app.asar',
+    waitImpl: async () => {},
+    pollMs: 5,
+    timeoutMs: 2000,
+  });
+  assert.equal(ok.stopped, true);
+  assert.deepEqual(killed, ['Antigravity.exe', 'language_server.exe', 'language_server_windows_x64.exe']);
+  assert.ok(runningChecks >= 2);
+  await assert.rejects(
+    () => stopAntigravity({
+      platform: 'win32',
+      killImpl: () => ({ status: 0 }),
+      isRunningImpl: () => true,
+      waitImpl: async () => {},
+      pollMs: 0,
+      timeoutMs: 0,
+    }),
+    /Timed out waiting for Antigravity processes to close/
+  );
+});
+
+test('launcher keeps patch/re-patch/restore active while Antigravity is running and shows caution modal', async () => {
+  const calls = [];
+  const track = (method, handler) => async (...args) => { calls.push([method, ...args]); return handler ? handler(...args) : undefined; };
+  let running = true;
+  const backup = { id: 'openai-bridge-backup-0123456789abcdef', valid: true, version: '2.41.1', sourceSha256: '0123456789abcdef0123' };
+  const bridge = {
+    initial: track('initial', () => ({ installDir: 'C:\\Antigravity', version: '2.1.2', supportedVersion: '2.39.0 / 2.41.1', language: 'ru', dataDirectory: 'C:\\Data', logsDirectory: 'C:\\Data\\logs' })),
+    inspect: track('inspect', () => ({ version: '2.41.1', supported: true, verifiedVersion: true, untestedVersion: false, installed: true, canUpgrade: true, canRepatch: true, running, backupChain: [backup] })),
+    prepare: track('prepare', () => ({ version: '2.41.1', directory: 'stage', files: ['dist/languageServer.js'], sourceSha256: 'abc', stagedSha256: 'def' })),
+    apply: track('apply', () => { running = false; return { canceled: false }; }),
+    restore: track('restore', () => ({ canceled: false })),
+  };
+  const ui = await load(bridge, { uiDir: 'src/desktop' });
+  const modal = ui.find('#close-caution-modal');
+  assert.equal(modal.hidden, true);
+  assert.equal(ui.find('#prepare').disabled, false);
+  assert.equal(ui.find('#restore').disabled, false);
+  await ui.click('#prepare');
+  assert.equal(ui.find('#apply').disabled, false, 'Apply must stay active while Antigravity is running');
+
+  // Cancel on caution modal aborts apply without touching Antigravity
+  await ui.click('#apply');
+  assert.equal(modal.hidden, false, 'Caution modal must open when applying with running Antigravity');
+  await ui.click('#close-caution-cancel');
+  assert.equal(modal.hidden, true);
+  assert.equal(calls.filter(c => c[0] === 'apply').length, 0);
+
+  // Restore while running also opens caution modal; Cancel aborts restore
+  await ui.click('#restore');
+  assert.equal(modal.hidden, false);
+  await ui.click('#close-caution-cancel');
+  assert.equal(modal.hidden, true);
+  assert.equal(calls.filter(c => c[0] === 'restore').length, 0);
+
+  // Agree on caution modal proceeds with confirmCloseRunning: true
+  await ui.click('#apply');
+  assert.equal(modal.hidden, false);
+  await ui.click('#close-caution-confirm');
+  assert.equal(modal.hidden, true);
+  const applyCalls = calls.filter(c => c[0] === 'apply');
+  assert.equal(applyCalls.length, 1);
+  assert.equal(applyCalls[0][1].confirmCloseRunning, true);
+
+  // When Antigravity is closed, caution modal does NOT open and apply runs immediately
+  await ui.click('#prepare');
+  await ui.click('#apply');
+  assert.equal(modal.hidden, true);
+  assert.equal(calls.filter(c => c[0] === 'apply').length, 2);
 });

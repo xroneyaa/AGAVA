@@ -259,6 +259,30 @@ footer {
   line-height: 16px;
 }
 footer button.link { font-size: 12px; line-height: 16px; }
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.56);
+}
+.modal-backdrop[hidden] { display: none; }
+.modal-card {
+  width: min(440px, 100%);
+  padding: 16px 18px;
+  border-radius: 12px;
+  border: 1px solid var(--warning-outline);
+  background: var(--panel);
+  color: var(--foreground);
+  display: grid;
+  gap: 10px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+}
+.modal-card h3 { margin: 0; font-size: 15px; line-height: 20px; font-weight: 600; color: var(--warning-text); }
+.modal-card p { margin: 0; line-height: 1.5; color: var(--foreground); }
+.modal-actions { justify-content: flex-end; margin-top: 4px; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 @media (max-width: 759px) {
   main {

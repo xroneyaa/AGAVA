@@ -4,12 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'">
-  <title>AGAVA 2.0.3</title>
+  <title>AGAVA 2.1.2</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <header class="topbar">
-    <div class="brand"><img src="assets/icon.png" alt="" width="32" height="32"><div><strong>AGAVA</strong><span id="app-version">v2.0.3</span></div></div>
+    <div class="brand"><img src="assets/icon.png" alt="" width="32" height="32"><div><strong>AGAVA</strong><span id="app-version">v2.1.2</span></div></div>
     <div class="topbar-actions">
       <label class="inline-label"><span data-i18n="language">Interface language</span><select id="language"><option value="en" lang="en">English</option><option value="ru" lang="ru">Русский</option></select></label>
     </div>
@@ -114,6 +114,16 @@
     </section>
   </main>
   <footer><span data-i18n="launcherFooter">Service-only launcher · no live IDE access</span><button id="open-docs" class="link" type="button" data-i18n="docs">Documentation</button></footer>
+  <div id="close-caution-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="close-caution-title" hidden>
+    <div class="modal-card caution">
+      <h3 id="close-caution-title" data-i18n="closeCautionTitle">Antigravity is running</h3>
+      <p id="close-caution-body" class="small" data-i18n="closeCautionBody">To continue this operation, AGAVA will close all running Antigravity processes. Save your work before proceeding.</p>
+      <div class="button-row modal-actions">
+        <button id="close-caution-cancel" type="button" data-i18n="closeCautionCancel">Cancel</button>
+        <button id="close-caution-confirm" type="button" class="primary" data-i18n="closeCautionConfirm">Close Antigravity &amp; continue</button>
+      </div>
+    </div>
+  </div>
   <script src="i18n.js"></script>
   <script src="ui-helpers.js"></script>
   <script src="renderer.js"></script>

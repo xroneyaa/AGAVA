@@ -6,6 +6,20 @@
 
 ## English
 
+## [2.1.2] — 2026-12-22
+
+### Changed
+- Kept patch install, re-patch, and restore buttons active in the desktop launcher even while Antigravity is running (disabled only for real blockers such as invalid path, incompatible patterns, or an active operation).
+- Added a localized EN/RU caution confirmation dialog before applying or restoring while Antigravity is running: canceling leaves Antigravity untouched and aborts the operation; confirming stops only Antigravity processes, waits for exit and `app.asar` unlock, and then proceeds automatically (returning a clear error on timeout without modifying files). When Antigravity is closed, operations proceed immediately without the close-confirmation dialog.
+- Added `'2.1.1'` to `LEGACY_VERSIONS` for clean `2.1.1` → `2.1.2` `Safe Re-patch` upgrades.
+
+## [2.1.1] — 2026-12-22
+
+### Fixed
+- Removed the DOM-fallback `Max` item injector from `embedded.cjs` that erroneously added `Max` to stock model `Thinking effort` submenus (e.g. `Gemini Neon`) and to the bottom of the main model list; native catalog `Max` support for custom AGAVA models remains intact.
+- Fixed premature closing of the model settings popover when clicking checkboxes or inputs inside it: stopped `focusin`/`focusout` and interactive events cleanly, switched outside-click detection to `composedPath()` (Shadow DOM safe), stopped auto-closing on picker re-renders or transient menu dismissal, and synced refreshed `data.models` state into the open popover in place without losing focus.
+- Added `'2.1.0'` to `LEGACY_VERSIONS` for clean `2.1.0` → `2.1.1` `Safe Re-patch` upgrades.
+
 ## [2.1.0] — 2026-12-22
 
 ### Added
@@ -97,6 +111,20 @@
 ---
 
 ## Русский
+
+## [2.1.2] — 2026-12-22
+
+### Изменено
+- Кнопки установки, переустановки (`Safe Re-patch`) и восстановления в десктоп-патчере теперь остаются активными при запущенной Antigravity (отключаются только при реальных блокерах: неверном пути, несовместимых паттернах или уже выполняющейся операции).
+- Перед установкой или восстановлением при запущенной Antigravity показывается локализованное окно предупреждения (EN / RU) с подтверждением её закрытия: при отмене Antigravity не трогается и операция не запускается; при согласии штатно завершаются только процессы Antigravity с ожиданием освобождения `app.asar`, после чего операция продолжается автоматически (при таймауте выводится понятная ошибка без изменения файлов). Если Antigravity закрыта, операция выполняется сразу без лишнего окна.
+- В `LEGACY_VERSIONS` добавлена версия `'2.1.1'` для чистого `Safe Re-patch` с `2.1.1` на `2.1.2`.
+
+## [2.1.1] — 2026-12-22
+
+### Исправлено
+- Полностью удалён DOM-фолбэк инжект пункта `Max` из `embedded.cjs`, который ошибочно добавлял `Max` в подменю `Thinking effort` стоковых моделей (например `Gemini Neon`) и в самый низ общего списка моделей; нативный `Max` из каталога для кастомных моделей AGAVA сохранён и работает штатно.
+- Исправлено мгновенное закрытие поповера настроек модели после клика по чекбоксам и полям: добавлен перехват `focusin`/`focusout` и интерактивных событий, проверка клика снаружи переведена на `composedPath()` (с учётом Shadow DOM), убрано автозакрытие при перерисовке или закрытии пикера, а приходящие после сохранения обновления `data.models` синхронизируются в открытый поповер на месте без сброса фокуса.
+- В `LEGACY_VERSIONS` добавлена версия `'2.1.0'` для чистого `Safe Re-patch` с `2.1.0` на `2.1.1`.
 
 ## [2.1.0] — 2026-12-22
 
