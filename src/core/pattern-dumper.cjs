@@ -16,8 +16,10 @@ const { parseArchive, readEntry } = require('./asar.cjs');
 const archiveFs = require('./archive-fs.cjs');
 const patternsModule = require('./patterns.cjs');
 const dataDirs = require('./data-dir.cjs');
+const nativeModelsModule = require('./native-models.cjs');
 
 const MAX_ENTRY_BYTES = 16 * 1024 * 1024;
+const MAX_HUB_BYTES = 32 * 1024 * 1024;
 const MAX_CANDIDATES = 12;
 const HUB_FETCH_TIMEOUT_MS = 4000;
 
@@ -161,14 +163,23 @@ async function loadHubSource(options = {}) {
   if (typeof options.hubSourceText === 'string') {
     return { url: options.hubUrl || 'provided', text: options.hubSourceText, notes: ['Hub source provided by caller.'] };
   }
+  if (typeof options.hubFilePath === 'string' && options.hubFilePath) {
+    const filePath = path.resolve(options.hubFilePath);
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile() || stat.size > MAX_HUB_BYTES) {
+      throw new Error('Hub bundle file is invalid or exceeds size limit: ' + filePath);
+    }
+    const text = fs.readFileSync(filePath, 'utf8');
+    return { url: 'file://' + filePath, text, notes: ['Hub source read read-only from local file ' + filePath + ' (' + text.length + ' chars).'] };
+  }
   const url = findHubUrl(options);
   if (!url) return { url: null, text: null, notes: ['Hub page URL was not found; DOM anchors were checked against app.asar only.'] };
-  const html = await fetchText(url, options.hubTimeoutMs || HUB_FETCH_TIMEOUT_MS);
+  const html = await fetchText(url, options.hubTimeoutMs || HUB_FETCH_TIMEOUT_MS, 2 * 1024 * 1024);
   if (!html) return { url, text: null, notes: [`Hub page ${url} was not reachable; DOM anchors were checked against app.asar only.`] };
   const inline = String(html).replace(/<script[^>]*>[\s\S]*?<\/script>/gi, '');
   const scripts = [];
   for (const asset of hubAssetUrls(html, url)) {
-    const text = await fetchText(asset, options.hubTimeoutMs || HUB_FETCH_TIMEOUT_MS);
+    const text = await fetchText(asset, options.hubTimeoutMs || HUB_FETCH_TIMEOUT_MS, MAX_HUB_BYTES);
     if (text) scripts.push(text);
   }
   const text = [inline, ...scripts].join('\n');
@@ -217,6 +228,232 @@ function checkDomPatterns(patterns, hubText) {
   }
   return results;
 }
+
+function checkHubPatterns(patterns, hubText) {
+  if (!hubText || !Array.isArray(patterns.ui.hubPatterns) || !patterns.ui.hubPatterns.length) return [];
+  const results = [];
+  for (const pattern of patterns.ui.hubPatterns) {
+    const found = countMatches(hubText, new RegExp(pattern.regex, pattern.flags || 'g'));
+    const status = statusFor(found.count, pattern.expect);
+    const entry = { kind: 'hub', id: pattern.id, status, count: found.count, expected: pattern.expect, pattern: pattern.regex };
+    if (status !== 'ok') {
+      entry.snippet = found.firstIndex >= 0 ? candidateSnippet(hubText, found.firstIndex) : '';
+      if (!entry.snippet) {
+        const keyword = String(pattern.regex).match(/[A-Za-z][A-Za-z0-9_.-]{7,}/);
+        if (keyword) {
+          const ki = hubText.indexOf(keyword[0]);
+          if (ki >= 0) entry.snippet = candidateSnippet(hubText, ki);
+        }
+      }
+    }
+    results.push(entry);
+  }
+  return results;
+}
+
+function summarizeStatusList(list) {
+  const required = list.filter(item => item.optional !== true);
+  const optional = list.filter(item => item.optional === true);
+  return {
+    total: required.length,
+    ok: required.filter(item => item.status === 'ok').length,
+    missing: required.filter(item => item.status === 'missing').length,
+    ambiguous: required.filter(item => item.status === 'ambiguous').length,
+    optionalTotal: optional.length,
+    optionalOk: optional.filter(item => item.status === 'ok').length,
+    optionalAbsent: optional.filter(item => item.status !== 'ok').length,
+  };
+}
+
+function checkHubPatchResolvers(hubText) {
+  const out = {
+    checks: [],
+    summary: { total: 0, ok: 0, missing: 0, ambiguous: 0 },
+    resolvedSymbols: { menu: null, contextUsage: null },
+    dryRun: null,
+  };
+  if (!hubText || typeof hubText !== 'string') return out;
+
+  const modelMenuPatch = require('./patches/model-menu-patch.cjs');
+  const contextUsagePatch = require('./patches/context-usage-patch.cjs');
+  const hubPatcher = require('./hub-bundle-patcher.cjs');
+
+  function pushCheck(entry) {
+    out.checks.push(entry);
+  }
+  const ID_PAT = '[A-Za-z_$][\\w$]{0,29}';
+
+  // 1. Model menu symbol resolver + exact patch anchors
+  let menuRes = null;
+  try {
+    menuRes = modelMenuPatch.resolveMenuSymbols(hubText);
+  } catch (err) {
+    const msg = String((err && err.message) || err);
+    const snippets = [];
+    for (const lit of modelMenuPatch.MODEL_MENU_ANCHORS.semanticLiterals) {
+      const cleanLit = lit.replace(/^"|"$/g, '');
+      const idx = hubText.indexOf(cleanLit);
+      if (idx >= 0) snippets.push(candidateSnippet(hubText, idx));
+    }
+    pushCheck({
+      kind: 'hubPatch', patch: 'model-menu', id: 'resolveMenuSymbols',
+      status: 'missing', count: 0, expected: 1,
+      error: msg, snippet: snippets.join(' || ').slice(0, 700),
+    });
+  }
+  if (menuRes) {
+    const menuKeys = ['I', 'uX', 'vX', 'EOc', 'BX', 'Pl', 'Sl', 'ij', 'J', 'SM', 'WM', 'QBd', '$M', 'ZM', 'RM', 'MBd', 'zX', 'RBd', 'cy', 'wOc', 'pX', 'ReactDOM', 'pCb'];
+    out.resolvedSymbols.menu = {};
+    for (const k of menuKeys) {
+      const val = menuRes[k];
+      const ok = typeof val === 'string' && val.length > 0;
+      out.resolvedSymbols.menu[k] = ok ? val : null;
+      pushCheck({
+        kind: 'hubPatch', patch: 'model-menu', id: 'symbol:' + k,
+        status: ok ? 'ok' : 'missing', count: ok ? 1 : 0, expected: 1,
+        symbol: ok ? val : null,
+        snippet: ok ? '' : 'Identifier for ' + k + ' was not resolved from semantic literals',
+      });
+    }
+
+      const menuAnchors = [
+      { id: 'vX-full-slice', value: menuRes.vXFullSlice, required: true },
+      { id: 'wOc-full-slice', value: menuRes.wOcFullSlice, required: true },
+      { id: 'VBd-then-anchor', value: menuRes.vbdAnchor, required: true },
+      { id: 'IIFE-anchor', value: menuRes.iifeAnchor, required: true },
+      { id: 'selector-modelOptions-prepare', re: new RegExp('modelOptions:(' + ID_PAT + ')\\.modelOptions,selectedModel:\\1\\.selectedModel,', 'g'), required: false },
+      { id: 'rpc-sorts-grouped-prepare', re: new RegExp('(' + ID_PAT + ')=(' + ID_PAT + ')\\((' + ID_PAT + ')\\.modelSorts\\),(' + ID_PAT + ')=\\3\\.groupedModels\\?\\?\\3\\.userStatus\\?\\.cascadeModelConfigData\\?\\.groupedModels,', 'g'), required: false },
+      { id: 'stock-effort-side-offset', re: /side:"right",align:"start",className:"min-w-40 max-w-60"/g, required: false },
+      { id: 'XBd-hide-upgrade', re: new RegExp(ID_PAT + '=chrome\\.i18n\\.getMessage\\("8658516442183101445"\\);return\\s+' + ID_PAT + '\\|\\|' + ID_PAT + '\\|\\|' + ID_PAT + '\\|\\|' + ID_PAT + '\\|\\|' + ID_PAT + '\\?', 'g'), required: true },
+    ];
+    for (const item of menuAnchors) {
+      let count = 0;
+      let firstIndex = -1;
+      if (item.value) {
+        count = hubText.split(item.value).length - 1;
+        firstIndex = hubText.indexOf(item.value);
+      } else {
+        const m = countMatches(hubText, item.re);
+        count = m.count;
+        firstIndex = m.firstIndex;
+      }
+      pushCheck({
+        kind: 'hubPatch', patch: 'model-menu', id: 'anchor:' + item.id,
+        status: statusFor(count, 1), count, expected: 1,
+        optional: !item.required,
+        snippet: firstIndex >= 0 ? candidateSnippet(hubText, firstIndex) : '',
+      });
+    }
+
+    const condAnchorRe = new RegExp('chrome\\.i18n\\.getMessage\\("8658516442183101445"\\);return\\s+(' + ID_PAT + ')\\|\\|(' + ID_PAT + ')\\|\\|(' + ID_PAT + ')\\|\\|(' + ID_PAT + ')\\|\\|(' + ID_PAT + ')\\?', 'g');
+    const condM = condAnchorRe.exec(hubText);
+    if (condM) {
+      const condPat = condM.slice(1, 6).map(escapeRe).join('\\|\\|');
+      const orchFooterRe = new RegExp(
+        'return ' + condPat + '\\?(' + ID_PAT + ')\\.createElement\\("div",\\{className:"flex flex-col shrink-0"\\},\\(' + condPat + '\\)&&\\1\\.createElement\\(' + escapeRe(menuRes.WM) + ',null\\),\\1\\.createElement\\("div",\\{className:"flex flex-col gap-0\\.5"\\},' + escapeRe(condM[1]) + ','
+      );
+      const f = countMatches(hubText, orchFooterRe);
+      pushCheck({
+        kind: 'hubPatch', patch: 'model-menu', id: 'anchor:XBd-orchestrator-footer',
+        status: statusFor(f.count, 1), count: f.count, expected: 1,
+        snippet: f.firstIndex >= 0 ? candidateSnippet(hubText, f.firstIndex) : '',
+      });
+    } else {
+      pushCheck({
+        kind: 'hubPatch', patch: 'model-menu', id: 'anchor:XBd-orchestrator-footer',
+        status: 'missing', count: 0, expected: 1,
+        snippet: 'XBd footer condition anchor missing',
+      });
+    }
+  }
+
+  // 2. Context usage symbol resolver + anchors
+  let ctxRes = null;
+  try {
+    ctxRes = contextUsagePatch.resolveContextUsageSymbols(hubText);
+  } catch (err) {
+    const msg = String((err && err.message) || err);
+    const snippets = [];
+    for (const lit of contextUsagePatch.CONTEXT_USAGE_ANCHORS.semanticLiterals) {
+      const idx = hubText.indexOf(lit);
+      if (idx >= 0) snippets.push(candidateSnippet(hubText, idx));
+    }
+    pushCheck({
+      kind: 'hubPatch', patch: 'context-usage', id: 'resolveContextUsageSymbols',
+      status: 'missing', count: 0, expected: 1,
+      error: msg, snippet: snippets.join(' || ').slice(0, 700),
+    });
+  }
+  if (ctxRes) {
+    const ctxKeys = ['I', 'summaryComp', 'quotaComp', 'popoverFn', 'usageHookFn', 'getConvStore', 'useConvSelector', 'formatTokens', 'normalizeQuotaScope', 'quotaApi', 'formatQuotaWindow', 'useModelSelector', 'modelEnum'];
+    out.resolvedSymbols.contextUsage = {};
+    for (const k of ctxKeys) {
+      const val = ctxRes[k];
+      const ok = typeof val === 'string' && val.length > 0;
+      out.resolvedSymbols.contextUsage[k] = ok ? val : null;
+      pushCheck({
+        kind: 'hubPatch', patch: 'context-usage', id: 'symbol:' + k,
+        status: ok ? 'ok' : 'missing', count: ok ? 1 : 0, expected: 1,
+        symbol: ok ? val : null,
+        snippet: ok ? '' : 'Identifier for ' + k + ' was not resolved',
+      });
+    }
+    const vuRe = new RegExp('("data-testid":"model-selector-view-usage"[\\s\\S]{0,400}?)(' + escapeRe(ctxRes.I) + ')\\.createElement\\((' + '[A-Za-z_$][\\w$]{0,29}' + '),\\{side:"right",align:"start",className:"w-80 max-h-80"\\},\\2\\.createElement\\(([A-Za-z_$][\\w$]{0,29}),\\{upgrade:([A-Za-z_$][\\w$]{0,29})\\}\\)\\)', 'g');
+    const vu = countMatches(hubText, vuRe);
+    pushCheck({
+      kind: 'hubPatch', patch: 'context-usage', id: 'anchor:view-usage-extended',
+      status: statusFor(vu.count, 1), count: vu.count, expected: 1, optional: true,
+      snippet: vu.firstIndex >= 0 ? candidateSnippet(hubText, vu.firstIndex) : '',
+    });
+    const popScroll = countMatches(hubText, /className:"w-80 !p-0",scrollable:!0,"data-testid":"context-usage-popover"/g);
+    pushCheck({
+      kind: 'hubPatch', patch: 'context-usage', id: 'anchor:popover-scrollable-clamp',
+      status: statusFor(popScroll.count, 1), count: popScroll.count, expected: 1, optional: true,
+      snippet: popScroll.firstIndex >= 0 ? candidateSnippet(hubText, popScroll.firstIndex) : '',
+    });
+    const delCascade = countMatches(hubText, new RegExp('deleteCascadeTrajectory:async\\s+' + ID_PAT + '=>' + ID_PAT + '\\(async\\s+' + ID_PAT + '=>\\{', 'g'));
+    pushCheck({
+      kind: 'hubPatch', patch: 'context-usage', id: 'anchor:delete-cascade-trajectory',
+      status: statusFor(delCascade.count, 1), count: delCascade.count, expected: 1, optional: true,
+      snippet: delCascade.firstIndex >= 0 ? candidateSnippet(hubText, delCascade.firstIndex) : '',
+    });
+    const qgFilter = countMatches(hubText, new RegExp('(' + ID_PAT + ')=\\1\\?\\.filter\\((' + ID_PAT + ')=>\\2\\.buckets&&\\2\\.buckets\\.length>0\\|\\|!!\\2\\.description\\?\\.trim\\(\\)\\)\\?\\?\\[\\];', 'g'));
+    pushCheck({
+      kind: 'hubPatch', patch: 'context-usage', id: 'anchor:quota-groups-filter',
+      status: statusFor(qgFilter.count, 1), count: qgFilter.count, expected: 1, optional: true,
+      snippet: qgFilter.firstIndex >= 0 ? candidateSnippet(hubText, qgFilter.firstIndex) : '',
+    });
+    const pi = countMatches(hubText, new RegExp(escapeRe(ctxRes.popoverInnerTarget), 'g'));
+    pushCheck({
+      kind: 'hubPatch', patch: 'context-usage', id: 'anchor:popover-inner-target',
+      status: statusFor(pi.count, 1), count: pi.count, expected: 1,
+      snippet: pi.firstIndex >= 0 ? candidateSnippet(hubText, pi.firstIndex) : '',
+    });
+  }
+
+  // 3. Full dry-run through patchHubMainJsDetailed (includes vm.Script + independent fail-safe verification)
+  try {
+    const dry = hubPatcher.patchHubMainJsDetailed(hubText);
+    const st = dry && dry.patchStatus ? dry.patchStatus : { menu: 'fallback', contextUsage: 'fallback', reason: 'no-status' };
+    const bothActive = st.menu === 'active' && st.contextUsage === 'active';
+    out.dryRun = {
+      menu: st.menu,
+      contextUsage: st.contextUsage,
+      reason: st.reason || null,
+      syntaxValid: bothActive && dry.code.length > hubText.length,
+    };
+  } catch (err) {
+    out.dryRun = { menu: 'fallback', contextUsage: 'fallback', reason: String((err && err.message) || err), syntaxValid: false };
+  }
+
+  out.summary = summarizeStatusList(out.checks);
+  return out;
+}
+
+function escapeRe(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 
 function scanCandidates(patterns, entries, hubText) {
   const results = [];
@@ -345,12 +582,35 @@ async function dumpPatterns(options = {}) {
   const models = modelsFromTexts(modelScan.texts);
   const hub = await loadHubSource(options);
   const checks = [...checkAnchors(patterns, entries), ...checkDomPatterns(patterns, hub.text)];
+  const hubChecks = checkHubPatterns(patterns, hub.text);
+  const hubPatchRes = checkHubPatchResolvers(hub.text);
+  const hubPatchChecks = hubPatchRes.checks;
+  const hubPatchSummary = hubPatchRes.summary;
   const candidates = scanCandidates(patterns, entries, hub.text);
+  const cachePath = options.nativeModelsCachePath || path.join(dataDirs.runtimeDir(), 'native-models-cache.json');
+  const cachedNative = nativeModelsModule.loadNativeModelCache(cachePath);
+  const mainJsNative = nativeModelsModule.extractNativeModelsFromMainJs(hub.text || '');
+  const nativeModels = nativeModelsModule.mergeNativeCatalog({
+    liveModels: cachedNative?.models || [],
+    cachedModels: mainJsNative,
+    fallbackModels: [],
+  });
+  const nativeModelsSummary = {
+    count: nativeModels.length,
+    source: cachedNative?.models?.length ? (cachedNative.source || 'cache') : (mainJsNative.length ? 'main-js' : 'none'),
+    antigravityVersion: cachedNative?.antigravityVersion || version || null,
+  };
   const summary = {
     total: checks.length,
     ok: checks.filter(item => item.status === 'ok').length,
     missing: checks.filter(item => item.status === 'missing').length,
     ambiguous: checks.filter(item => item.status === 'ambiguous').length,
+  };
+  const hubSummary = {
+    total: hubChecks.length,
+    ok: hubChecks.filter(item => item.status === 'ok').length,
+    missing: hubChecks.filter(item => item.status === 'missing').length,
+    ambiguous: hubChecks.filter(item => item.status === 'ambiguous').length,
   };
   const generatedAt = new Date();
   const stamp = formatStamp(generatedAt);
@@ -374,20 +634,87 @@ async function dumpPatterns(options = {}) {
     notes: hub.notes,
     summary,
     checks,
+    hubSummary,
+    hubChecks,
+    hubPatchSummary,
+    hubPatchChecks,
+    hubPatchDryRun: hubPatchRes.dryRun,
+    resolvedSymbols: hubPatchRes.resolvedSymbols,
     candidates,
     models,
     modelSourceFiles: modelScan.files.length,
+    nativeModels,
+    nativeModelsSummary,
     draftPath,
     draftFileName: draftName,
   };
   const draft = buildDraft(patterns, checks, version);
+  if (hubPatchChecks.length) {
+    draft.generatedFor.hubPatchSummary = hubPatchSummary;
+    draft.generatedFor.hubPatchDryRun = hubPatchRes.dryRun;
+  }
   fs.writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
   fs.writeFileSync(draftPath, JSON.stringify(draft, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
   return {
     reportPath, draftPath, reportFileName: reportName, draftFileName: draftName,
-    antigravityVersion: version, archivePath, summary, checks, candidates, notes: hub.notes,
+    antigravityVersion: version, archivePath, summary, checks, hubSummary, hubChecks, hubPatchSummary, hubPatchChecks, hubPatchDryRun: hubPatchRes.dryRun, resolvedSymbols: hubPatchRes.resolvedSymbols, candidates, notes: hub.notes,
     patternsVersion: patterns.version, schemaVersion: patterns.schemaVersion, models, modelSourceFiles: modelScan.files.length,
+    nativeModels, nativeModelsSummary,
   };
+}
+
+async function dumpHubBundle(sourceOrOptions, maybeOptions) {
+  const options = (sourceOrOptions && typeof sourceOrOptions === 'object')
+    ? sourceOrOptions
+    : Object.assign({}, maybeOptions || {}, typeof sourceOrOptions === 'string' ? { hubFilePath: sourceOrOptions } : {});
+  let text = options.hubSourceText;
+  let sourceLabel = options.hubFilePath ? path.resolve(options.hubFilePath) : 'provided-hub-source';
+  if (typeof text !== 'string') {
+    if (!options.hubFilePath) throw new Error('hubFilePath or hubSourceText is required for dumpHubBundle.');
+    sourceLabel = path.resolve(options.hubFilePath);
+    const stat = fs.statSync(sourceLabel);
+    if (!stat.isFile() || stat.size > MAX_HUB_BYTES) throw new Error('Hub bundle file not found or exceeds size limit: ' + sourceLabel);
+    text = fs.readFileSync(sourceLabel, 'utf8');
+  }
+  const patternsSource = options.patterns || patternsModule.loadEmbeddedPatterns();
+  const patterns = patternsModule.validatePatternsDocument(patternsSource);
+  const hubChecks = checkHubPatterns(patterns, text);
+  const hubSummary = summarizeStatusList(hubChecks);
+  const patchRes = checkHubPatchResolvers(text);
+  const models = modelsFromTexts([text]);
+  const mainJsNative = nativeModelsModule.extractNativeModelsFromMainJs(text);
+  const ok = hubSummary.missing === 0 && hubSummary.ambiguous === 0 &&
+    patchRes.summary.missing === 0 && patchRes.summary.ambiguous === 0 &&
+    Boolean(patchRes.dryRun && patchRes.dryRun.syntaxValid);
+  const result = {
+    ok,
+    mode: 'hub-only',
+    readOnly: true,
+    source: sourceLabel,
+    hubSha256: crypto.createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex'),
+    hubChars: text.length,
+    patternsVersion: patterns.version,
+    schemaVersion: patterns.schemaVersion,
+    hubSummary,
+    hubChecks,
+    hubPatchSummary: patchRes.summary,
+    hubPatchChecks: patchRes.checks,
+    hubPatchDryRun: patchRes.dryRun,
+    resolvedSymbols: patchRes.resolvedSymbols,
+    candidates: scanCandidates(patterns, { readText: () => null }, text),
+    modelsCount: models.length,
+    nativeModelsCount: mainJsNative.length,
+  };
+  if (options.writeFiles === true) {
+    const directory = options.dumpsDir || dataDirs.dumpsDir();
+    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const name = 'hub-patterns-report-' + formatStamp() + '.json';
+    const reportPath = path.join(directory, name);
+    fs.writeFileSync(reportPath, JSON.stringify(result, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+    result.reportPath = reportPath;
+    result.reportFileName = name;
+  }
+  return result;
 }
 
 function parseCliArgs(argv) {
@@ -398,6 +725,9 @@ function parseCliArgs(argv) {
     else if (arg === '--app-asar' && argv[i + 1]) { result.archivePath = argv[++i]; }
     else if (arg === '--dumps' && argv[i + 1]) { result.dumpsDir = argv[++i]; }
     else if (arg === '--hub-url' && argv[i + 1]) { result.hubUrl = argv[++i]; }
+    else if (arg === '--hub-file' && argv[i + 1]) { result.hubFilePath = argv[++i]; }
+    else if (arg === '--hub-only') { result.hubOnly = true; }
+    else if (arg === '--write-report') { result.writeReport = true; }
     else if (arg === '--patterns' && argv[i + 1]) { result.patternsFile = argv[++i]; }
     else if (arg === '--json') { result.json = true; }
   }
@@ -408,8 +738,24 @@ if (require.main === module) {
   (async () => {
     try {
       const args = parseCliArgs(process.argv.slice(2));
-      const options = { installDir: args.installDir, archivePath: args.archivePath, dumpsDir: args.dumpsDir, hubUrl: args.hubUrl };
+      const options = { installDir: args.installDir, archivePath: args.archivePath, dumpsDir: args.dumpsDir, hubUrl: args.hubUrl, hubFilePath: args.hubFilePath };
       if (args.patternsFile) options.patterns = JSON.parse(fs.readFileSync(args.patternsFile, 'utf8'));
+      if (args.hubOnly) {
+        const hubRes = await dumpHubBundle(Object.assign({}, options, { writeFiles: Boolean(args.writeReport) }));
+        if (args.json) console.log(JSON.stringify(hubRes, null, 2));
+        else {
+          console.log('Hub bundle audit (' + hubRes.source + ')');
+          console.log('hubPatterns: ok=' + hubRes.hubSummary.ok + '/' + hubRes.hubSummary.total + ' missing=' + hubRes.hubSummary.missing + ' ambiguous=' + hubRes.hubSummary.ambiguous);
+          console.log('hubPatchResolvers: ok=' + hubRes.hubPatchSummary.ok + '/' + hubRes.hubPatchSummary.total + ' missing=' + hubRes.hubPatchSummary.missing + ' ambiguous=' + hubRes.hubPatchSummary.ambiguous);
+          console.log('dryRun: menu=' + (hubRes.hubPatchDryRun && hubRes.hubPatchDryRun.menu) + ' contextUsage=' + (hubRes.hubPatchDryRun && hubRes.hubPatchDryRun.contextUsage) + ' syntaxValid=' + (hubRes.hubPatchDryRun && hubRes.hubPatchDryRun.syntaxValid));
+          for (const c of hubRes.hubChecks.concat(hubRes.hubPatchChecks)) {
+            if (c.status !== 'ok') console.log('  [BROKEN] ' + c.id + ' (' + c.count + '/' + c.expected + ') ' + (c.error || '') + '\n    snippet: ' + (c.snippet || ''));
+          }
+          console.log('Overall: ' + (hubRes.ok ? '100% OK' : 'ISSUES FOUND'));
+        }
+        if (!hubRes.ok) process.exitCode = 1;
+        return;
+      }
       const result = await dumpPatterns(options);
       if (args.json) console.log(JSON.stringify(result, null, 2));
       else {
@@ -417,6 +763,21 @@ if (require.main === module) {
         console.log(`Archive: ${result.archivePath}`);
         console.log(`Summary: ok=${result.summary.ok} missing=${result.summary.missing} ambiguous=${result.summary.ambiguous} (total ${result.summary.total})`);
         for (const check of result.checks) console.log(`  [${check.status}] ${check.kind}:${check.id} (${check.count}/${check.expected})${check.file ? ` ${check.file}` : ''}`);
+        if (result.hubSummary && result.hubSummary.total) {
+          console.log(`Hub patterns: ok=${result.hubSummary.ok} missing=${result.hubSummary.missing} ambiguous=${result.hubSummary.ambiguous} (total ${result.hubSummary.total})`);
+        }
+        if (result.hubPatchSummary && result.hubPatchSummary.total) {
+          console.log(`Hub patch resolvers: ok=${result.hubPatchSummary.ok} missing=${result.hubPatchSummary.missing} ambiguous=${result.hubPatchSummary.ambiguous} (total ${result.hubPatchSummary.total}); dryRun menu=${result.hubPatchDryRun?.menu} contextUsage=${result.hubPatchDryRun?.contextUsage}`);
+          for (const c of result.hubPatchChecks.filter(item => item.status !== 'ok')) {
+            console.log(`  [BROKEN] ${c.id} (${c.count}/${c.expected}) ${c.error || ''} snippet=${c.snippet || ''}`);
+          }
+        }
+        if (result.nativeModels && result.nativeModels.length) {
+          console.log(`Native models (${result.nativeModels.length}, source=${result.nativeModelsSummary?.source || 'unknown'}):`);
+          for (const nm of result.nativeModels) {
+            console.log(`  - ${nm.id} (${nm.label}) provider=${nm.provider} ctx=${nm.contextWindow} efforts=[${(nm.thinkingLevels || []).join(',')}]`);
+          }
+        }
         console.log(`Report: ${result.reportPath}`);
         console.log(`Draft:  ${result.draftPath}`);
       }
@@ -438,6 +799,9 @@ module.exports = {
   loadHubSource,
   checkAnchors,
   checkDomPatterns,
+  checkHubPatterns,
+  checkHubPatchResolvers,
+  dumpHubBundle,
   scanCandidates,
   countMatches,
   statusFor,

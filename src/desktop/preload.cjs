@@ -20,6 +20,7 @@ const api = {
     return () => ipcRenderer.removeListener('bridge:theme-updated', handler);
   },
   setLanguage: language => invoke('bridge:set-language', language),
+  setAutoCloseAndRestart: value => invoke('bridge:set-auto-close-restart', value),
   chooseInstall: () => invoke('bridge:choose-install'),
   inspect: directory => invoke('bridge:inspect', directory),
   prepare: (directory, options) => invoke('bridge:prepare', directory, options),
@@ -29,6 +30,7 @@ const api = {
   checkUpdate: () => invoke('bridge:check-update'),
   openExternalSafe: url => invoke('bridge:open-external', url),
   openFolder: key => invoke('bridge:open-folder', key),
+  clearChatMetrics: () => invoke('bridge:clear-chat-metrics'),
   resetProxySettings: () => invoke('bridge:reset-proxy-settings'),
   patternsStatus: () => invoke('bridge:patterns-status'),
   setPatternSource: source => invoke('bridge:patterns-set-source', source),

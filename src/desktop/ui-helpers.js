@@ -7,7 +7,7 @@
   else root.BridgeUI = Object.freeze(api);
 })(typeof globalThis === 'object' ? globalThis : this, () => {
   const MODEL_FIELDS = Object.freeze(['model', 'label', 'contextWindow', 'maxOutputTokens', 'reasoningEffort',
-    'tokenParameter', 'supportsImages', 'supportsThinking', 'thinkingLevels', 'advancedParameters', 'enabled', 'parameterMode', 'temperature', 'topP', 'presetId', 'earlyCompaction', 'compactionPercent']);
+    'tokenParameter', 'supportsImages', 'supportsThinking', 'thinkingLevels', 'advancedParameters', 'enabled', 'parameterMode', 'temperature', 'topP', 'presetId', 'earlyCompaction', 'compactionPercent', 'detectedContextWindow']);
   const GENERIC_MODEL = Object.freeze({ model: '', label: '', contextWindow: 32768, maxOutputTokens: 4096,
     reasoningEffort: '', tokenParameter: 'auto', supportsImages: false, supportsThinking: false, thinkingLevels: Object.freeze([]), advancedParameters: false, enabled: true, parameterMode: 'auto', earlyCompaction: false, compactionPercent: 80 });
   const THINKING_LEVEL_ORDER = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']);
@@ -317,9 +317,15 @@
       if (typeof id !== 'string' || !id.trim() || id.length > 500 || /[\x00-\x1f\x7f]/.test(id) || seen.has(id)) continue;
       seen.add(id);
       const model = { id };
-      for (const key of ['contextWindow', 'maxOutputTokens']) {
-        if (Number.isSafeInteger(item?.[key]) && item[key] > 0) model[key] = item[key];
-      }
+      const obj = item && typeof item === 'object' ? item : {};
+      const cwCandidates = [obj.contextWindow, obj.context_length, obj.max_model_len, obj.context_window, obj.max_context_length, obj.max_context_tokens, obj.max_input_tokens, obj.input_token_limit, obj.top_provider?.context_length, obj.limits?.context_window, obj.meta?.context_length];
+      const moCandidates = [obj.maxOutputTokens, obj.max_output_tokens, obj.max_completion_tokens, obj.output_token_limit, obj.top_provider?.max_completion_tokens];
+      const cw = cwCandidates.find(v => Number.isSafeInteger(v) && v >= 4096 && v <= 10000000);
+      const mo = moCandidates.find(v => Number.isSafeInteger(v) && v >= 256 && v <= 5000000);
+      if (cw) model.contextWindow = cw;
+      else if (Number.isSafeInteger(obj.contextWindow) && obj.contextWindow > 0 && obj.contextWindow < 4096) model.contextWindow = obj.contextWindow;
+      if (mo) model.maxOutputTokens = mo;
+      else if (Number.isSafeInteger(obj.maxOutputTokens) && obj.maxOutputTokens > 0 && obj.maxOutputTokens < 256) model.maxOutputTokens = obj.maxOutputTokens;
       result.push(model);
       if (result.length >= 10000) break;
     }
@@ -356,8 +362,9 @@
       const percent = model.compactionPercent ?? 80;
       if (!Number.isInteger(percent) || percent < 50 || percent > 95) errors.push('compactionPercentInvalid');
       if (!String(model.model || '').trim() || model.model.length > 300 || /[\x00-\x1f\x7f]/.test(model.model)) errors.push('modelRequired');
-      if (!Number.isSafeInteger(model.contextWindow) || model.contextWindow < 4096 || model.contextWindow > 4000000 ||
+      if (!Number.isSafeInteger(model.contextWindow) || model.contextWindow < 4096 || model.contextWindow > 10000000 ||
           !Number.isSafeInteger(model.maxOutputTokens) || model.maxOutputTokens < 256 || model.maxOutputTokens > Math.floor(model.contextWindow / 2)) errors.push('tokensInvalid');
+      if (model.detectedContextWindow !== undefined && (!Number.isSafeInteger(model.detectedContextWindow) || model.detectedContextWindow < 4096 || model.detectedContextWindow > 10000000)) errors.push('tokensInvalid');
       for (const [key, max] of [['temperature', 2], ['topP', 1]]) {
         if (model[key] !== undefined && (typeof model[key] !== 'number' || !Number.isFinite(model[key]) || model[key] < 0 || model[key] > max)) errors.push('samplingInvalid');
       }

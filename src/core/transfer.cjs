@@ -56,6 +56,7 @@ function projectModel(input) {
     model: safeText(input.model, 'Model ID', 300),
     label: input.label === undefined ? undefined : safeText(input.label, 'Model label', 120),
     contextWindow: input.contextWindow,
+    ...(input.detectedContextWindow !== undefined ? { detectedContextWindow: input.detectedContextWindow } : {}),
     maxOutputTokens: input.maxOutputTokens,
     earlyCompaction: input.earlyCompaction,
     compactionPercent: input.compactionPercent,
@@ -70,6 +71,10 @@ function projectModel(input) {
     thinkingLevels: input.thinkingLevels,
     advancedParameters: input.advancedParameters,
     enabled: input.enabled,
+    enabledInSelector: input.enabledInSelector,
+    allowAsOrchestrator: input.allowAsOrchestrator,
+    allowAsExecutor: input.allowAsExecutor,
+    roles: input.roles !== undefined ? input.roles : input.nativeRoles,
   };
   const { id, slot, ...model } = validateModel(candidate, undefined, undefined);
   return model;

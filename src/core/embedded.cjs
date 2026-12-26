@@ -1024,6 +1024,7 @@ function pickerModelsPayload() {
           profileName: String(profile.name || ''),
           model: String(model.model || ''),
           label: String(model.label || model.model || ''),
+          icon: (model.icon && model.icon !== 'auto') ? model.icon : (profile.icon || 'auto'),
           contextWindow: Number(model.contextWindow) || 128000,
           maxOutputTokens: Number(model.maxOutputTokens) || 8192,
           temperature: model.temperature === undefined || model.temperature === null || model.temperature === '' ? '' : Number(model.temperature),
@@ -1079,6 +1080,7 @@ function handlePickerCommand(raw) {
       if (Object.prototype.hasOwnProperty.call(changes, 'topP')) {
         patch.topP = changes.topP === '' || changes.topP === null ? undefined : changes.topP;
       }
+      if (Object.prototype.hasOwnProperty.call(changes, 'icon')) patch.icon = changes.icon;
       const nextModels = profile.models.map(item => item.id === modelId ? { ...item, ...patch } : item);
       const updated = store.save({
         id: profile.id,
@@ -1086,6 +1088,7 @@ function handlePickerCommand(raw) {
         name: profile.name,
         baseUrl: profile.baseUrl,
         apiMode: profile.apiMode,
+        icon: profile.icon,
         enabled: profile.enabled,
         timeoutMs: profile.timeoutMs,
         spoofOpenCode: profile.spoofOpenCode,
@@ -1110,10 +1113,31 @@ function handlePickerCommand(raw) {
   return { ok: false, error: 'unknown_command' };
 }
 
+function chatMetricsDirPath() {
+  return require('./data-dir.cjs').chatStatsDir();
+}
+
+function chatMetricsSummary() {
+  const dir = chatMetricsDirPath();
+  let count = 0;
+  let size = 0;
+  try {
+    for (const name of fs.readdirSync(dir)) {
+      if (typeof name !== 'string' || !name.endsWith('.json') || name.startsWith('_') || name.startsWith('.')) continue;
+      try {
+        const st = fs.statSync(path.join(dir, name));
+        if (st.isFile()) { count += 1; size += st.size; }
+      } catch { /* ignore */ }
+    }
+  } catch { /* missing directory */ }
+  return { chatMetricsDirectory: dir, chatMetricsCount: count, chatMetricsSize: size };
+}
+
 function debugStatusPayload() {
   const settings = readGlobalSettings();
   const info = logger().fileList();
   return {
+    ...chatMetricsSummary(),
     debugLogging: settings.debugLogging === true,
     logsDirectory: logsDir(),
     logsSize: info.reduce((sum, item) => sum + item.size, 0),
@@ -1153,13 +1177,15 @@ function registerIpcHandlers() {
     profiles: store().list(),
     secureStorage: store().secureAvailable(),
     version: RUNTIME_VERSION,
-    language: loadUiPreferences().language === 'en' ? 'en' : 'ru',
+    language: getLanguage(),
     overlay: runtimeContext?.window?.overlay === true,
     overlayState: runtimeContext?.window?.getOverlayState?.() || null,
     runtimeVersion: RUNTIME_VERSION,
     systemPrompt: store().readSystemPrompt(),
     googleSystemPrompt: readGoogleSystemPromptSettings(localDir),
     bypass: routingBypass(),
+    orchestrator: store().readOrchestrator(),
+    stockCatalogModels: (() => { try { return require('./router.cjs').getStockCatalogModels(); } catch { return []; } })(),
     providerPresets: providerPresets(),
     customPresets: presets().list(),
     installDir: runtimeContext?.installDir || '',
@@ -1177,6 +1203,12 @@ function registerIpcHandlers() {
   handle('agava:duplicate', (id, revision) => { const result = store().duplicate(id, revision); updatePillState(); return result; });
   handle('agava:set-models-enabled', (id, models, enabled, revision) => { const result = store().setModelsEnabled(id, models, enabled, revision); updatePillState(); return result; });
   handle('agava:model-defaults', (id, mode) => modelDefaults(id, mode));
+  handle('agava:set-model-flags', (profileId, modelId, flags) => {
+    const result = store().setModelFlags(profileId, modelId, flags);
+    sendRuntimeEvent({ type: 'profiles-changed', profiles: result });
+    updatePillState();
+    return result;
+  });
   handle('agava:apply-model-preset', (id, model, mode) => applyModelPreset(id, model, mode));
   handle('agava:list-models', async id => {
     const rawProfile = store().read().profiles.find(item => item.id === id);
@@ -1225,7 +1257,14 @@ function registerIpcHandlers() {
       if (response.statusCode < 200 || response.statusCode >= 300) throw new Error(`Model listing returned HTTP ${response.statusCode}.`);
       let data; try { data = JSON.parse(chunks.toString('utf8')); } catch { throw new Error('Provider returned invalid model JSON.'); }
       if (!Array.isArray(data.data)) throw new Error('Provider did not return an OpenAI-compatible models list.');
-      return { models: data.data.map(item => typeof item?.id === 'string' ? { id: item.id } : null).filter(Boolean).sort((a, b) => a.id.localeCompare(b.id)), latencyMs: Date.now() - started, statusCode: response.statusCode };
+      return { models: data.data.map(item => {
+        if (typeof item?.id !== 'string') return null;
+        const cwCandidates = [item.context_length, item.max_model_len, item.context_window, item.max_context_length, item.max_context_tokens, item.max_input_tokens, item.input_token_limit, item.contextWindow, item.top_provider?.context_length, item.limits?.context_window, item.meta?.context_length];
+        const moCandidates = [item.max_output_tokens, item.max_completion_tokens, item.output_token_limit, item.maxOutputTokens, item.top_provider?.max_completion_tokens];
+        const cw = cwCandidates.find(v => Number.isSafeInteger(v) && v >= 4096 && v <= 10000000);
+        const mo = moCandidates.find(v => Number.isSafeInteger(v) && v >= 256 && v <= 5000000);
+        return { id: item.id, ...(cw ? { contextWindow: cw } : {}), ...(mo ? { maxOutputTokens: mo } : {}) };
+      }).filter(Boolean).sort((a, b) => a.id.localeCompare(b.id)), latencyMs: Date.now() - started, statusCode: response.statusCode };
     } finally {
       if (temporaryRelay && typeof runtimeContext?.relayManager?.stop === 'function') await runtimeContext.relayManager.stop(id).catch(() => {});
     }
@@ -1306,7 +1345,12 @@ function registerIpcHandlers() {
 
   handle('agava:set-language', value => {
     if (!['ru', 'en'].includes(value)) throw new Error('Unsupported language.');
-    saveUiPreferences({ language: value });
+    saveUiPreferences({ language: value, languageExplicit: true });
+    try {
+      const managerPrefFile = path.join(CONFIG_DIR, 'manager-preferences.json');
+      const cur = JSON.parse(fs.readFileSync(managerPrefFile, 'utf8')) || {};
+      atomicWrite(managerPrefFile, JSON.stringify({ ...cur, language: value }, null, 2));
+    } catch { /* Desktop launcher preferences optional. */ }
     updatePillState();
     return value;
   });
@@ -1317,6 +1361,47 @@ function registerIpcHandlers() {
   handle('agava:google-system-prompt-save', input => {
     const normalized = writeGoogleSystemPromptSettings(localDir, input);
     return { ...normalized, captureSystemPrompt: normalized.capture };
+  });
+
+  handle('agava:orchestrator-get', () => store().readOrchestrator());
+  handle('agava:orchestrator-save', input => {
+    const prev = store().readOrchestrator();
+    const saved = store().saveOrchestrator(input);
+    if (prev.hubPatchEnabled !== saved.hubPatchEnabled) {
+      try {
+        const patcher = require('./hub-bundle-patcher.cjs');
+        if (patcher && typeof patcher.clearDiskCache === 'function') patcher.clearDiskCache(path.join(runtimeDirPath(), 'hub-bundle-cache'));
+      } catch { /* ignore */ }
+    }
+    sendRuntimeEvent({ type: 'orchestrator-changed', orchestrator: saved });
+    updatePillState();
+    return saved;
+  });
+
+  const emptyRouteTelemetrySnapshot = () => ({
+    entries: [], configuredOrchestrator: '', configuredExecutor: '',
+    orchestratorLabels: { orchestrator: 'Gemini Neon', executor: '' }, patchStatus: null,
+    hubMode: 'direct', selectedModelId: '', orchestratorEfforts: { orchestrator: 'High', executor: '' },
+    orchestratorProviders: { orchestrator: 'Google Native', executor: '' },
+    roleCounts: { orchestrator: 0, executor: 0, direct: 0 },
+  });
+  handle('agava:route-telemetry', (_event, limit) => {
+    try {
+      const controller = ensureContext().routerController;
+      if (controller && typeof controller.getRouteTelemetry === 'function') return controller.getRouteTelemetry(limit);
+      return require('./router.cjs').getRouteTelemetrySnapshot(limit);
+    } catch {
+      return emptyRouteTelemetrySnapshot();
+    }
+  });
+  handle('agava:route-telemetry-clear', () => {
+    try {
+      const routerModule = require('./router.cjs');
+      routerModule.clearRouteTelemetry();
+      return routerModule.getRouteTelemetrySnapshot();
+    } catch {
+      return emptyRouteTelemetrySnapshot();
+    }
   });
 
   handle('agava:bypass-get', () => routingBypass());
@@ -1355,6 +1440,7 @@ function registerIpcHandlers() {
   handle('agava:open-support', () => shell.openExternal('https://antigravity.google/support'));
   handle('agava:open-folder', key => {
     const folder = key === 'logs' ? logsDir() : key === 'config' || key === 'data' ? agavaDir() : key === 'backups' ? backupsDir()
+      : key === 'chat-stats' || key === 'chat-metrics' ? chatMetricsDirPath()
       : key === 'runtime' ? runtimeDirPath() : key === 'dumps' ? dumpsDirPath() : null;
     if (!folder) throw new Error('Unknown application folder.');
     try { fs.mkdirSync(folder, { recursive: true, mode: 0o700 }); } catch { /* ignore */ }
@@ -1371,6 +1457,36 @@ function registerIpcHandlers() {
   handle('agava:open-docs', () => shell.openExternal('https://github.com/xroneyaa/AGAVA#readme'));
 
   handle('agava:debug-status', () => debugStatusPayload());
+  handle('agava:ui-settings-get', () => {
+    const s = store().readGlobalSettings();
+    return {
+      hideUpgradeBanner: s.hideUpgradeBanner === true,
+      hideClaudeQuota: s.hideClaudeQuota === true,
+      showChatGoogleLimits: s.showChatGoogleLimits !== false,
+      routeHistoryLimit: s.routeHistoryLimit === 'all' ? 'all' : (Number(s.routeHistoryLimit) === 100 ? 100 : 25),
+    };
+  });
+  handle('agava:ui-settings-save', input => {
+    const cur = store().readGlobalSettings();
+    const patch = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+    const next = { ...cur };
+    if (Object.prototype.hasOwnProperty.call(patch, 'hideUpgradeBanner')) next.hideUpgradeBanner = patch.hideUpgradeBanner === true;
+    if (Object.prototype.hasOwnProperty.call(patch, 'hideClaudeQuota')) next.hideClaudeQuota = patch.hideClaudeQuota === true;
+    if (Object.prototype.hasOwnProperty.call(patch, 'showChatGoogleLimits')) next.showChatGoogleLimits = patch.showChatGoogleLimits !== false;
+    if (Object.prototype.hasOwnProperty.call(patch, 'routeHistoryLimit')) {
+      const rl = patch.routeHistoryLimit === 'all' || patch.routeHistoryLimit === '\u221e' ? 'all' : Number(patch.routeHistoryLimit);
+      if (rl === 25 || rl === 100 || rl === 'all') next.routeHistoryLimit = rl;
+    }
+    const saved = store().saveGlobalSettings(next);
+    const payload = {
+      hideUpgradeBanner: saved.hideUpgradeBanner === true,
+      hideClaudeQuota: saved.hideClaudeQuota === true,
+      showChatGoogleLimits: saved.showChatGoogleLimits !== false,
+      routeHistoryLimit: saved.routeHistoryLimit === 'all' ? 'all' : (Number(saved.routeHistoryLimit) === 100 ? 100 : 25),
+    };
+    sendRuntimeEvent({ type: 'ui-settings-changed', ...payload });
+    return payload;
+  });
   handle('agava:set-debug-logging', enabled => {
     if (typeof enabled !== 'boolean') throw new Error('Debug logging must be a boolean.');
     store().saveDebugLogging(enabled);
@@ -1383,6 +1499,11 @@ function registerIpcHandlers() {
     const cleared = logger().clear();
     if (!cleared) throw new Error('Logs could not be cleared.');
     logger().info('logs_cleared', { module: 'runtime' });
+    return debugStatusPayload();
+  });
+  handle('agava:clear-chat-metrics', () => {
+    require('./router.cjs').clearAllChatStats();
+    logger().info('chat_metrics_cleared', { module: 'runtime' });
     return debugStatusPayload();
   });
 
@@ -1901,12 +2022,27 @@ function pillScript(payload) {
       const popHost = document.createElement('div');
       popHost.id = POPOVER_HOST_ID;
       popHost.setAttribute('data-agava-ui', 'popover');
+      popHost.setAttribute('role', 'dialog');
+      popHost.setAttribute('aria-modal', 'false');
+      popHost.setAttribute('data-agava-popover', '1');
+      // Prevent Base UI outside-press / blur-idle guards in Antigravity from dismissing parent picker.
+      popHost.setAttribute('data-window-controls', '');
       popHost.style.cssText = 'all: initial; position: fixed; z-index: 2147483640; left: 0; top: 0;';
       const popShadow = popHost.attachShadow({ mode: 'open' });
+      let stockRadius = '12px';
+      try {
+        const stockMenu = document.querySelector('[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]');
+        const stockTarget = stockMenu && stockMenu.firstElementChild && getComputedStyle(stockMenu.firstElementChild).borderRadius !== '0px' ? stockMenu.firstElementChild : stockMenu;
+        if (stockTarget) {
+          const cs = getComputedStyle(stockTarget);
+          if (cs && cs.borderRadius && cs.borderRadius !== '0px') stockRadius = cs.borderRadius;
+        }
+      } catch (_) {}
+      const ctrlRadius = '8px';
       const popSheet = new CSSStyleSheet();
       popSheet.replaceSync(
         ':host{all:initial}*{box-sizing:border-box}' +
-        '.pop{width:268px;max-width:calc(100vw - 16px);max-height:calc(100vh - 16px);overflow:auto;padding:10px 12px;border-radius:8px;border:1px solid ' + theme.border + ';background:' + theme.bg + ';color:' + theme.fg + ';font:12px/1.4 ' + theme.font + ';box-shadow:0 10px 30px rgba(0,0,0,0.42);}' +
+        '.pop{width:268px;max-width:calc(100vw - 16px);max-height:calc(100vh - 16px);overflow:auto;padding:10px 12px;border-radius:' + stockRadius + ';border:1px solid ' + theme.border + ';background:' + theme.bg + ';color:' + theme.fg + ';font:12px/1.4 ' + theme.font + ';box-shadow:0 10px 30px rgba(0,0,0,0.42);}' +
         '.hdr{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid ' + theme.border + ';}' +
         '.title{font-weight:600;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}' +
         '.close{border:0;background:transparent;color:' + theme.muted + ';cursor:pointer;font-size:15px;line-height:1;padding:2px 5px;border-radius:4px;}' +
@@ -1914,7 +2050,7 @@ function pillScript(payload) {
         '.fld{display:flex;flex-direction:column;gap:3px;margin-bottom:8px;}' +
         '.fld[hidden]{display:none;}' +
         '.fld label{font-size:11px;color:' + theme.muted + ';}' +
-        '.fld input{width:100%;height:26px;padding:2px 7px;border-radius:5px;border:1px solid ' + theme.border + ';background:' + theme.inputBg + ';color:' + theme.fg + ';font:12px/1.2 ' + theme.font + ';outline:none;}' +
+        '.fld input{width:100%;height:26px;padding:2px 7px;border-radius:' + ctrlRadius + ';border:1px solid ' + theme.border + ';background:' + theme.inputBg + ';color:' + theme.fg + ';font:12px/1.2 ' + theme.font + ';outline:none;}' +
         '.fld input:focus{border-color:' + theme.accent + ';}' +
         '.chk{display:flex;align-items:center;gap:8px;margin:7px 0;font-size:11.5px;color:' + theme.fg + ';cursor:pointer;user-select:none;line-height:1.35;}' +
         '.chk-ctrl{position:relative;display:inline-flex;align-items:center;justify-content:center;width:30px;height:17px;flex:0 0 30px;}' +
@@ -1957,8 +2093,8 @@ function pillScript(payload) {
           errNode.hidden = true; errNode.textContent = '';
           const cw = Number(currentValues.contextWindow);
           const mo = Number(currentValues.maxOutputTokens);
-          if (!Number.isSafeInteger(cw) || cw < 4096 || cw > 4000000) {
-            errNode.textContent = tr('Context window: 4096–4000000', 'Окно контекста: 4096–4000000'); errNode.hidden = false; return;
+          if (!Number.isSafeInteger(cw) || cw < 4096 || cw > 10000000) {
+            errNode.textContent = tr('Context window: 4096–10000000', 'Окно контекста: 4096–10000000'); errNode.hidden = false; return;
           }
           if (!Number.isSafeInteger(mo) || mo < 256 || mo > Math.floor(cw / 2)) {
             errNode.textContent = tr('Max output: 256 to half of context', 'Макс. ответ: от 256 до половины контекста'); errNode.hidden = false; return;
@@ -1996,11 +2132,23 @@ function pillScript(payload) {
           currentValues[key] = raw === '' ? '' : Number(raw);
           sendUpdate({ [key]: currentValues[key] }, true);
         });
+        inp.addEventListener('keydown', ev => {
+          if (ev.key === 'Escape') { ev.preventDefault(); stopAll(ev); closePopover(); return; }
+          if (ev.key === 'Enter') {
+            ev.preventDefault();
+            stopAll(ev);
+            const raw = inp.value.trim();
+            currentValues[key] = raw === '' ? '' : Number(raw);
+            sendUpdate({ [key]: currentValues[key] }, true);
+            return;
+          }
+          stopAll(ev);
+        });
         wrap.append(lbl, inp);
         return wrap;
       };
-      const cwField = makeNumField(tr('Context window (tokens)', 'Окно контекста (токены)'), 'contextWindow', { min: 4096, max: 4000000, step: 1 });
-      const moField = makeNumField(tr('Max output tokens', 'Максимум токенов ответа'), 'maxOutputTokens', { min: 256, max: 2000000, step: 1 });
+      const cwField = makeNumField(tr('Context window (tokens)', 'Окно контекста (токены)'), 'contextWindow', { min: 4096, max: 10000000, step: 1 });
+      const moField = makeNumField(tr('Max output tokens', 'Максимум токенов ответа'), 'maxOutputTokens', { min: 256, max: 5000000, step: 1 });
       const tempField = makeNumField(tr('Temperature (optional)', 'Температура (необязательно)'), 'temperature', { min: 0, max: 2, step: 'any', placeholder: '0–2' });
       const topPField = makeNumField(tr('Top P (optional)', 'Top P (необязательно)'), 'topP', { min: 0, max: 1, step: 'any', placeholder: '0–1' });
       tempField.hidden = !currentValues.advancedParameters;
@@ -2027,7 +2175,7 @@ function pillScript(payload) {
         topPField.hidden = !show;
       });
       box.append(cwField, moField, tempField, topPField, imgCheck, advCheck, errNode);
-      for (const evt of ['mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click', 'dblclick', 'keydown', 'keyup', 'keypress', 'input', 'change', 'wheel', 'focusin', 'focusout']) {
+      for (const evt of ['mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click', 'dblclick', 'keydown', 'keyup', 'keypress', 'input', 'beforeinput', 'change', 'wheel', 'focusin', 'focusout']) {
         popHost.addEventListener(evt, ev => {
           if (evt === 'keydown' && ev.key === 'Escape') { ev.preventDefault(); stopAll(ev); closePopover(); return; }
           stopAll(ev);
@@ -2161,6 +2309,13 @@ function pillScript(payload) {
       row.insertBefore(btn, row.firstChild);
     };
     const syncModelGearIcons = () => {
+      if (data.hubPatchEnabled !== false && (document.querySelectorAll('[data-agava-native-menu-root]').length > 0)) {
+        for (const g of document.querySelectorAll('[data-agava-ui="gear"]')) {
+          try { g.remove(); } catch (_) {}
+        }
+        if (activePopover) closePopover();
+        return;
+      }
       const models = Array.isArray(data.models) ? data.models : [];
       if (!models.length) {
         if (activePopover) closePopover();
@@ -2174,8 +2329,15 @@ function pillScript(payload) {
         if (!visibleRect(rect)) continue;
         const rows = menu.querySelectorAll(rowSelector);
         for (const row of rows) {
-          if (row.getAttribute && row.getAttribute('data-agava-ui')) continue;
-          if (row.closest && row.closest('[data-agava-ui]')) continue;
+          if (row.getAttribute && (row.getAttribute('data-agava-ui') || row.getAttribute('data-agava-role-item'))) continue;
+          if (row.closest && row.closest('[data-agava-ui], [data-testid="agava-orchestrator-submenu"], [data-agava-role-item], [data-agava-native-menu-root]')) continue;
+          const nativeBtn = row.querySelector && (row.querySelector('[data-testid="agava-model-icon-settings-btn"]') || row.querySelector('[data-agava-orchestrator-icon]'));
+          if (nativeBtn) {
+            for (const stray of row.querySelectorAll('[data-agava-ui="gear"]')) {
+              try { stray.remove(); } catch (_) {}
+            }
+            continue;
+          }
           const rr = row.getBoundingClientRect();
           if (!visibleRect(rr)) continue;
           const matched = matchModelForRow(row, sortedModels);
@@ -2307,8 +2469,28 @@ function pillScript(payload) {
       try { syncModelGearIcons(); } catch (_) {}
       try { syncUpstreamErrorBanner(); } catch (_) {}
     };
+    const isRelatedTargetInsidePopover = ev => {
+      if (!activePopover || !ev || !ev.relatedTarget) return false;
+      const rt = ev.relatedTarget;
+      return rt === activePopover.host ||
+        (activePopover.host && activePopover.host.contains && activePopover.host.contains(rt)) ||
+        (activePopover.shadow && activePopover.shadow.contains && activePopover.shadow.contains(rt));
+    };
     if (typeof window.addEventListener === 'function') {
       for (const evt of ['focusin', 'focusout']) {
+        window.addEventListener(evt, ev => {
+          if (activePopover && (isEventInsidePopover(ev) || isRelatedTargetInsidePopover(ev))) stopAll(ev);
+        }, true);
+      }
+      for (const evt of ['keydown', 'keyup', 'keypress']) {
+        window.addEventListener(evt, ev => {
+          if (!activePopover || !isEventInsidePopover(ev)) return;
+          if (evt === 'keydown' && ev.key === 'Escape') { ev.preventDefault(); stopAll(ev); closePopover(); return; }
+          // Stop capture-phase listeners (menu typeahead / dismiss) without blocking native input editing.
+          stopAll(ev);
+        }, true);
+      }
+      for (const evt of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
         window.addEventListener(evt, ev => {
           if (activePopover && isEventInsidePopover(ev)) stopAll(ev);
         }, true);
@@ -2318,10 +2500,11 @@ function pillScript(payload) {
       document.addEventListener('pointerdown', ev => {
         if (!activePopover) return;
         if (isEventInsidePopover(ev)) return;
+        if (activePopover.anchorBtn && ev.target && activePopover.anchorBtn.contains && activePopover.anchorBtn.contains(ev.target)) return;
         closePopover();
       }, true);
       document.addEventListener('keydown', ev => {
-        if (ev.key === 'Escape' && activePopover) closePopover();
+        if (ev.key === 'Escape' && activePopover) { ev.preventDefault(); stopAll(ev); closePopover(); }
       }, true);
     }
     let pending = false;
@@ -2370,7 +2553,8 @@ function updatePillState() {
     route: (() => { try { return routingSummary().mode; } catch { return 'direct'; } })(),
     triggerUrl: ctx.triggerUrl || '', triggerToken: ctx.triggerToken || '', consoleToken: ctx.triggerConsoleToken || '',
     hotkey: getHotkeyPreference(), icon: PILL_ICON_DATA_URI, sidebar: sidebarConfig,
-    language: loadUiPreferences().language === 'en' ? 'en' : 'ru',
+    language: getLanguage(),
+    hubPatchEnabled: (() => { try { return store().readOrchestrator().hubPatchEnabled !== false; } catch { return true; } })(),
     models: pickerModelsPayload(),
     lastUpstreamError: getLastUpstreamError() };
   const targets = new Set();
@@ -2635,6 +2819,16 @@ function buildRuntimeContext(options = {}) {
   return ctx;
 }
 
+function getLanguage() {
+  const prefs = loadUiPreferences() || {};
+  if (prefs.languageExplicit === true && (prefs.language === 'ru' || prefs.language === 'en')) return prefs.language;
+  try {
+    const mgr = JSON.parse(fs.readFileSync(path.join(CONFIG_DIR, 'manager-preferences.json'), 'utf8'));
+    if (mgr && (mgr.language === 'ru' || mgr.language === 'en')) return mgr.language;
+  } catch { /* fall back to runtime-ui-preferences */ }
+  return prefs.language === 'en' ? 'en' : 'ru';
+}
+
 function createLoopbackTriggerToken() {
   return crypto.randomBytes(24).toString('hex');
 }
@@ -2643,7 +2837,7 @@ module.exports = {
   RUNTIME_VERSION, PILL_WORLD_ID, HOTKEY_KEYS, DEFAULT_HOTKEY, HOTKEY_OFF,
   agavaDir, logsDir, backupsDir, runtimeDirPath, dumpsDirPath,
   readRuntimeBypass, routingBypass, routingSummary, configStore, integrateProfileStore,
-  loadUiPreferences, saveUiPreferences, readGlobalSettings, debugStatusPayload,
+  loadUiPreferences, saveUiPreferences, getLanguage, readGlobalSettings, debugStatusPayload,
   createEmbeddedWindow, getEmbeddedWindow, showEmbeddedWindow, hideEmbeddedWindow, toggleEmbeddedWindow, isVisible,
   registerIpcHandlers, attachWindowGuards, attachShortcuts, attachHost, attachHostContents, detachHost, updatePillState,
   attachInputListener, isHotkeyInput, isEscapeInput, normalizeHotkey, getHotkeyPreference, setHotkeyPreference, hotkeyStatusPayload,

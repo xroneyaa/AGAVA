@@ -4,7 +4,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { logsDir, ensureDataDirs } = require('./data-dir.cjs');
-const { readGlobalSettingsConfig } = require('./config.cjs');
 const { redactProxyUrl } = require('./net-proxy.cjs');
 
 const MAX_LOG_BYTES = 50 * 1024 * 1024;
@@ -150,7 +149,7 @@ class AgavaLogger {
   }
 
   isDebugEnabled() {
-    try { return readGlobalSettingsConfig(this.settingsDirectory || undefined).debugLogging === true; } catch { return false; }
+    try { return require('./config.cjs').readGlobalSettingsConfig(this.settingsDirectory || undefined).debugLogging === true; } catch { return false; }
   }
 
   write(entry, knownSecrets = [], { debug = false } = {}) {

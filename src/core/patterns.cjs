@@ -215,6 +215,7 @@ function validatePatternsDocument(input) {
   const fallbackMarginPx = sidebar.fallbackMarginPx === undefined ? 8 : sidebar.fallbackMarginPx;
   if (!Number.isFinite(fallbackMarginPx) || fallbackMarginPx < 0 || fallbackMarginPx > 32) fail('patterns.ui.sidebar.fallbackMarginPx must be between 0 and 32.');
   const domPatterns = validateDomPatterns(ui.domPatterns, 'patterns.ui.domPatterns');
+  const hubPatternsUi = ui.hubPatterns === undefined ? [] : validateDomPatterns(ui.hubPatterns, 'patterns.ui.hubPatterns');
   const candidateSignals = validateCandidateSignals(ui.candidateSignals, 'patterns.ui.candidateSignals');
 
   return {
@@ -234,6 +235,7 @@ function validatePatternsDocument(input) {
         settingsI18nKey, settingsSelector, wslRowClassHint, buttonTestId, fallbackHeightPx, fallbackMarginPx,
       },
       domPatterns,
+      ...(hubPatternsUi.length ? { hubPatterns: hubPatternsUi } : {}),
       candidateSignals,
     },
   };

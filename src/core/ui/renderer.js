@@ -15,10 +15,14 @@
     integrationAutoUpdate: false, watchdogEvent: null,
     googlePrompt: { enabled: false, mode: 'replace', preset: 'opencode', text: '', preserveIdeBase: true, captureSystemPrompt: false },
     bypass: { proxyEnabled: false, proxyMode: 'custom', proxyUrl: '', injectChildProxyEnv: false, strictProxyNoFallback: false },
+    orchestrator: { enabled: false, executorSlot: '', executorModelId: '', reasoningEffort: '', orchestratorEffort: '', executorEffort: '', routeLogEnabled: true, stripReasoningContent: true, injectFetchConfigRoles: true },
+    stockCatalogModels: [],
+    uiSettings: { hideUpgradeBanner: false },
     systemPrompt: { enabled: false, mode: 'replace', preset: 'opencode', text: '', preserveIdeBase: true },
     debugStatus: null, status: null, embedded: false,
     hotkey: { hotkey: 'F8', hotkeyEnabled: true, defaultHotkey: 'F8', allowedHotkeys: ['F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11'], registered: false, registeredAccelerator: null, focused: false, error: null },
   };
+  let openModelAccessRole = null;
   const t = (key, values) => I.t(state.language, key, values);
   const available = name => typeof window.bridge?.[name] === 'function';
   const call = (name, ...args) => {
@@ -195,7 +199,7 @@
     const close = () => { if (overlay.active && overlay.open && available('closeWindow')) void call('closeWindow').catch(() => {}); };
     backdrop.addEventListener('click',close);
     document.addEventListener('keydown',event => {
-      if (event.key === 'Escape' && overlay.active && !$('#profile-dialog')?.open) { event.preventDefault(); close(); }
+      if (event.key === 'Escape' && !openModelAccessRole && overlay.active && !$('#profile-dialog')?.open) { event.preventDefault(); close(); }
     });
     const clampOffset = (dx, dy, baseLeft, baseTop, width, height) => {
       const minDx = -baseLeft;
@@ -507,10 +511,17 @@
     const warning = $('#status-debug-warning'); if (warning) warning.hidden = !debugOn;
     const logsPath = $('#status-logs-path'); if (logsPath) logsPath.textContent = status.logsDirectory || '—';
     const logsSize = $('#status-logs-size');
-    if (logsSize) {
-      const bytes = Number(status.logsSize) || 0;
-      logsSize.textContent = bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-    }
+    const formatSize = value => {
+      const bytes = Number(value) || 0;
+      return bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+    };
+    if (logsSize) logsSize.textContent = formatSize(status.logsSize);
+    const cmPath = $('#status-chat-metrics-path');
+    if (cmPath) cmPath.textContent = status.chatMetricsDirectory || (status.dataDirectory ? status.dataDirectory + '/chat-stats' : '—');
+    const cmCount = $('#status-chat-metrics-count');
+    if (cmCount) cmCount.textContent = String(Math.max(0, Number(status.chatMetricsCount) || 0));
+    const cmSize = $('#status-chat-metrics-size');
+    if (cmSize) cmSize.textContent = formatSize(status.chatMetricsSize);
   }
   async function refreshStatus() {
     if (available('status')) {
@@ -668,6 +679,7 @@
     $('#dialog-title').textContent = t(state.editing ? 'editProvider' : 'addProvider');
     updateDraftStatus(); updateKeyHelp(); renderPresetOptions(); updateModelHeadings();
     renderNotice(); renderFormError(); renderProfiles();
+    try { if (routeVisualizerHandle && typeof routeVisualizerHandle.setLanguage === 'function') routeVisualizerHandle.setLanguage(state.language); } catch { /* optional */ }
     fillPresetOptions($('#system-prompt-preset-select'), { includeInherit: true });
     fillPresetOptions($('#google-prompt-preset'), { includeCustom: true });
     fillPresetOptions($('#google-prompt-default-preset'), { includeCustom: false });
@@ -677,8 +689,9 @@
     if (!initial) {
       renderDiagnosticSelectors(); renderReport(); renderInspection(); renderPlan(); renderRelays();
       renderCompatibility(); renderLogin(); renderSmartPreview(); renderWatchdog(); renderBackupChain();
-      renderBypass(); renderStatus();
+      renderBypass(); renderStatus(); renderOrchestrator();
     }
+    if (window.AgavaSelect && typeof window.AgavaSelect.sync === 'function') window.AgavaSelect.sync(document);
   }
   function changeLanguage(value) {
     if (!['ru', 'en'].includes(value) || state.busy) return;
@@ -690,21 +703,50 @@
       catch { notify('languageSaveFailed', undefined, true); }
     });
   }
+  let routeVisualizerHandle = null;
+  function mountRouteVisualizer() {
+    const host = $('#route-visualizer-host');
+    if (!host || !window.AgavaRouteVisualizer || typeof window.AgavaRouteVisualizer.mount !== 'function') return;
+    if (routeVisualizerHandle) return;
+    try {
+      const uiS = state.uiSettings || {};
+      routeVisualizerHandle = window.AgavaRouteVisualizer.mount(host, {
+        bridge: window.bridge,
+        getLanguage: () => state.language || 'ru',
+        initialLimit: uiS.routeHistoryLimit || 25,
+        onLimitChange: limit => {
+          state.uiSettings = { ...(state.uiSettings || {}), routeHistoryLimit: limit };
+          if (available('saveUiSettings')) {
+            void Promise.resolve(call('saveUiSettings', { routeHistoryLimit: limit })).catch(() => {});
+          }
+        },
+      });
+    } catch { routeVisualizerHandle = null; }
+  }
+  function unmountRouteVisualizer() {
+    if (!routeVisualizerHandle) return;
+    try { routeVisualizerHandle.destroy(); } catch { /* optional */ }
+    routeVisualizerHandle = null;
+  }
   function selectPage(page, focus = false) {
     if ($('#profile-dialog')?.open) return;
+    if (openModelAccessRole && page !== 'orchestrator') closeModelAccessDropdown(false);
     for (const nav of $$('.nav')) {
       nav.classList.toggle('active', nav.dataset.page === page);
       if (nav.dataset.page === page) nav.setAttribute('aria-current', 'page'); else nav.removeAttribute('aria-current');
     }
-    for (const name of ['providers', 'diagnostics', 'bypass', 'integration', 'system-prompt', 'status']) {
+    for (const name of ['providers', 'diagnostics', 'bypass', 'orchestrator', 'visual', 'route', 'integration', 'system-prompt', 'status']) {
       const node = $("#" + name + "-page");
       if (node) node.hidden = page !== name;
     }
+    if (page === 'route') mountRouteVisualizer(); else unmountRouteVisualizer();
     if (focus) {
       const title = $("#" + page + "-title"); if (title) { title.tabIndex = -1; title.focus(); }
     }
     if (page === 'status') void refreshStatus();
     if (page === 'bypass') void refreshStatus();
+    if (page === 'orchestrator') renderOrchestrator();
+    if (page === 'visual') renderVisual();
   }
   function setupTabs(selector, panels, onSelect) {
     const tabs = $$(selector);
@@ -758,10 +800,30 @@
       if (field) field.hidden = !show;
     }
   }
+  function populateIconSelect(selectEl, currentVal) {
+    if (!selectEl) return;
+    const mi = window.AgavaModelIcons;
+    const presets = (mi && mi.ICON_PRESETS) || { auto: { label: 'Auto' } };
+    const prev = currentVal || selectEl.value || 'auto';
+    const opts = Object.keys(presets).map(id => {
+      const o = document.createElement('option');
+      o.value = id;
+      o.setAttribute('data-icon', id);
+      o.textContent = id === 'auto' ? t('iconAutoLabel') : (presets[id].label || id);
+      return o;
+    });
+    selectEl.replaceChildren(...opts);
+    const ids = opts.map(o => o.value);
+    selectEl.value = ids.includes(prev) ? prev : 'auto';
+    if (window.AgavaSelect && typeof window.AgavaSelect.enhance === 'function') window.AgavaSelect.enhance(selectEl);
+    if (window.AgavaSelect && typeof window.AgavaSelect.sync === 'function') window.AgavaSelect.sync(selectEl);
+  }
   function writeModel(row, input) {
     const model = H.modelValues(input);
+    populateIconSelect(row.querySelector('.model-icon'), (input && input.icon) || model.icon || 'auto');
     row.dataset.id = model.id || '';
     row.dataset.presetId = model.presetId || '';
+    row.dataset.detectedContextWindow = input && input.detectedContextWindow ? String(input.detectedContextWindow) : '';
     row._legacyCompaction = { earlyCompaction: model.earlyCompaction, compactionPercent: model.compactionPercent };
     for (const [selector, key] of [['.model-id', 'model'], ['.model-label', 'label'], ['.context-window', 'contextWindow'],
       ['.output-tokens', 'maxOutputTokens'], ['.reasoning-effort', 'reasoningEffort'], ['.token-parameter', 'tokenParameter'],
@@ -778,10 +840,55 @@
     }
     row.querySelector('.model-enabled').checked = model.enabled !== false;
     row.querySelector('.model-preset').value = model.presetId || '';
+    const projected = H.modelInput(model);
+    const enabledInSelector = row.querySelector('.model-enabled-in-selector');
+    const allowOrch = row.querySelector('.model-allow-orchestrator');
+    const allowExec = row.querySelector('.model-allow-executor');
+    if (enabledInSelector) enabledInSelector.checked = projected.enabledInSelector;
+    if (allowOrch) allowOrch.checked = projected.allowAsOrchestrator;
+    if (allowExec) allowExec.checked = projected.allowAsExecutor;
+    syncContextPresets(row);
+  }
+  function formatTokensShort(n) {
+    const num = Number(n) || 0;
+    if (num <= 0) return '';
+    if (num % 1000000 === 0) return `${num / 1000000}M`;
+    if (num >= 1000000) return `${(num / 1000000).toFixed(1).replace(/\.0$/, '')}M`;
+    if (num % 1000 === 0) return `${num / 1000}k`;
+    return `${Math.round(num / 1000)}k`;
+  }
+  function syncContextPresets(row) {
+    if (!row) return;
+    const cw = Number(row.querySelector('.context-window')?.value) || 0;
+    const det = Number(row.dataset.detectedContextWindow) || 0;
+    for (const btn of $$('.context-preset-btn', row)) {
+      const preset = btn.getAttribute('data-context-preset');
+      if (preset === 'max') {
+        btn.hidden = !(det >= 4096);
+        btn.setAttribute('aria-pressed', det >= 4096 && cw === det ? 'true' : 'false');
+      } else {
+        btn.setAttribute('aria-pressed', cw === Number(preset) ? 'true' : 'false');
+      }
+    }
+    const hint = row.querySelector('.detected-context-hint');
+    if (hint) {
+      if (det >= 4096) {
+        hint.hidden = false;
+        hint.textContent = t('detectedContextHint', { short: formatTokensShort(det), raw: det.toLocaleString('en-US') });
+      } else {
+        hint.hidden = true;
+        hint.textContent = '';
+      }
+    }
   }
   function readModel(row) {
     const thinkingLevels = $$('.thinking-level', row).filter(checkbox => checkbox.checked).map(checkbox => checkbox.value);
     const advancedParameters = Boolean(row.querySelector('.advanced-parameters')?.checked);
+    const allowOrchNode = row.querySelector('.model-allow-orchestrator');
+    const allowExecNode = row.querySelector('.model-allow-executor');
+    const allowAsOrchestrator = allowOrchNode ? Boolean(allowOrchNode.checked) : true;
+    const allowAsExecutor = allowExecNode ? Boolean(allowExecNode.checked) : true;
+    const enabledInSelector = row.querySelector('.model-enabled-in-selector') ? row.querySelector('.model-enabled-in-selector').checked : true;
     return {
       id: row.dataset.id || undefined, model: row.querySelector('.model-id').value.trim(), label: row.querySelector('.model-label').value.trim(),
       contextWindow: row.querySelector('.context-window').value.trim() === '' ? undefined : Number(row.querySelector('.context-window').value),
@@ -793,8 +900,14 @@
       thinkingLevels,
       supportsThinking: thinkingLevels.length >= 2,
       temperature: H.optionalNumber(row.querySelector('.temperature').value, 0, 2), topP: H.optionalNumber(row.querySelector('.top-p').value, 0, 1),
+      icon: row.querySelector('.model-icon') ? row.querySelector('.model-icon').value : 'auto',
       supportsImages: row.querySelector('.supports-images').checked, enabled: row.querySelector('.model-enabled').checked,
       presetId: row.dataset.presetId || undefined,
+      ...(row.dataset.detectedContextWindow ? { detectedContextWindow: Number(row.dataset.detectedContextWindow) } : {}),
+      enabledInSelector,
+      allowAsOrchestrator,
+      allowAsExecutor,
+      roles: ['chat', ...(allowAsExecutor ? ['executor'] : []), ...(allowAsOrchestrator ? ['orchestrator'] : [])],
     };
   }
   function addModel(model = {}, existing = false) {
@@ -806,12 +919,40 @@
     for (const checkbox of $$('.thinking-level', row)) {
       checkbox.addEventListener('change', () => markDirty());
     }
+    for (const selector of ['.model-enabled-in-selector', '.model-allow-orchestrator', '.model-allow-executor']) {
+      const control = row.querySelector(selector);
+      if (control) control.addEventListener('change', () => markDirty());
+    }
     row.querySelector('.remove-model').addEventListener('click', () => {
       if (state.busy) return;
       if ($$('.model-form').length < 2) { showFormError(['atLeastOneModel']); return; }
       if (!window.confirm(t('removeModelConfirm'))) return;
       row.remove(); updateModelHeadings(); markDirty();
     });
+    for (const btn of $$('.context-preset-btn', row)) {
+      btn.addEventListener('click', ev => {
+        ev.preventDefault();
+        if (state.busy) return;
+        const preset = btn.getAttribute('data-context-preset');
+        const det = Number(row.dataset.detectedContextWindow) || 0;
+        const val = preset === 'max' ? (det >= 4096 ? det : 0) : Number(preset);
+        if (!val) return;
+        const cwInput = row.querySelector('.context-window');
+        const moInput = row.querySelector('.output-tokens');
+        if (cwInput) cwInput.value = String(val);
+        if (moInput) {
+          const mo = Number(moInput.value);
+          if (Number.isFinite(mo) && mo > Math.floor(val / 2)) moInput.value = String(Math.floor(val / 2));
+        }
+        syncContextPresets(row);
+        markDirty();
+      });
+    }
+    const cwInput = row.querySelector('.context-window');
+    if (cwInput) {
+      cwInput.addEventListener('input', () => syncContextPresets(row));
+      cwInput.addEventListener('change', () => syncContextPresets(row));
+    }
     row.querySelector('.autofill-model').addEventListener('click', () => void action(async () => {
       const id = row.querySelector('.model-id').value.trim();
       if (!id) { showFormError(['chooseModelId']); return; }
@@ -841,6 +982,7 @@
       notify('appliedModelMode');
     }, true));
     $('#model-fields').append(row);
+    if (window.AgavaSelect && typeof window.AgavaSelect.enhance === 'function') window.AgavaSelect.enhance(row);
     updateModelHeadings(); renderModelNote(row); refreshControls(); lockControls();
     return row;
   }
@@ -849,6 +991,7 @@
     $('#provider-name').value = profile.name || '';
     $('#base-url').value = profile.baseUrl || '';
     $('#api-mode').value = profile.apiMode || 'chat';
+    populateIconSelect($('#profile-icon'), profile.icon || 'auto');
     $('#timeout').value = (profile.timeoutMs ?? 180000) / 1000;
     $('#profile-enabled').checked = profile.enabled !== false;
     $('#opencode-profile').checked = profile.spoofOpenCode === true;
@@ -895,6 +1038,7 @@
     const draft = {
       id: state.editing?.id, revision: state.editing?.revision,
       name: $('#provider-name').value.trim(), baseUrl: $('#base-url').value.trim(), apiMode: $('#api-mode').value,
+      icon: $('#profile-icon') ? $('#profile-icon').value : 'auto',
       enabled: $('#profile-enabled').checked, timeoutMs: Math.round(Number($('#timeout').value) * 1000),
       spoofOpenCode: $('#opencode-profile').checked,
       models: $$('.model-form').map(readModel),
@@ -1429,6 +1573,15 @@
     state.status = { ...(state.status || {}), ...state.debugStatus };
     renderStatus(); notify('logsCleared');
   }));
+  if ($('#open-chat-metrics')) $('#open-chat-metrics').addEventListener('click', () => void action(() => call('openFolder', 'chat-stats')));
+  if ($('#clear-chat-metrics')) $('#clear-chat-metrics').addEventListener('click', () => void action(async () => {
+    if (!window.confirm(t('clearChatMetrics') + '?')) return;
+    if (!available('clearChatMetrics')) { notify('unavailable', undefined, true); return; }
+    const res = await call('clearChatMetrics');
+    state.debugStatus = { ...(state.debugStatus || state.status || {}), ...(res || {}), chatMetricsCount: 0, chatMetricsSize: 0 };
+    state.status = { ...(state.status || {}), ...state.debugStatus };
+    renderStatus(); notify('chatMetricsCleared');
+  }));
   for (const id of ['restart-antigravity-status', 'restart-antigravity-bypass']) {
     const node = $(`#${id}`);
     if (node) node.addEventListener('click', () => void action(async () => {
@@ -1502,7 +1655,14 @@
     if (!id) return;
     if ($$('.model-form').some(row => row.querySelector('.model-id').value.trim() === id)) { showFormError(['alreadyModel']); return; }
     const suggestion = available('modelDefaults') ? await call('modelDefaults', id, $('#api-mode').value) : null;
-    const row = addModel({ ...H.modelValues(suggestion?.values), model: id, label: id });
+    const discovered = state.discovery.find(item => item.id === id);
+    const initModel = { ...H.modelValues(suggestion?.values), model: id, label: id };
+    if (discovered && discovered.contextWindow >= 4096 && discovered.contextWindow <= 10000000) {
+      initModel.contextWindow = discovered.contextWindow;
+      initModel.detectedContextWindow = discovered.contextWindow;
+      if (discovered.maxOutputTokens >= 256) initModel.maxOutputTokens = Math.min(discovered.maxOutputTokens, Math.floor(discovered.contextWindow / 2));
+    }
+    const row = addModel(initModel);
     row._suggestion = suggestion; renderModelNote(row); markDirty();
   }, true));
   $('#smart-setup').addEventListener('click', () => void action(async () => {
@@ -1622,8 +1782,22 @@
       } else if (event.type === 'hotkey-changed' && event.hotkey) {
         state.hotkey = { ...(state.hotkey || {}), ...event.hotkey };
         renderHotkey();
+      } else if (event.type === 'ui-settings-changed') {
+        state.uiSettings = {
+          ...(state.uiSettings || {}),
+          hideUpgradeBanner: event.hideUpgradeBanner === true,
+          ...(typeof event.hideClaudeQuota === 'boolean' ? { hideClaudeQuota: event.hideClaudeQuota } : {}),
+          ...(typeof event.showChatGoogleLimits === 'boolean' ? { showChatGoogleLimits: event.showChatGoogleLimits } : {}),
+          ...(event.routeHistoryLimit !== undefined ? { routeHistoryLimit: event.routeHistoryLimit } : {}),
+        };
+        if (!$('#orchestrator-page')?.hidden) renderOrchestrator();
+        if (!$('#visual-page')?.hidden) renderVisual();
+      } else if (event.type === 'orchestrator-changed' && event.orchestrator && H && typeof H.orchestratorInput === 'function') {
+        state.orchestrator = H.orchestratorInput(event.orchestrator);
+        if (!$('#orchestrator-page')?.hidden) renderOrchestrator();
       } else if (event.type === 'profiles-changed' && Array.isArray(event.profiles) && !$('#profile-dialog')?.open && !state.busy) {
         adoptProfiles(event.profiles);
+        if (!$('#orchestrator-page')?.hidden) renderOrchestrator();
       }
     });
   }
@@ -1662,9 +1836,704 @@
   });
   window.addEventListener('focus', () => {
     if (state.busy || $('#profile-dialog').open) return;
-    void action(async () => { adoptProfiles((await call('initial')).profiles); });
+    void action(async () => {
+      const fresh = await call('initial');
+      adoptProfiles(fresh.profiles);
+      if (Array.isArray(fresh.stockCatalogModels)) state.stockCatalogModels = fresh.stockCatalogModels;
+      if (fresh.orchestrator && !$('#orchestrator-page')?.hidden) {
+        state.orchestrator = H.orchestratorInput(fresh.orchestrator);
+        renderOrchestrator();
+      }
+    });
   });
+  const STOCK_ALIAS_MAP = Object.freeze({
+    'gemini-4-helium': 'gemini-helium',
+    'gemini-neon': 'gemini-4-neon',
+    'gemini-carbon': 'gemini-4-carbon',
+    'gemini-hydrogen': 'gemini-4-hydrogen',
+    'gemini-argon': 'gemini-4-argon',
+  });
+  const STOCK_ROLE_CANDIDATES = Object.freeze([
+    ['gemini-4-neon', 'Gemini Neon', 512000],
+    ['gemini-4-carbon', 'Gemini Carbon', 512000],
+    ['gemini-4-hydrogen', 'Gemini Hydrogen', 512000],
+    ['gemini-helium', 'Gemini Helium', 512000],
+    ['claude-opus-5-5', 'Claude Opus 5.5', 256000],
+    ['claude-sonnet-5-5', 'Claude Sonnet 5.5', 256000],
+  ]);
+  function formatDynamicNativeLabel(id, rawLabel) {
+    const cleaned = String(rawLabel || '').replace(/\s*\((?:low|medium|high|extra\s+high|xhigh|max)(?:\s+thinking)?\)\s*$/i, '').trim();
+    if (cleaned && cleaned !== id) return cleaned;
+    return String(id || '')
+      .replace(/-(\d+)-(\d+)$/g, '-$1.$2')
+      .replace(/[_-]+/g, ' ')
+      .replace(/\b(\w)/g, (_, ch) => ch.toUpperCase())
+      .replace(/\bGpt\b/g, 'GPT');
+  }
+  function stockFamilyInfo(rawId, rawLabel) {
+    const id = String(rawId || '').trim().toLowerCase().replace(/^models\//, '');
+    const lbl = String(rawLabel || '');
+    if (!id || id.startsWith('tab_') || id.startsWith('tab-') || id.startsWith('bridge-')) return null;
+    if (/^model_placeholder_m\d+$/i.test(id)) return null;
+    if (/(nano_banana|banana|imagen|orchestrator|coordinator|worker|-sonar|-tiered|flash-lite|flash_lite)/i.test(id)) return null;
+    if (/\(Orchestrator\)/i.test(lbl)) return null;
+    const base = id.replace(/-(?:none|low|medium|high|extra-high|xhigh|max)$/i, '');
+    return { canonicalId: base, label: formatDynamicNativeLabel(base, lbl) };
+  }
+  function formatStockModelLabel(id, rawLabel) {
+    const info = stockFamilyInfo(id, rawLabel);
+    return info ? info.label : formatDynamicNativeLabel(id, rawLabel);
+  }
+  const EFFORT_FALLBACK_ORDER = ['low', 'medium', 'high', 'xhigh', 'max'];
+  function effortDisplayText(level) {
+    const labels = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra High', max: 'Max', minimal: 'Minimal', none: 'None' };
+    return labels[level] || level;
+  }
+  function nativeRoleEntryAllowed(nativeModels, key, field) {
+    if (nativeModels && Object.prototype.hasOwnProperty.call(nativeModels, key) && nativeModels[key]?.[field] !== undefined) {
+      return nativeModels[key][field] !== false;
+    }
+    return true;
+  }
+  function nativeAllowedForStock(nativeModels, canonicalId) {
+    if (!nativeModels || typeof nativeModels !== 'object') return null;
+    if (nativeModels[canonicalId]) return nativeModels[canonicalId];
+    if (canonicalId === 'gemini-helium' && nativeModels['gemini-4-helium']) return nativeModels['gemini-4-helium'];
+    if (canonicalId === 'gemini-4-helium' && nativeModels['gemini-helium']) return nativeModels['gemini-helium'];
+    if (canonicalId === 'gemini-4-neon' && nativeModels['gemini-neon']) return nativeModels['gemini-neon'];
+    const alias = STOCK_ALIAS_MAP[canonicalId];
+    if (alias && nativeModels[alias]) return nativeModels[alias];
+    return null;
+  }
+  function stockEntriesFor(value) {
+    const map = new Map();
+    const liveList = Array.isArray(state.stockCatalogModels) ? state.stockCatalogModels.filter(item => item && item.id && item.isInternal !== true) : [];
+    const sourceList = liveList.length ? liveList : STOCK_ROLE_CANDIDATES.map(item => ({ id: item[0], label: item[1], contextWindow: item[2] || 0, thinkingLevels: [] }));
+    for (const item of sourceList) {
+      const info = stockFamilyInfo(item.id, item.label);
+      if (!info) continue;
+      const prev = map.get(info.canonicalId);
+      const win = Number(item.contextWindow || item.checkpointLimit || item.maxTokens) || 0;
+      const levels = Array.isArray(item.thinkingLevels) ? item.thinkingLevels.filter(Boolean) : [];
+      map.set(info.canonicalId, {
+        id: info.canonicalId,
+        label: info.label || prev?.label || info.canonicalId,
+        contextWindow: Math.max(prev?.contextWindow || 0, win),
+        thinkingLevels: [...new Set([...(prev?.thinkingLevels || []), ...levels])],
+        provider: item.provider || prev?.provider || '',
+      });
+    }
+    return [...map.values()];
+  }
+  function findCustomModelByCanonical(canonical) {
+    const clean = String(canonical || '').replace(/^bridge-/, '');
+    for (const profile of state.profiles || []) {
+      for (const m of profile.models || []) {
+        if (String(m.id) === clean) return { profile, model: m };
+      }
+    }
+    return null;
+  }
+  function effortLevelsForModel(canonical, stockList) {
+    const ref = String(canonical || '');
+    if (ref.startsWith('bridge-')) {
+      const found = findCustomModelByCanonical(ref);
+      const levels = found && Array.isArray(found.model.thinkingLevels) ? found.model.thinkingLevels.filter(Boolean) : [];
+      if (levels.length) return [...new Set(levels)];
+      if (found?.model.reasoningEffort) return [found.model.reasoningEffort];
+      return ['medium', 'high'];
+    }
+    const stock = (stockList || []).find(item => item.id === ref);
+    const levels = stock && Array.isArray(stock.thinkingLevels) ? stock.thinkingLevels.filter(l => EFFORT_FALLBACK_ORDER.includes(l)) : [];
+    return levels.length ? levels : ['low', 'medium', 'high', 'xhigh'];
+  }
+  function fillEffortSelect(select, levels, currentValue, fallback, includeProviderDefault) {
+    if (!select) return;
+    const list = [...new Set((levels || []).filter(Boolean))];
+    const desired = currentValue !== undefined && currentValue !== null ? currentValue : fallback;
+    if (desired && !list.includes(desired)) list.push(desired);
+    const opts = [];
+    if (includeProviderDefault) opts.push(option('', t('providerDefault')));
+    for (const lvl of list) opts.push(option(lvl, effortDisplayText(lvl)));
+    select.replaceChildren(...opts);
+    const target = list.includes(desired) ? desired : (list.includes('high') ? 'high' : (list[0] || ''));
+    select.value = target || '';
+  }
+  const MODEL_ACCESS_ROLE_DEFS = Object.freeze([
+    { role: 'menu', flag: 'enabledInSelector' },
+    { role: 'orchestrator', flag: 'allowAsOrchestrator' },
+    { role: 'executor', flag: 'allowAsExecutor' },
+  ]);
+  let modelAccessSaveQueue = Promise.resolve();
+  let modelAccessGlobalBound = false;
+
+  function modelAccessWrap(role) {
+    for (const node of $$('.ma-ms')) {
+      const r = node.dataset?.msRole || (typeof node.getAttribute === 'function' ? node.getAttribute('data-ms-role') : '');
+      if (r === role) return node;
+    }
+    return null;
+  }
+  function nodeWithin(container, target) {
+    if (!container || !target) return false;
+    if (container === target) return true;
+    if (typeof container.contains === 'function' && typeof container.nodeType === 'number') {
+      try { if (container.contains(target)) return true; } catch { /* ignore */ }
+    }
+    let cur = target;
+    let guard = 0;
+    while (cur && guard++ < 64) {
+      cur = cur.parentElement || cur.parentNode || null;
+      if (cur === container) return true;
+    }
+    return false;
+  }
+  function stockAliasesFor(modelId) {
+    const out = new Set([modelId]);
+    const pairs = [['gemini-4-helium', 'gemini-helium'], ['gemini-4-neon', 'gemini-neon']];
+    for (const [a, b] of pairs) {
+      if (modelId === a) out.add(b);
+      if (modelId === b) out.add(a);
+    }
+    for (const [k, v] of Object.entries(STOCK_ALIAS_MAP)) {
+      if (k === modelId || v === modelId) { out.add(k); out.add(v); }
+    }
+    return [...out];
+  }
+  function modelAccessItemsFor(flag, stockList) {
+    const value = H.orchestratorInput(state.orchestrator);
+    const stockItems = [];
+    for (const stock of stockList || []) {
+      const ov = nativeAllowedForStock(value.nativeModels, stock.id);
+      const checked = ov && ov[flag] !== undefined ? ov[flag] !== false : true;
+      stockItems.push({
+        kind: 'stock', id: String(stock.id), stockId: String(stock.id), profileId: '', modelId: '',
+        label: formatStockModelLabel(stock.id, stock.label), checked,
+      });
+    }
+    const customItems = [];
+    for (const profile of state.profiles || []) {
+      for (const model of profile.models || []) {
+        const projected = H.modelInput(model);
+        customItems.push({
+          kind: 'custom', id: String(model.id), stockId: '', profileId: String(profile.id), modelId: String(model.id),
+          label: `${profile.name || ''} / ${model.label || model.model || model.id || ''}`.trim(),
+          checked: Boolean(projected[flag]),
+        });
+      }
+    }
+    return { stockItems, customItems, all: [...stockItems, ...customItems] };
+  }
+  function positionModelAccessDropdown(role) {
+    if (openModelAccessRole !== role) return;
+    const trigger = $('#ma-trigger-' + role);
+    const dd = $('#ma-dropdown-' + role);
+    if (!trigger || !dd || dd.hidden) return;
+    const vw = (typeof window !== 'undefined' && Number(window.innerWidth)) || 1024;
+    const vh = (typeof window !== 'undefined' && Number(window.innerHeight)) || 780;
+    let rect = { left: 16, right: 320, top: 16, bottom: 56, width: 304, height: 40 };
+    if (typeof trigger.getBoundingClientRect === 'function') {
+      const r = trigger.getBoundingClientRect();
+      if (r && (r.width > 0 || r.height > 0 || r.top > 0 || r.left > 0)) rect = r;
+    }
+    const width = Math.max(220, Math.min(Math.round(rect.width || 304), vw - 16));
+    dd.style.width = width + 'px';
+    dd.style.minWidth = Math.min(width, vw - 16) + 'px';
+    const naturalH = Number(dd.scrollHeight) || Number(dd.offsetHeight) || 220;
+    const capH = Math.max(120, Math.min(280, vh - 24));
+    const menuH = Math.min(naturalH, capH);
+    const spaceBelow = vh - rect.bottom - 8;
+    const spaceAbove = rect.top - 8;
+    const flipUp = spaceBelow < Math.min(180, menuH) && spaceAbove > spaceBelow;
+    const availH = Math.max(96, Math.min(capH, (flipUp ? spaceAbove : spaceBelow) - 4));
+    let top = flipUp ? rect.top - Math.min(menuH, availH) - 4 : rect.bottom + 4;
+    top = Math.max(8, Math.min(vh - Math.min(menuH, availH) - 8, top));
+    if (top < 8) top = 8;
+    const left = Math.max(8, Math.min(vw - width - 8, rect.left));
+    dd.style.maxHeight = Math.round(availH) + 'px';
+    dd.style.top = Math.round(top) + 'px';
+    dd.style.left = Math.round(left) + 'px';
+  }
+  function closeModelAccessDropdown(returnFocus = false) {
+    const prevRole = openModelAccessRole;
+    openModelAccessRole = null;
+    for (const def of MODEL_ACCESS_ROLE_DEFS) {
+      const role = def.role;
+      const isPrev = role === prevRole;
+      const wrap = modelAccessWrap(role);
+      const trigger = $('#ma-trigger-' + role);
+      const dd = $('#ma-dropdown-' + role);
+      if (wrap) wrap.classList.toggle('is-open', false);
+      if (trigger) {
+        trigger.setAttribute('aria-expanded', 'false');
+        if (returnFocus && isPrev && typeof trigger.focus === 'function') {
+          try { trigger.focus(); } catch { /* ignore */ }
+        }
+      }
+      if (dd) {
+        dd.hidden = true;
+        if (wrap && (dd.parentElement || dd.parentNode) !== wrap) {
+          try { wrap.append(dd); } catch { /* ignore */ }
+        }
+        if (dd.style) { dd.style.left = ''; dd.style.top = ''; dd.style.width = ''; dd.style.maxHeight = ''; }
+      }
+    }
+  }
+  function bindModelAccessGlobal() {
+    if (modelAccessGlobalBound) return;
+    modelAccessGlobalBound = true;
+    const onOutside = ev => {
+      if (!openModelAccessRole) return;
+      const role = openModelAccessRole;
+      const wrap = modelAccessWrap(role);
+      const dd = $('#ma-dropdown-' + role);
+      const target = ev ? ev.target : null;
+      if (nodeWithin(dd, target) || nodeWithin(wrap, target)) return;
+      closeModelAccessDropdown(false);
+    };
+    document.addEventListener('pointerdown', onOutside, true);
+    document.addEventListener('click', onOutside);
+    document.addEventListener('keydown', ev => {
+      if (!openModelAccessRole) return;
+      if (ev && ev.key === 'Escape') {
+        ev.preventDefault?.();
+        ev.stopPropagation?.();
+        closeModelAccessDropdown(true);
+        return;
+      }
+      if (ev && (ev.key === 'ArrowDown' || ev.key === 'ArrowUp')) {
+        const dd = $('#ma-dropdown-' + openModelAccessRole);
+        if (!dd) return;
+        const opts = $$('.ma-ms-option', dd);
+        if (!opts.length) return;
+        ev.preventDefault?.();
+        const active = typeof document !== 'undefined' ? document.activeElement : null;
+        let idx = opts.indexOf(active);
+        idx = idx < 0 ? (ev.key === 'ArrowDown' ? 0 : opts.length - 1) : (idx + (ev.key === 'ArrowDown' ? 1 : -1) + opts.length) % opts.length;
+        if (typeof opts[idx].focus === 'function') opts[idx].focus();
+      }
+    }, true);
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('resize', () => { if (openModelAccessRole) positionModelAccessDropdown(openModelAccessRole); });
+      window.addEventListener('scroll', ev => {
+        if (!openModelAccessRole) return;
+        const dd = $('#ma-dropdown-' + openModelAccessRole);
+        if (ev && ev.target && dd && nodeWithin(dd, ev.target)) return;
+        positionModelAccessDropdown(openModelAccessRole);
+      }, true);
+    }
+  }
+  function toggleModelAccessDropdown(role) {
+    if (openModelAccessRole === role) { closeModelAccessDropdown(false); return; }
+    closeModelAccessDropdown(false);
+    openModelAccessRole = role;
+    renderModelAccess(H.orchestratorInput ? H.orchestratorInput(state.orchestrator) : state.orchestrator);
+    positionModelAccessDropdown(role);
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => positionModelAccessDropdown(role));
+  }
+  function toggleModelAccessItem(role, item) {
+    const def = MODEL_ACCESS_ROLE_DEFS.find(d => d.role === role);
+    if (!def) return;
+    const flag = def.flag;
+    modelAccessSaveQueue = modelAccessSaveQueue.then(async () => {
+      try {
+        if (item.kind === 'stock') {
+          const curOrch = H.orchestratorInput(state.orchestrator);
+          const nm = { ...(curOrch.nativeModels || {}) };
+          const ov = nativeAllowedForStock(nm, item.stockId) || {};
+          const next = {
+            allowAsOrchestrator: ov.allowAsOrchestrator !== false,
+            allowAsExecutor: ov.allowAsExecutor !== false,
+            enabledInSelector: ov.enabledInSelector !== false,
+          };
+          next[flag] = !next[flag];
+          for (const alias of stockAliasesFor(item.stockId)) delete nm[alias];
+          if (!next.allowAsOrchestrator || !next.allowAsExecutor || !next.enabledInSelector) {
+            const entry = { allowAsOrchestrator: next.allowAsOrchestrator, allowAsExecutor: next.allowAsExecutor };
+            if (!next.enabledInSelector) entry.enabledInSelector = false;
+            if (typeof ov.displayName === 'string' && ov.displayName.trim()) entry.displayName = ov.displayName.trim();
+            nm[item.stockId] = entry;
+          }
+          state.orchestrator = { ...curOrch, nativeModels: nm };
+          renderOrchestrator();
+          if (available('saveOrchestrator')) {
+            const draft = readOrchestratorForm();
+            draft.nativeModels = serializeNativeModels(nm);
+            if (!H.validateOrchestratorDraft || !H.validateOrchestratorDraft(draft).length) {
+              state.orchestrator = H.orchestratorInput(await call('saveOrchestrator', draft));
+              renderOrchestrator();
+            }
+          }
+        } else {
+          const profile = (state.profiles || []).find(p => String(p.id) === String(item.profileId));
+          const model = profile && (profile.models || []).find(m => String(m.id) === String(item.modelId));
+          if (!profile || !model) return;
+          const projected = H.modelInput(model);
+          const flags = {
+            enabledInSelector: projected.enabledInSelector !== false,
+            allowAsOrchestrator: projected.allowAsOrchestrator !== false,
+            allowAsExecutor: projected.allowAsExecutor !== false,
+          };
+          flags[flag] = !flags[flag];
+          if (available('setModelFlags')) {
+            const result = await call('setModelFlags', profile.id, model.id, flags);
+            adoptProfiles(Array.isArray(result) ? result : (result?.profiles || result));
+          } else if (available('save')) {
+            const models = (profile.models || []).map(m => String(m.id) === String(model.id)
+              ? { ...m, ...flags, roles: ['chat', ...(flags.allowAsExecutor ? ['executor'] : []), ...(flags.allowAsOrchestrator ? ['orchestrator'] : [])] }
+              : m);
+            const result = await call('save', H.profileInput(profile, { models }));
+            adoptProfiles(result);
+          }
+          renderOrchestrator();
+        }
+      } catch (err) {
+        notify('actionError', { message: safeMessage(err && err.message || String(err)) }, true);
+      }
+    });
+    return modelAccessSaveQueue;
+  }
+  function buildModelAccessOption(role, item) {
+    const btn = element('button', 'ma-ms-option' + (item.checked ? ' is-selected active' : ''));
+    btn.type = 'button';
+    btn.setAttribute('type', 'button');
+    btn.setAttribute('role', 'option');
+    btn.setAttribute('aria-selected', item.checked ? 'true' : 'false');
+    btn.dataset.msKind = item.kind;
+    btn.dataset.modelId = item.id;
+    if (item.kind === 'stock') {
+      btn.dataset.stockId = item.stockId;
+    } else {
+      btn.dataset.customId = item.modelId;
+      btn.dataset.profileId = item.profileId;
+    }
+    btn.setAttribute('title', item.label);
+    const lbl = element('span', 'ma-ms-option-label', item.label);
+    const check = element('span', 'ma-ms-check', item.checked ? '✓' : '');
+    check.setAttribute('aria-hidden', 'true');
+    btn.append(lbl, check);
+    btn.addEventListener('click', ev => {
+      if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+      if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+      void toggleModelAccessItem(role, item);
+    });
+    return btn;
+  }
+  function renderModelAccess(value, stockList) {
+    bindModelAccessGlobal();
+    const stock = stockList || stockEntriesFor(value || H.orchestratorInput(state.orchestrator));
+    for (const def of MODEL_ACCESS_ROLE_DEFS) {
+      const role = def.role;
+      const wrap = modelAccessWrap(role);
+      const trigger = $('#ma-trigger-' + role);
+      const dd = $('#ma-dropdown-' + role);
+      if (!wrap && !trigger && !dd) continue;
+      const groups = modelAccessItemsFor(def.flag, stock);
+      const selected = groups.all.filter(it => it.checked);
+      const total = groups.all.length;
+      const count = selected.length;
+      const countEl = $('#ma-count-' + role);
+      if (countEl) countEl.textContent = `${count} / ${total}`;
+      const summaryEl = $('#ma-summary-' + role);
+      if (summaryEl) summaryEl.textContent = count === 0 ? t('maNoneSelected') : selected.map(it => it.label).join(', ');
+      if (trigger) {
+        trigger.setAttribute('aria-expanded', openModelAccessRole === role ? 'true' : 'false');
+        if (summaryEl && summaryEl.textContent) trigger.setAttribute('title', summaryEl.textContent);
+      }
+      const isOpen = openModelAccessRole === role;
+      if (wrap) wrap.classList.toggle('is-open', isOpen);
+      if (dd) {
+        const prevScroll = Number(dd.scrollTop) || 0;
+        const nodes = [];
+        const stockHdr = element('div', 'ma-ms-group-label', t('maGroupStock'));
+        stockHdr.dataset.msGroup = 'stock';
+        nodes.push(stockHdr);
+        if (groups.stockItems.length) {
+          for (const item of groups.stockItems) nodes.push(buildModelAccessOption(role, item));
+        } else {
+          nodes.push(element('div', 'ma-ms-empty', t('maNoModels')));
+        }
+        const sep = element('div', 'ma-ms-separator');
+        sep.setAttribute('role', 'separator');
+        nodes.push(sep);
+        const customHdr = element('div', 'ma-ms-group-label', t('maGroupCustom'));
+        customHdr.dataset.msGroup = 'custom';
+        nodes.push(customHdr);
+        if (groups.customItems.length) {
+          for (const item of groups.customItems) nodes.push(buildModelAccessOption(role, item));
+        } else {
+          nodes.push(element('div', 'ma-ms-empty', t('maNoModels')));
+        }
+        dd.replaceChildren(...nodes);
+        dd.hidden = !isOpen;
+        if (isOpen) {
+          dd.scrollTop = prevScroll;
+          if (typeof document !== 'undefined' && document.body && (dd.parentElement || dd.parentNode) !== document.body) {
+            document.body.append(dd);
+          }
+          dd.style.maxHeight = '280px';
+        } else if (wrap && (dd.parentElement || dd.parentNode) !== wrap) {
+          wrap.append(dd);
+        }
+      }
+    }
+    for (const def of MODEL_ACCESS_ROLE_DEFS) {
+      const trigger = $('#ma-trigger-' + def.role);
+      if (trigger && trigger.dataset.msBound !== '1') {
+        trigger.dataset.msBound = '1';
+        trigger.addEventListener('click', ev => {
+          ev.preventDefault?.();
+          ev.stopPropagation?.();
+          toggleModelAccessDropdown(def.role);
+        });
+        trigger.addEventListener('keydown', ev => {
+          if ((ev.key === 'ArrowDown' || ev.key === 'Enter' || ev.key === ' ') && openModelAccessRole !== def.role) {
+            ev.preventDefault?.();
+            toggleModelAccessDropdown(def.role);
+          }
+        });
+      }
+    }
+  }
+  function serializeNativeModels(nativeModels) {
+    const out = {};
+    const src = nativeModels && typeof nativeModels === 'object' ? nativeModels : {};
+    for (const [key, val] of Object.entries(src)) {
+      if (!val || typeof val !== 'object') continue;
+      const allowAsOrchestrator = val.allowAsOrchestrator !== false;
+      const allowAsExecutor = val.allowAsExecutor !== false;
+      const enabledInSelector = val.enabledInSelector !== false;
+      if (!allowAsOrchestrator || !allowAsExecutor || !enabledInSelector) {
+        const entry = { allowAsOrchestrator, allowAsExecutor };
+        if (!enabledInSelector) entry.enabledInSelector = false;
+        if (typeof val.displayName === 'string' && val.displayName.trim()) entry.displayName = val.displayName.trim();
+        out[key] = entry;
+      }
+    }
+    return out;
+  }
+  function renderOrchestrator() {
+    const panel = $('#orchestrator-page');
+    if (!panel || !H.orchestratorInput) return;
+    const value = H.orchestratorInput(state.orchestrator);
+    renderVisual(value);
+    const orchEnabledEl = $('#orchestrator-enabled');
+    if (orchEnabledEl) orchEnabledEl.checked = value.enabled;
+    $('#orchestrator-executor-slot').value = value.executorSlot;
+    const stockList = stockEntriesFor(value);
+
+    const customIds = new Set();
+    for (const profile of state.profiles || []) {
+      for (const m of profile.models || []) customIds.add(String(m.id));
+    }
+    const toCanonicalCustom = ref => (ref && !ref.startsWith('bridge-') && customIds.has(String(ref)) ? `bridge-${ref}` : (ref || ''));
+
+    const plannerSelect = $('#orchestrator-model-id');
+    if (plannerSelect) {
+      const plannerItems = [];
+      for (const stock of stockList) {
+        const ov = nativeAllowedForStock(value.nativeModels, stock.id);
+        if (ov ? ov.allowAsOrchestrator === false : !nativeRoleEntryAllowed(value.nativeModels, stock.id, 'allowAsOrchestrator')) continue;
+        plannerItems.push(option(stock.id, `${stock.label} (Google)`));
+      }
+      for (const profile of state.profiles || []) {
+        for (const model of profile.models || []) {
+          const projected = H.modelInput(model);
+          if (!projected.allowAsOrchestrator || model.enabled === false) continue;
+          plannerItems.push(option(`bridge-${model.id}`, `${profile.name || ''} / ${model.label || model.model || ''}`.trim()));
+        }
+      }
+      plannerSelect.replaceChildren(...plannerItems);
+      const desiredPlanner = toCanonicalCustom(value.orchestratorModelId);
+      const plannerValues = plannerItems.map(item => item.value);
+      plannerSelect.value = plannerValues.includes(desiredPlanner)
+        ? desiredPlanner
+        : (plannerValues.includes('gemini-4-neon') ? 'gemini-4-neon' : (plannerValues[0] || 'gemini-4-neon'));
+    }
+
+    fillEffortSelect(
+      $('#orchestrator-planner-effort'),
+      effortLevelsForModel(plannerSelect?.value || 'gemini-4-neon', stockList),
+      value.orchestratorEffort || 'high',
+      'high',
+      false
+    );
+
+    const targetSelect = $('#orchestrator-target-model');
+    const current = toCanonicalCustom(value.executorModelId);
+    const items = [option('', t('orchestratorAutoExecutor'))];
+    for (const stock of stockList) {
+      const ov = nativeAllowedForStock(value.nativeModels, stock.id);
+      if (ov ? ov.allowAsExecutor === false : !nativeRoleEntryAllowed(value.nativeModels, stock.id, 'allowAsExecutor')) continue;
+      items.push(option(stock.id, `${stock.label} (Google)`));
+    }
+    for (const profile of state.profiles || []) {
+      for (const model of profile.models || []) {
+        if (!H.modelInput(model).allowAsExecutor || model.enabled === false) continue;
+        items.push(option(`bridge-${model.id}`, `${profile.name || ''} / ${model.label || model.model || ''}`.trim()));
+      }
+    }
+    targetSelect.replaceChildren(...items);
+    targetSelect.value = current;
+    fillEffortSelect(
+      $('#orchestrator-reasoning-effort'),
+      targetSelect.value ? effortLevelsForModel(targetSelect.value, stockList) : ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+      value.executorEffort || value.reasoningEffort || '',
+      '',
+      true
+    );
+    if ($('#orchestrator-strip-reasoning')) $('#orchestrator-strip-reasoning').checked = value.stripReasoningContent;
+    const orchCtxSelect = $('#orchestrator-orch-context-limit');
+    if (orchCtxSelect) orchCtxSelect.value = String(value.orchestratorContextLimit || 0);
+    const execCtxSelect = $('#orchestrator-exec-context-limit');
+    if (execCtxSelect) execCtxSelect.value = String(value.executorContextLimit || 0);
+    updateEffectivePairContext(stockList);
+    if ($('#orchestrator-route-log')) $('#orchestrator-route-log').checked = value.routeLogEnabled;
+    if ($('#orchestrator-inject-roles')) $('#orchestrator-inject-roles').checked = value.injectFetchConfigRoles;
+
+    renderModelAccess(value, stockList);
+  }
+  function readOrchestratorForm() {
+    const nativeModels = serializeNativeModels(state.orchestrator && state.orchestrator.nativeModels);
+    const plannerValue = $('#orchestrator-model-id')?.value || '';
+    const plannerEffort = $('#orchestrator-planner-effort')?.value || '';
+    const executorEffort = $('#orchestrator-reasoning-effort')?.value || '';
+    const prevOrch = state.orchestrator || {};
+    const enabledEl = $('#orchestrator-enabled');
+    const routeLogEl = $('#orchestrator-route-log');
+    const injectRolesEl = $('#orchestrator-inject-roles');
+    const slotEl = $('#orchestrator-executor-slot');
+    const stripEl = $('#orchestrator-strip-reasoning');
+    return {
+      enabled: enabledEl ? Boolean(enabledEl.checked) : prevOrch.enabled !== false,
+      executorSlot: slotEl ? String(slotEl.value || '').trim() : String(prevOrch.executorSlot || ''),
+      executorModelId: $('#orchestrator-target-model')?.value || prevOrch.executorModelId || '',
+      orchestratorModelId: plannerValue,
+      nativeModels,
+      reasoningEffort: executorEffort,
+      orchestratorEffort: plannerEffort,
+      executorEffort,
+      routeLogEnabled: routeLogEl ? Boolean(routeLogEl.checked) : prevOrch.routeLogEnabled === true,
+      stripReasoningContent: stripEl ? Boolean(stripEl.checked) : prevOrch.stripReasoningContent !== false,
+      injectFetchConfigRoles: injectRolesEl ? Boolean(injectRolesEl.checked) : prevOrch.injectFetchConfigRoles !== false,
+      hubPatchEnabled: $('#orchestrator-hub-patch-enabled') ? $('#orchestrator-hub-patch-enabled').checked : true,
+      contextWindowLimit: 0,
+      orchestratorContextLimit: Number($('#orchestrator-orch-context-limit')?.value || 0) || 0,
+      executorContextLimit: Number($('#orchestrator-exec-context-limit')?.value || 0) || 0,
+    };
+  }
+  async function saveOrchestratorForm() {
+    if (!available('saveOrchestrator')) { notify('unavailable', undefined, true); return; }
+    const draft = readOrchestratorForm();
+    if (H.validateOrchestratorDraft) {
+      const errors = H.validateOrchestratorDraft(draft);
+      if (errors.length) { notify(errors[0], undefined, true); return; }
+    }
+    await action(async () => {
+      state.orchestrator = H.orchestratorInput(await call('saveOrchestrator', draft));
+      renderOrchestrator();
+      notify('orchestratorSaved');
+    });
+  }
+  if ($('#orchestrator-save')) $('#orchestrator-save').addEventListener('click', () => void saveOrchestratorForm());
+  if ($('#orchestrator-open-logs')) $('#orchestrator-open-logs').addEventListener('click', () => void action(() => call('openFolder', 'logs')));
+  function renderVisual(valueOrch) {
+    const value = valueOrch || (H.orchestratorInput ? H.orchestratorInput(state.orchestrator) : state.orchestrator || {});
+    const uiS = state.uiSettings || { hideUpgradeBanner: false, hideClaudeQuota: false, showChatGoogleLimits: true };
+    if ($('#ui-hide-upgrade-banner')) $('#ui-hide-upgrade-banner').checked = uiS.hideUpgradeBanner === true;
+    if ($('#ui-hide-claude-quota')) $('#ui-hide-claude-quota').checked = uiS.hideClaudeQuota === true;
+    if ($('#ui-show-chat-google-limits')) $('#ui-show-chat-google-limits').checked = uiS.showChatGoogleLimits !== false;
+    if ($('#orchestrator-hub-patch-enabled')) $('#orchestrator-hub-patch-enabled').checked = value.hubPatchEnabled !== false;
+  }
+  async function saveVisualUiSetting(key, nextVal, el) {
+    state.uiSettings = { ...(state.uiSettings || {}), [key]: nextVal };
+    try {
+      if (available('saveUiSettings')) {
+        const saved = await call('saveUiSettings', { [key]: nextVal });
+        state.uiSettings = {
+          ...state.uiSettings,
+          hideUpgradeBanner: saved?.hideUpgradeBanner === true,
+          hideClaudeQuota: saved?.hideClaudeQuota === true,
+          showChatGoogleLimits: saved?.showChatGoogleLimits !== false,
+          routeHistoryLimit: saved?.routeHistoryLimit !== undefined ? saved.routeHistoryLimit : (state.uiSettings?.routeHistoryLimit || 25),
+        };
+      }
+    } catch (err) {
+      notify('saveFailed', { message: String(err && err.message || err) }, true);
+      renderVisual();
+      if (el) el.checked = !nextVal;
+    }
+  }
+  if ($('#ui-hide-upgrade-banner')) $('#ui-hide-upgrade-banner').addEventListener('change', ev => {
+    void saveVisualUiSetting('hideUpgradeBanner', Boolean(ev.target.checked), ev.target);
+  });
+  if ($('#ui-hide-claude-quota')) $('#ui-hide-claude-quota').addEventListener('change', ev => {
+    void saveVisualUiSetting('hideClaudeQuota', Boolean(ev.target.checked), ev.target);
+  });
+  if ($('#ui-show-chat-google-limits')) $('#ui-show-chat-google-limits').addEventListener('change', ev => {
+    void saveVisualUiSetting('showChatGoogleLimits', Boolean(ev.target.checked), ev.target);
+  });
+  for (const id of ['#orchestrator-hub-patch-enabled', '#orchestrator-enabled', '#orchestrator-strip-reasoning', '#orchestrator-route-log', '#orchestrator-inject-roles']) {
+    if ($(id)) $(id).addEventListener('change', () => void saveOrchestratorForm());
+  }
+  function windowForRef(ref, stockList, fallbackWin) {
+    const clean = String(ref || '');
+    if (clean.startsWith('bridge-')) {
+      const found = findCustomModelByCanonical(clean);
+      return Number(found?.model?.contextWindow) || 0;
+    }
+    const key = clean || 'gemini-4-neon';
+    const found = (stockList || []).find(item => item.id === key);
+    return Number(found?.contextWindow) || fallbackWin || 0;
+  }
+  function applyCtxSelectLimits(selectEl, hintEl, maxWin) {
+    if (!selectEl) return;
+    for (const opt of [...selectEl.options]) {
+      const v = Number(opt.value) || 0;
+      opt.disabled = v > 0 && maxWin > 0 && v > maxWin;
+    }
+    if (Number(selectEl.value) > maxWin && maxWin > 0) selectEl.value = '0';
+    if (hintEl) hintEl.textContent = maxWin > 0 ? t('orchContextMaxHint', { value: formatTokensShort(maxWin) }) : '—';
+  }
+  function updateEffectivePairContext(stockList) {
+    const outEl = $('#orchestrator-effective-context');
+    if (!outEl) return;
+    const pWin = windowForRef($('#orchestrator-model-id')?.value || 'gemini-4-neon', stockList, 512000);
+    const execRef = $('#orchestrator-target-model')?.value || '';
+    const eWin = execRef ? windowForRef(execRef, stockList, 512000) : 512000;
+    applyCtxSelectLimits($('#orchestrator-orch-context-limit'), $('#orchestrator-orch-ctx-max'), pWin);
+    applyCtxSelectLimits($('#orchestrator-exec-context-limit'), $('#orchestrator-exec-ctx-max'), eWin);
+    const orchLimit = Number($('#orchestrator-orch-context-limit')?.value) || 0;
+    const execLimit = Number($('#orchestrator-exec-context-limit')?.value) || 0;
+    const effOrch = orchLimit > 0 ? (pWin > 0 ? Math.min(pWin, orchLimit) : orchLimit) : pWin;
+    const effExec = execLimit > 0 ? (eWin > 0 ? Math.min(eWin, execLimit) : execLimit) : eWin;
+    outEl.textContent = t('orchContextStatusPair', {
+      orch: effOrch > 0 ? formatTokensShort(effOrch) : '—',
+      exec: effExec > 0 ? formatTokensShort(effExec) : '—',
+    });
+  }
+  for (const id of ['#orchestrator-executor-slot', '#orchestrator-reasoning-effort', '#orchestrator-orch-context-limit', '#orchestrator-exec-context-limit']) {
+    if ($(id)) $(id).addEventListener('change', () => void saveOrchestratorForm());
+  }
+  for (const id of ['#orchestrator-orch-context-limit', '#orchestrator-exec-context-limit']) {
+    if ($(id)) $(id).addEventListener('input', () => updateEffectivePairContext(stockEntriesFor(H.orchestratorInput(state.orchestrator))));
+  }
+  if ($('#orchestrator-model-id')) $('#orchestrator-model-id').addEventListener('change', () => {
+    const stockList = stockEntriesFor(H.orchestratorInput(state.orchestrator));
+    fillEffortSelect($('#orchestrator-planner-effort'), effortLevelsForModel($('#orchestrator-model-id').value, stockList), '', 'high', false);
+    updateEffectivePairContext(stockList);
+    void saveOrchestratorForm();
+  });
+  if ($('#orchestrator-target-model')) $('#orchestrator-target-model').addEventListener('change', () => {
+    const stockList = stockEntriesFor(H.orchestratorInput(state.orchestrator));
+    const val = $('#orchestrator-target-model').value;
+    fillEffortSelect($('#orchestrator-reasoning-effort'), val ? effortLevelsForModel(val, stockList) : ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'], '', '', true);
+    updateEffectivePairContext(stockList);
+    void saveOrchestratorForm();
+  });
+  if ($('#orchestrator-planner-effort')) $('#orchestrator-planner-effort').addEventListener('change', () => void saveOrchestratorForm());
   setupOverlay();
+  if (window.AgavaSelect && typeof window.AgavaSelect.enhance === 'function') window.AgavaSelect.enhance(document);
   requestAnimationFrame(() => renderLanguage({ initial: true }));
   void action(async () => {
     const initial = await call('initial');
@@ -1685,6 +2554,21 @@
     state.embedded = initial.embedded === true;
     if (initial.hotkey && typeof initial.hotkey === 'object') state.hotkey = initial.hotkey;
     state.bypass = H.bypassInput(initial.bypass);
+    state.orchestrator = H.orchestratorInput(initial.orchestrator);
+    if (available('getUiSettings')) {
+      try {
+        const uis = await call('getUiSettings');
+        if (uis && typeof uis === 'object') {
+          state.uiSettings = {
+            hideUpgradeBanner: uis.hideUpgradeBanner === true,
+            hideClaudeQuota: uis.hideClaudeQuota === true,
+            showChatGoogleLimits: uis.showChatGoogleLimits !== false,
+            routeHistoryLimit: uis.routeHistoryLimit === 'all' || Number(uis.routeHistoryLimit) === 100 ? (uis.routeHistoryLimit === 'all' ? 'all' : 100) : 25,
+          };
+        }
+      } catch { /* optional */ }
+    }
+    state.stockCatalogModels = Array.isArray(initial.stockCatalogModels) ? initial.stockCatalogModels : [];
     state.secureStorage = initial.secureStorage !== false;
     state.integrationAutoUpdate = initial.integrationAutoUpdate === true;
     $('#install-dir').value = initial.installDir || '';

@@ -1,5 +1,5 @@
 'use strict';
-// Native Electron smoke for AGAVA 2.1.3: thin service launcher + embedded settings window.
+// Native Electron smoke for AGAVA 3.0.0: thin service launcher + embedded settings window.
 // Usage: node scripts/ui-smoke.cjs [--app-root <source directory or packaged app.asar>]
 const fs = require('node:fs');
 const path = require('node:path');
@@ -99,6 +99,7 @@ async function nativeSmoke() {
     assert.equal(fs.existsSync(path.join(CONFIG_DIR, 'config.json')), false, 'No pre-existing fixture config');
     const { defaultLogger } = require(path.join(appRoot, 'src', 'core', 'logger.cjs'));
     dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
+    try { const { shell } = require('electron'); shell.openPath = async () => ''; shell.openExternal = async () => {}; } catch (_) {}
 
     const { rewriteArchive } = require(path.join(appRoot, 'src', 'core', 'asar.cjs'));
     const fixtureInstall = path.join(fixture, 'Antigravity');
@@ -160,17 +161,17 @@ async function nativeSmoke() {
       check(typeof window.bridge?.initial === 'function', 'Launcher preload bridge missing');
       check(typeof require === 'undefined' && typeof process === 'undefined', 'Node leaked to launcher renderer');
       check(document.documentElement.lang === 'ru', 'Russian must be default');
-      check(document.title === 'AGAVA 2.1.3', 'Launcher title/version');
-      check($('#app-version').textContent === 'v2.1.3', 'Launcher version label');
+      check(document.title === 'AGAVA 3.0.0', 'Launcher title/version');
+      check($('#app-version').textContent === 'v3.0.0', 'Launcher version label');
       check(!$('.hint-strip').textContent.match(/undefined/), 'Hint copy missing');
       check($('#prepare').disabled && $('#apply').disabled && $('#restore').disabled, 'Uninspected actions enabled');
       const brandIcon = $('.brand img');
       check(brandIcon && brandIcon.complete && brandIcon.naturalWidth > 0, 'Launcher brand icon failed to load');
       return await bridge.initial();`);
-    assert.equal(launcher.version, '2.1.3');
+    assert.equal(launcher.version, '3.0.0');
     assert.equal(launcher.dataDirectory, path.join(process.env.LOCALAPPDATA, 'AGAVA'));
     assert.equal(launcher.logsDirectory, path.join(process.env.LOCALAPPDATA, 'AGAVA', 'logs'));
-    pass('Launcher preload and authenticated IPC load the 2.1.3 thin service UI without Node exposure; brand icon renders (naturalWidth > 0)');
+    pass('Launcher preload and authenticated IPC load the 3.0.0 thin service UI without Node exposure; brand icon renders (naturalWidth > 0)');
     try {
       const launcherShot = await wc.capturePage();
       if (launcherShot && !launcherShot.isEmpty()) {
@@ -218,7 +219,7 @@ async function nativeSmoke() {
       window.patternsSmokePhases = [];
       bridge.onPatternsProgress(value => window.patternsSmokePhases.push(value.phase));
       return status;`);
-    assert.equal(initialPatterns.version, '2.1.3');
+    assert.equal(initialPatterns.version, '3.0.0');
     await dom(wc, `input('#install-dir', ${JSON.stringify(fixtureInstall)});
       $('#patterns-dump').click();
       check($('#patterns-dump').disabled && $('#patterns-update').disabled && $('#patterns-reset').disabled, 'Dump actions must disable synchronously');
@@ -304,7 +305,7 @@ async function nativeSmoke() {
     const initial = await dom(ewc, `await idle();
       check(typeof window.bridge?.initial === 'function', 'Embedded preload bridge missing');
       check(typeof require === 'undefined' && typeof process === 'undefined', 'Node leaked to embedded renderer');
-      check($$('.nav').length === 5, 'Expected 5 embedded tabs including model checks');
+      check($$('.nav').length === 8, 'Expected 8 embedded tabs including model checks, orchestrator, visual, and route');
       check(!$('#providers-page').hidden, 'Providers tab hidden by default');
       const closeButton = $('#window-close');
       check(closeButton && closeButton.getAttribute('aria-label') === 'Закрыть', 'Window close control missing');
@@ -317,7 +318,7 @@ async function nativeSmoke() {
     assert.equal(initial.version, packageVersion);
     assert.equal(initial.runtimeVersion, packageVersion);
     assert.equal(initial.hotkey.hotkey, 'F8');
-    pass('Embedded AGAVA window loads 5 tabs through sandboxed preload; close control and brand icon render (naturalWidth > 0)');
+    pass('Embedded AGAVA window loads 8 tabs through sandboxed preload; close control and brand icon render (naturalWidth > 0)');
     await ewc.executeJavaScript('window.confirm = () => true; 0');
     await dom(ewc, `$('[data-page="system-prompt"]').click(); await idle();
       check(!$('#system-prompt-page').hidden, 'System prompt page not visible');
@@ -354,7 +355,39 @@ async function nativeSmoke() {
       input('#status-debug-toggle', true, 'change'); await idle();
       check(!$('#status-debug-warning').hidden, 'Debug warning not shown when enabled');
       input('#status-debug-toggle', false, 'change'); await idle();
-      check($('#status-debug-warning').hidden, 'Debug warning did not hide');`);
+      check($('#status-debug-warning').hidden, 'Debug warning did not hide');
+      check($('#chat-metrics-panel') && $('#chat-metrics-panel').querySelector('#open-chat-metrics') && $('#chat-metrics-panel').querySelector('#clear-chat-metrics.danger'), 'Chat metrics panel with Open and red Clear buttons present in Status & logs');
+      check($('#chat-metrics-panel').previousElementSibling && $('#chat-metrics-panel').previousElementSibling.querySelector('#status-debug-toggle'), 'Chat metrics panel placed directly below Logging');
+      $('[data-page="visual"]').click(); await idle();
+      check(!$('#visual-page').hidden, 'Visual tab opens');
+      check($('#ui-hide-upgrade-banner') && $('#ui-hide-claude-quota') && $('#orchestrator-hub-patch-enabled'), 'Visual tab contains Hide AI Ultra/Pro, Hide Claude & GPT limits, and Hub patch toggle');
+      check($('#ui-show-chat-google-limits') && $('#ui-show-chat-google-limits').checked === true, 'Show Google limits in chat toggle present and ON by default');
+      input('#ui-hide-claude-quota', true, 'change'); await idle();
+      check($('#ui-hide-claude-quota').checked === true, 'Hide Claude & GPT limits toggled ON');
+      input('#ui-hide-claude-quota', false, 'change'); await idle();
+      check($('#ui-hide-claude-quota').checked === false, 'Hide Claude & GPT limits toggled back OFF');
+      input('#ui-show-chat-google-limits', false, 'change'); await idle();
+      check($('#ui-show-chat-google-limits').checked === false, 'Show Google limits in chat toggled OFF for persistence assertion');
+      $('[data-page="orchestrator"]').click(); await idle();
+      check(!$('#orchestrator-enabled') && !$('#orchestrator-route-log') && !$('#orchestrator-inject-roles') && !$('#orchestrator-page').querySelector('#ui-hide-upgrade-banner') && !$('#orchestrator-page').querySelector('#orchestrator-hub-patch-enabled'), 'Removed Orchestrator switches absent from Orchestrator tab');
+      $('[data-page="route"]').click(); await idle();
+      check(document.querySelectorAll('.rv-limit-btn').length === 3, 'Route has 25 / 100 / ∞ limit pills');
+      document.querySelector('.rv-limit-btn[data-limit="100"]').click(); await idle();
+      check(document.querySelector('.rv-limit-btn[data-limit="100"]').className.includes('active'), '100 limit pill becomes active');
+      document.querySelector('.rv-limit-btn[data-limit="25"]').click(); await idle();
+      document.querySelector('.rv-clear').click(); await idle();
+      check(document.querySelector('.rv-hops-count') && document.querySelector('.rv-hops-count').textContent === '0', 'Route Clear resets counter to 0');
+      $('[data-page="status"]').click(); await idle();
+      $('#clear-chat-metrics').click(); await idle();
+      check($('#status-chat-metrics-count').textContent === '0' && $('#status-chat-metrics-size').textContent === '0 B', 'Clear chat metrics resets count and size to 0 / 0 B');`);
+    await waitFor(() => configStore.readGlobalSettings().showChatGoogleLimits === false, 6000, 'showChatGoogleLimits=false persisted to isolated config.json');
+    assert.equal(configStore.readGlobalSettings().showChatGoogleLimits, false, 'showChatGoogleLimits toggle persisted false to isolated config.json via IPC');
+    await dom(ewc, `await idle();
+      $('[data-page="visual"]').click(); await idle();
+      input('#ui-show-chat-google-limits', true, 'change'); await idle();
+      check($('#ui-show-chat-google-limits').checked === true, 'Show Google limits in chat restored ON');`);
+    await waitFor(() => configStore.readGlobalSettings().showChatGoogleLimits === true, 6000, 'showChatGoogleLimits=true persisted to isolated config.json');
+    assert.equal(configStore.readGlobalSettings().showChatGoogleLimits, true, 'showChatGoogleLimits toggle persisted true back to isolated config.json via IPC');
     const savedPrompt = configStore.readSystemPrompt();
     assert.equal(savedPrompt.enabled, true, JSON.stringify(savedPrompt));
     assert.equal(savedPrompt.mode, 'append');
@@ -438,6 +471,116 @@ async function nativeSmoke() {
     assert.match(rawConfig, /socks5:\/\/user:pass@proxy\.example:1080/);
     assert.doesNotMatch(rawConfig, /SMOKE-SYNTHETIC-ONLY/);
     pass('Embedded Providers tab saves a profile with masked socks5 proxy credentials preserved in real config');
+    // --- Model access 3 compact multiselectors (Menu / Orchestrator / Executor) in real embedded window ---
+    const maSmoke = await dom(ewc, `await idle();
+      input('#language', 'en', 'change'); await idle();
+      $('[data-page="orchestrator"]').click(); await idle();
+      check(!$('#orchestrator-page').hidden, 'Orchestrator page visible');
+      check($$('#model-access-multiselect .ma-ms').length === 3, 'Exactly 3 multiselectors rendered');
+      check(!$('.orch-matrix-wrap') && !$('#orchestrator-custom-models') && !$('#orchestrator-native-models'), 'Old Model access matrix removed');
+      check($('#ma-trigger-menu .ma-ms-title').textContent === 'Show in Menu', 'Menu label EN');
+      check($('#ma-trigger-orchestrator .ma-ms-title').textContent === 'Show in Orchestrator', 'Orchestrator label EN');
+      check($('#ma-trigger-executor .ma-ms-title').textContent === 'Show in Executor', 'Executor label EN');
+
+      const parseColor = (c) => {
+        const s = String(c || '');
+        let m = s.match(/rgba?\\(\\s*([\\d.]+)[\\s,]+([\\d.]+)[\\s,]+([\\d.]+)(?:[\\s,/]+([\\d.]+))?\\s*\\)/i);
+        if (m) return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a: m[4] !== undefined ? Number(m[4]) : 1 };
+        m = s.match(/color\\(srgb\\s+([\\d.]+)\\s+([\\d.]+)\\s+([\\d.]+)(?:\\s*\\/\\s*([\\d.]+))?\\s*\\)/i);
+        if (m) return { r: Number(m[1]) * 255, g: Number(m[2]) * 255, b: Number(m[3]) * 255, a: m[4] !== undefined ? Number(m[4]) : 1 };
+        return null;
+      };
+      const isPinkHue = (c, minA) => {
+        const p = parseColor(c);
+        return Boolean(p && p.r >= 180 && p.g <= 110 && p.r >= p.b + 40 && p.a > (minA || 0.03));
+      };
+
+      document.documentElement.style.setProperty('--primary', '#ff2a78');
+      $('#ma-trigger-menu').click(); await idle();
+      await new Promise(r => setTimeout(r, 60));
+      const dd = $('#ma-dropdown-menu');
+      check(dd && !dd.hidden, 'Menu dropdown open');
+      check($('#ma-trigger-menu').getAttribute('aria-expanded') === 'true', 'Trigger aria-expanded true');
+      check(dd.parentElement === document.body, 'Dropdown portaled to body to avoid overflow clipping');
+      const csDd = getComputedStyle(dd);
+      const rect = dd.getBoundingClientRect();
+      const geomOk = rect.height > 0 && rect.width > 0 && rect.top >= -1 && rect.bottom <= window.innerHeight + 1 && rect.left >= -1 && rect.right <= window.innerWidth + 1;
+      check(geomOk, 'Dropdown real geometry inside viewport: ' + JSON.stringify({ top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right, h: rect.height, w: rect.width, ih: window.innerHeight, iw: window.innerWidth }));
+      check(csDd.position === 'fixed' && parseInt(csDd.zIndex, 10) >= 1000, 'Dropdown fixed high z-index: ' + csDd.position + ' / ' + csDd.zIndex);
+      check(csDd.maxHeight !== 'none' && parseFloat(csDd.maxHeight) <= 281, 'Dropdown max-height capped: ' + csDd.maxHeight);
+      const groups = $$('.ma-ms-group-label', dd).map(n => n.textContent);
+      check(groups.includes('Google / Stock') && groups.includes('Custom API'), 'Both Stock and Custom API groups present: ' + groups.join(', '));
+      check(Boolean(dd.querySelector('[role="separator"]')), 'Separator between Stock and Custom API groups present');
+
+      const activeOpt = dd.querySelector('.ma-ms-option[aria-selected="true"]');
+      check(Boolean(activeOpt), 'At least one active stock/custom option exists');
+      const checkEl = activeOpt.querySelector('.ma-ms-check');
+      check(checkEl && checkEl.textContent === '✓', 'Active option renders ✓ check');
+      const checkColor = getComputedStyle(checkEl).color;
+      const optBg = getComputedStyle(activeOpt).backgroundColor;
+      check(isPinkHue(checkColor, 0.5), 'Active ✓ check color uses pink --primary #ff2a78 (got ' + checkColor + ')');
+      check(isPinkHue(optBg, 0.03), 'Active row highlight uses pink --primary accent (got ' + optBg + ')');
+
+      // Click Custom API option: must toggle without closing, update counter and persist to config.json.
+      const customOpt = dd.querySelector('.ma-ms-option[data-ms-kind="custom"]');
+      check(Boolean(customOpt), 'Custom API model option rendered');
+      const customId = customOpt.getAttribute('data-custom-id');
+      const customWasSelected = customOpt.getAttribute('aria-selected') === 'true';
+      const countBefore = $('#ma-count-menu').textContent;
+      customOpt.click();
+      await new Promise(r => setTimeout(r, 160));
+      await idle();
+      check(!$('#ma-dropdown-menu').hidden && $('#ma-trigger-menu').getAttribute('aria-expanded') === 'true', 'Dropdown stays OPEN after clicking a custom model');
+      const customAfter = $('#ma-dropdown-menu').querySelector('.ma-ms-option[data-custom-id="' + customId + '"]');
+      const customNowSelected = customAfter.getAttribute('aria-selected') === 'true';
+      check(customNowSelected === !customWasSelected, 'Custom option aria-selected toggled');
+      const countAfter = $('#ma-count-menu').textContent;
+      check(countAfter !== countBefore, 'Counter updated after custom toggle: ' + countBefore + ' -> ' + countAfter);
+
+      // Only 1 selector open at a time.
+      $('#ma-trigger-orchestrator').click(); await idle();
+      check($('#ma-dropdown-menu').hidden && !$('#ma-dropdown-orchestrator').hidden, 'Opening Orchestrator closes Menu (max 1 open)');
+      check($$('#ma-dropdown-menu, #ma-dropdown-orchestrator, #ma-dropdown-executor').filter(d => !d.hidden).length === 1, 'Exactly one dropdown open at a time');
+
+      // Escape closes and focuses trigger.
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await idle();
+      check($('#ma-dropdown-orchestrator').hidden && $('#ma-trigger-orchestrator').getAttribute('aria-expanded') === 'false', 'Escape closes dropdown');
+      check(document.activeElement === $('#ma-trigger-orchestrator'), 'Escape returns focus to trigger');
+
+      // Outside click closes.
+      $('#ma-trigger-executor').click(); await idle();
+      check(!$('#ma-dropdown-executor').hidden, 'Executor dropdown opened');
+      document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      await idle();
+      check($('#ma-dropdown-executor').hidden, 'Outside click closes dropdown');
+
+      // Flip-up check when trigger sits near bottom of viewport.
+      $('#ma-trigger-executor').style.position = 'fixed';
+      $('#ma-trigger-executor').style.left = '40px';
+      $('#ma-trigger-executor').style.top = (window.innerHeight - 50) + 'px';
+      $('#ma-trigger-executor').click(); await idle();
+      await new Promise(r => setTimeout(r, 40));
+      const ddEx = $('#ma-dropdown-executor');
+      const rEx = ddEx.getBoundingClientRect();
+      const flippedAbove = !ddEx.hidden && rEx.bottom <= window.innerHeight + 1 && rEx.top >= -1 && rEx.height > 0;
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      $('#ma-trigger-executor').style.position = '';
+      $('#ma-trigger-executor').style.left = '';
+      $('#ma-trigger-executor').style.top = '';
+      document.documentElement.style.removeProperty('--primary');
+      return { customId, customWasSelected, customNowSelected, countBefore, countAfter, checkColor, optBg, flippedAbove, triggerRestoredOpen: $('#ma-dropdown-executor').hidden };
+    `);
+    assert.equal(maSmoke.flippedAbove, true, 'Dropdown flips upward instead of overflowing bottom of viewport');
+    let customSavedModel = null;
+    for (const p of configStore.list()) {
+      const found = (p.models || []).find(m => String(m.id) === String(maSmoke.customId));
+      if (found) customSavedModel = found;
+    }
+    assert.ok(customSavedModel, 'Toggled custom model exists in real configStore');
+    assert.equal(customSavedModel.enabledInSelector, !maSmoke.customWasSelected, 'Custom model enabledInSelector persisted to real configStore');
+    assert.equal(maSmoke.customNowSelected, !maSmoke.customWasSelected);
+    pass('Model access 3 multiselectors: 2 groups + separator, pink --primary #ff2a78 accent via getComputedStyle, toggle without close + persist, exclusivity, Escape/outside close and upward flip');
     // --- Sidebar button + trigger cycle with a synthetic local hub page and fixture Antigravity app.asar ---
     const http = require('node:http');
     const hubHtml = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src 'none'; connect-src 'self'; object-src 'none'; base-uri 'none'"><title>Hub fixture</title></head>
@@ -659,6 +802,958 @@ async function nativeSmoke() {
     await waitFor(()=>childContents.isDestroyed(),3000,'child WebContents destruction');
     overlayHost2.destroy();
     pass('Real transparent WebContentsView: button geometry, dark/light live theme, compact shell, model checks/picker, clamped JS drag, backdrop/Escape, resize, delayed detach, fast-toggle cancellation, host rebinding and cleanup');
+
+    // Real getComputedStyle verification of AgavaModelSettingsFlyout (compact autosave, switches on/off, inputs, no Save/Cancel/footer).
+    const { patchModelMenu: patchMenuForSmoke } = require(path.join(appRoot, 'src', 'core', 'patches', 'model-menu-patch.cjs'));
+    const xbdSmokeBundle =
+      `(function(){'use strict';` +
+      `var Rx_=globalThis.React;var Ctx_=(0,Rx_.createContext)(null);` +
+      `function IsOrch_(m){return m?m==="gemini-pro-coordinator"||m==="gemini-pro-orchestrator"||m.startsWith("gemini-pro-orchestrator-"):!1}` +
+      `function IsOrchRow_(o){return IsOrch_(o?.modelId)}` +
+      `function FilterRoles_(a,b,c=DefRoles_){var d=new Set(b==="orchestrator"?c.orchestrators:c.executors);return a.filter(f=>!f.disabled)}` +
+      `var EffRe_=/-(none|low|medium|high|xhigh|max)(?:-effort)?$/;` +
+      `var UseMS_=()=>{var s=(0,Rx_.useContext)(Ctx_);if(!s)throw Error("Missing ModelSelectorProvider");return s};` +
+      `var SetCtx_=(0,Rx_.createContext)(void 0),UseSet_=()=>{var s=(0,Rx_.useContext)(SetCtx_);if(!s)throw Error("useSettings must be used within a SettingsContext.Provider");return s},GetSetState_=()=>{var s=UseSet_();return(0,Rx_.useCallback)(()=>s.getState(),[s])};` +
+      `var Prefs_={ORCHESTRATOR_MODEL:"orchestratorModel",ORCHESTRATOR_EXECUTOR_MODEL:"orchestratorExecutorModel"};` +
+      `var x={fn:function(q){return q.choice.case==="model"?z.modelOrAlias.choice.value:MEnum_.Model.UNSPECIFIED},supportedMimeTypes:new Map()};` +
+      `function MenuItem_({children:ch}){return Rx_.createElement("div",{"data-testid":"menu-item-check"},ch)}` +
+      `function Sep_({className:cl}){return Rx_.createElement("hr",sj("h-px bg-border my-1",cl))}` +
+      `var RowComp_=({model:m})=>{var {setSelectedModel:sm}=UseMS_();return Rx_.createElement(Sub_,{title:x.effortGroup.base},Rx_.createElement(SubTrig_,{selected:x.baseActive,disabled:!1,"data-testid":"model-selector-effort-group-row"},Rx_.createElement(Icon_,{iconDetails:m.iconDetails,reserveSlot:!1})),Rx_.createElement(SubCont_,{side:"right",align:"start",className:"min-w-40 max-w-60"},Rx_.createElement(MenuItem_,{key:"k",selected:!1,onClick:()=>{},"data-testid":"model-selector-effort-option"})))};` +
+      `var GroupComp_=({group:g})=>Rx_.createElement("div",{className:"flex flex-col gap-px"},g.options.map(o=>Rx_.createElement(RowComp_,{key:o.label,model:o})));` +
+      `var SymIcon_=({name:nm,className:cl,size:sz=16,onClick:oc})=>Rx_.createElement("span",{className:"google-symbols"});` +
+      `var EffIdx_=(a,b)=>{if(a.length===0)return new Map;return new Map()};` +
+      `var GetEff_=(a,b)=>{var c=m.get(b);if(c)return c;if(c.byEffort.size<2)return null};` +
+      `var render=hasG_?grpList_.map(gr=>gr.options.length>0&&Rx_.createElement(GroupComp_,{key:gr.groupName,group:gr})):Rx_.createElement("div",{"data-testid":"model-selector-empty"});` +
+      `globalThis.__agavaSmokeXBd=(a_,p_,b_,c_,m_)=>{var u_=chrome.i18n.getMessage("8658516442183101445");return a_||p_||b_||c_||m_?Rx_.createElement("div",{className:"flex flex-col shrink-0"},(a_||p_||b_||c_||m_)&&Rx_.createElement(Sep_,null),Rx_.createElement("div",{className:"flex flex-col gap-0.5"},a_,p_&&Rx_.createElement(Sub_,{title:"Usage"},Rx_.createElement(SubTrig_,{"data-testid":"model-selector-view-usage"},Rx_.createElement("span",null,"View Usage"))),b_,c_&&Rx_.createElement("div",{"data-testid":"model-selector-plan-footer"},"Upgrade to AI Ultra"),m_&&Rx_.createElement("div",{"data-testid":"model-selector-upgrade-banner"},"Upgrade to AI Ultra"))):Rx_.createElement(Rx_.Fragment,null)};` +
+      `})();`;
+    const patchedXbdSmokeSrc = 'function(){' + patchMenuForSmoke(xbdSmokeBundle).replace('AgavaHub=(', 'AgavaHub=globalThis.__agavaSmokeHub=(') + '}';
+    const menuRuntimeSrc = fs.readFileSync(path.join(appRoot, 'src', 'core', 'patches', 'model-menu-runtime.js'), 'utf8');
+    const ctxRuntimeSrc = fs.readFileSync(path.join(appRoot, 'src', 'core', 'patches', 'context-usage-runtime.js'), 'utf8');
+    const computedChecksFn = async function (menuSrcFactory, menuSrc, ctxSrc, runPatchedXbd, ctxSrcFactory) {
+      const prevReactDOM = globalThis.ReactDOM;
+      const prevFetch = globalThis.fetch;
+      const intervals = [];
+      const origSetInterval = window.setInterval.bind(window);
+      const rootStyle = document.documentElement.style;
+      for (const [k, v] of [['--card', '#141418'], ['--secondary', '#27272c'], ['--border', '#3a3a44'], ['--foreground', '#f4f4f6']]) {
+        if (!getComputedStyle(document.documentElement).getPropertyValue(k).trim()) rootStyle.setProperty(k, v);
+      }
+      rootStyle.setProperty('--primary', '#ff2a78');
+      rootStyle.setProperty('--color-accent-emphasis', '#2563eb');
+      const isPinkish = (c) => {
+        if (!c) return false;
+        const mRgb = String(c).match(/rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:[\s,/]+([\d.]+))?\s*\)/i);
+        if (mRgb) {
+          const r = Number(mRgb[1]), g = Number(mRgb[2]), b = Number(mRgb[3]), a = mRgb[4] !== undefined ? Number(mRgb[4]) : 1;
+          return r >= 230 && g <= 75 && b >= 95 && b <= 155 && a > 0.05;
+        }
+        const mSrgb = String(c).match(/color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+))?\s*\)/i);
+        if (mSrgb) {
+          const r = Number(mSrgb[1]) * 255, g = Number(mSrgb[2]) * 255, b = Number(mSrgb[3]) * 255, a = mSrgb[4] !== undefined ? Number(mSrgb[4]) : 1;
+          return r >= 230 && g <= 75 && b >= 95 && b <= 155 && a > 0.05;
+        }
+        return false;
+      };
+      const shim = {
+        Fragment: '__frag__',
+        createElement(type, props, ...children) {
+          return { type, props: props || {}, children: children.flat(Infinity).filter(c => c !== null && c !== undefined && c !== false && c !== true) };
+        },
+        useState(init) { return [typeof init === 'function' ? init() : init, function () {}]; },
+        useRef(init) { return { current: init }; },
+        useEffect() {},
+        useMemo(fn) { return fn(); },
+        useSyncExternalStore(_sub, getSnap) { return typeof getSnap === 'function' ? getSnap() : null; },
+        useContext() { return null; },
+        Component: null,
+      };
+      function mount(node, depth) {
+        if (node === null || node === undefined || node === false || node === true) return document.createDocumentFragment();
+        if (depth > 30) return document.createDocumentFragment();
+        if (typeof node === 'string' || typeof node === 'number') return document.createTextNode(String(node));
+        if (Array.isArray(node)) {
+          const frag = document.createDocumentFragment();
+          for (const c of node) frag.appendChild(mount(c, depth + 1));
+          return frag;
+        }
+        if (node && node.__portal === true) {
+          const host = node.target || document.body;
+          const target = host === document.body ? document.createElement('div') : host;
+          if (host === document.body) {
+            target.setAttribute('data-agava-portal-host', '1');
+            document.body.appendChild(target);
+          }
+          target.appendChild(mount(node.node, depth + 1));
+          const ph = document.createElement('span');
+          ph.style.display = 'none';
+          ph.setAttribute('data-portal-anchor', '1');
+          return ph;
+        }
+        if (typeof node.type === 'function') {
+          const out = node.type(Object.assign({}, node.props || {}, { children: node.children || [] }));
+          return mount(out, depth + 1);
+        }
+        if (node.type === '__frag__' || node.type === Symbol.for('react.fragment')) {
+          return mount(node.children || [], depth + 1);
+        }
+        const el = document.createElement(typeof node.type === 'string' ? node.type : 'div');
+        const p = node.props || {};
+        for (const k of Object.keys(p)) {
+          const v = p[k];
+          if (k === 'children' || k === 'ref' || k.startsWith('on')) continue;
+          if (k === 'style' && v && typeof v === 'object') {
+            for (const sk of Object.keys(v)) {
+              if (v[sk] !== undefined && v[sk] !== null) el.style[sk] = String(v[sk]);
+            }
+          } else if (k === 'className') {
+            if (typeof v === 'string') el.className = v;
+          } else if (k === 'value') {
+            el.value = v === undefined || v === null ? '' : String(v);
+          } else if (k === 'disabled') {
+            el.disabled = Boolean(v);
+            if (v) el.setAttribute('disabled', '');
+          } else if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+            el.setAttribute(k, String(v));
+          }
+        }
+        if (p.ref && typeof p.ref === 'object') p.ref.current = el;
+        if (typeof p.ref === 'function') p.ref(el);
+        const kids = node.children || [];
+        for (const c of kids) el.appendChild(mount(c, depth + 1));
+        return el;
+      }
+      const result = {};
+      const wrapper = document.createElement('div');
+      try {
+        globalThis.ReactDOM = { createPortal: (n) => n };
+        globalThis.fetch = function () { return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, customModels: [], orchestrator: {} }) }); };
+        window.setInterval = function (fn, ms) { const id = origSetInterval(fn, ms); intervals.push(id); return id; };
+        const factory = menuSrcFactory;
+        const mkEl = (tag) => (p) => shim.createElement(tag, p, ...((p && p.children) || []));
+        const D = {
+          I: shim, iconDefs: {},
+          BX: () => ({ modelOptions: [], selectedModel: null, setSelectedModel() {} }),
+          uX: () => false, J: { Model: { UNSPECIFIED: 0 } },
+          zX: (p) => shim.createElement('span', p), ZM: (p) => shim.createElement('div', p, ...(p.children || [])),
+          RM: (p) => shim.createElement('div', p, ...(p.children || [])), $M: (p) => shim.createElement('div', p, ...(p.children || [])),
+          SM: (p) => shim.createElement('div', p, ...(p.children || [])), MBd: null, WM: mkEl('hr'),
+        };
+        const hub = factory(D);
+        hub._setStateForTest({ ok: true, language: 'ru', hideUpgradeBanner: true, customModels: [], orchestrator: {} });
+        result.hideUpgWhenTrue = hub.shouldHideUpgrade() === true;
+        hub._setStateForTest({ ok: true, language: 'ru', hideUpgradeBanner: false, uiSettings: { hideUpgradeBanner: false }, customModels: [], orchestrator: {} });
+        result.hideUpgWhenFalse = hub.shouldHideUpgrade() === false;
+        hub._setStateForTest({ ok: true, language: 'ru', hideUpgradeBanner: true, uiSettings: { hideUpgradeBanner: true }, customModels: [], orchestrator: {} });
+
+        const tree = hub._AgavaModelSettingsFlyout({
+          cm: { id: 'm1', label: 'Kimi K3.2 Flash', contextWindow: 256000, maxOutputTokens: 8192, supportsImages: true, advancedParameters: false },
+          pos: { top: 20, left: 20, side: 'left' },
+          onClose() {},
+        });
+        wrapper.appendChild(mount(tree, 0));
+        document.body.appendChild(wrapper);
+        void wrapper.offsetHeight;
+
+        const isOpaque = (c) => Boolean(c) && c !== 'transparent' && c !== 'rgba(0, 0, 0, 0)';
+        const closeBtn = wrapper.querySelector('[data-testid="agava-model-settings-close"]');
+        const savedBadge = wrapper.querySelector('[data-testid="agava-model-settings-saved"]');
+        const swOn = wrapper.querySelector('[data-testid="agava-switch-images"]');
+        const swOff = wrapper.querySelector('[data-testid="agava-switch-advanced"]');
+        const numInput = wrapper.querySelector('[data-testid="agava-input-cw"]');
+        const panel = wrapper.querySelector('[data-testid="agava-model-settings-flyout"]');
+        result.noSaveCancelButtons = !wrapper.querySelector('[data-testid="agava-model-settings-save"]')
+          && !wrapper.querySelector('[data-testid="agava-model-settings-cancel"]')
+          && !wrapper.querySelector('[data-testid="agava-model-settings-footer"]');
+        result.hasSavedBadge = Boolean(savedBadge);
+        result.swOnChecked = swOn && swOn.getAttribute('aria-checked');
+        result.swOffChecked = swOff && swOff.getAttribute('aria-checked');
+        result.swOnBg = swOn ? getComputedStyle(swOn).backgroundColor : '';
+        result.swOffBg = swOff ? getComputedStyle(swOff).backgroundColor : '';
+        result.swTracksDistinctOpaque = isOpaque(result.swOnBg) && isOpaque(result.swOffBg) && result.swOnBg !== result.swOffBg;
+        result.swOnPink = isPinkish(result.swOnBg) && !String(result.swOnBg).includes('96, 165, 250');
+        if (numInput) {
+          const localFind = (n) => {
+            if (!n || typeof n !== 'object') return null;
+            if (Array.isArray(n)) { for (const x of n) { const r = localFind(x); if (r) return r; } return null; }
+            if (n.props && n.props['data-testid'] === 'agava-input-cw') return n;
+            if (n.__portal) { const rp = localFind(n.__portal); if (rp) return rp; }
+            return localFind(n.children || (n.props && n.props.children) || null);
+          };
+          const inVNode = localFind(tree);
+          if (inVNode && typeof inVNode.props.onFocus === 'function') {
+            inVNode.props.onFocus({ target: numInput });
+            result.inputFocusBorderPinkVal = getComputedStyle(numInput).borderTopColor;
+            result.inputFocusBorderPink = isPinkish(result.inputFocusBorderPinkVal);
+            if (typeof inVNode.props.onBlur === 'function') inVNode.props.onBlur({ target: numInput });
+          } else result.inputFocusBorderPink = false;
+        } else result.inputFocusBorderPink = false;
+        result.inputBg = numInput ? getComputedStyle(numInput).backgroundColor : '';
+        result.inputBorderWidth = numInput ? parseFloat(getComputedStyle(numInput).borderTopWidth) : 0;
+        result.inputOk = Boolean(numInput) && isOpaque(result.inputBg) && result.inputBorderWidth > 0;
+        result.panelBg = panel ? getComputedStyle(panel).backgroundColor : '';
+        result.panelOpaque = isOpaque(result.panelBg);
+        const txt = (wrapper.textContent || '');
+        result.hasRuStrings = txt.includes('Окно контекста') && txt.includes('Разрешить изображения') && !txt.includes('Сохранить') && !txt.includes('Отмена');
+        result.noForbiddenText = !txt.includes('Upgrade to AI Ultra') && !txt.includes('Gemini used in chat') && !txt.includes('Applies to new chats') && !txt.includes('Применится в новом чате');
+        result.srcClean = !ctxSrc.includes('Gemini used in chat') && !ctxSrc.includes('Расход Gemini в чате') && !ctxSrc.includes('GeminiQuotaDeltaRow')
+          && !ctxSrc.includes('max-h-44') && !ctxSrc.includes('32rem')
+          && !menuSrc.includes('Applies to new chats') && !menuSrc.includes('Применится в новом чате') && !menuSrc.includes('renderNativeEffortFlyoutPanel');
+
+        const inspectBtnGeometry = (rootEl, pEl, btnEl) => {
+          if (!btnEl || !pEl) return { ok: false, reason: 'missing element' };
+          const r = btnEl.getBoundingClientRect();
+          const pr = pEl.getBoundingClientRect();
+          const cs = getComputedStyle(btnEl);
+          const pcs = getComputedStyle(pEl);
+          const visible = cs.display !== 'none' && cs.visibility !== 'hidden' && pcs.display !== 'none' && pcs.visibility !== 'hidden';
+          const sizeOk = r.width > 0 && r.height > 0;
+          const inViewport = r.left >= -0.5 && r.top >= -0.5 && r.right <= window.innerWidth + 0.5 && r.bottom <= window.innerHeight + 0.5
+            && pr.left >= -0.5 && pr.top >= -0.5 && pr.right <= window.innerWidth + 0.5 && pr.bottom <= window.innerHeight + 0.5;
+          const inPanel = r.left >= pr.left - 0.5 && r.right <= pr.right + 0.5 && r.top >= pr.top - 0.5 && r.bottom <= pr.bottom + 0.5;
+          return { ok: visible && sizeOk && inViewport && inPanel, rect: { x: r.x, y: r.y, w: r.width, h: r.height }, panel: { x: pr.x, y: pr.y, w: pr.width, h: pr.height }, visible, sizeOk, inViewport, inPanel };
+        };
+        result.baseCloseGeom = inspectBtnGeometry(wrapper, panel, closeBtn);
+        result.baseInputGeom = inspectBtnGeometry(wrapper, panel, numInput);
+        result.baseSwitchGeom = inspectBtnGeometry(wrapper, panel, swOn);
+        result.basePanelWidth = panel ? Math.round(panel.getBoundingClientRect().width) : 0;
+        result.baseInputHeight = numInput ? Math.round(numInput.getBoundingClientRect().height) : 0;
+
+        // Mount a second flyout with advancedParameters=true AND near bottom of viewport to ensure footer still fits.
+        if (wrapper.parentNode) wrapper.parentNode.removeChild(wrapper);
+        const wrapper2 = document.createElement('div');
+        const treeAdv = hub._AgavaModelSettingsFlyout({
+          cm: { id: 'm2', label: 'deepseek-v4.1-flash-1214(cheapvibecode)', contextWindow: 750000, maxOutputTokens: 16384, supportsImages: true, advancedParameters: true, temperature: 0.5, topP: 0.9 },
+          pos: { top: Math.max(8, window.innerHeight - 180), left: Math.max(8, Math.floor(window.innerWidth / 2) - 460), side: 'left' },
+          onClose() {},
+        });
+        wrapper2.appendChild(mount(treeAdv, 0));
+        document.body.appendChild(wrapper2);
+        void wrapper2.offsetHeight;
+        const panel2 = wrapper2.querySelector('[data-testid="agava-model-settings-flyout"]');
+        const close2 = wrapper2.querySelector('[data-testid="agava-model-settings-close"]');
+        result.advNoSaveCancel = !wrapper2.querySelector('[data-testid="agava-model-settings-save"]') && !wrapper2.querySelector('[data-testid="agava-model-settings-cancel"]');
+        result.advCloseGeom = inspectBtnGeometry(wrapper2, panel2, close2);
+        result.advFieldsPresent = Boolean(wrapper2.querySelector('[data-testid="agava-settings-advanced-fields"]'));
+        result.advTempInput = Boolean(wrapper2.querySelector('[data-testid="agava-input-temp"]')) && Boolean(wrapper2.querySelector('[data-testid="agava-input-topP"]'));
+        result.advPanelOpaque = panel2 ? isOpaque(getComputedStyle(panel2).backgroundColor) : false;
+        if (wrapper2.parentNode) wrapper2.parentNode.removeChild(wrapper2);
+
+        // Verify Custom API row with brand icon, Max effort fallback, native effort submenu, and pinned Orchestrator footer.
+        const deepseekCm = {
+          id: 'ds1', slug: 'bridge-ds1', label: 'deepseek-v4.1-flash-1214(cheapvibecode)', icon: 'deepseek', profileId: 'p1',
+          contextWindow: 750000, maxOutputTokens: 8192, reasoningEffort: 'max', enabled: true, enabledInSelector: true,
+          allowAsOrchestrator: true, allowAsExecutor: true,
+          variants: [{ modelId: 'bridge-ds1', label: 'deepseek-v4.1-flash-1214(cheapvibecode)', effort: '', slot: 408, model: 'MODEL_PLACEHOLDER_M408', wireModel: 'MODEL_PLACEHOLDER_M408' }],
+        };
+        hub._setStateForTest({ ok: true, language: 'ru', hubMode: 'orchestrator', customModels: [deepseekCm], orchestrator: { orchestratorModelId: 'gemini-4-neon', executorModelId: 'bridge-ds1', executorEffort: 'high' } });
+        const dsOpts = [
+          { modelId: 'bridge-ds1-low', label: 'deepseek-v4.1-flash-1214(cheapvibecode) (Low)', value: 1408, model: 'MODEL_PLACEHOLDER_M408' },
+          { modelId: 'bridge-ds1-high', label: 'deepseek-v4.1-flash-1214(cheapvibecode) (High)', value: 1412, model: 'MODEL_PLACEHOLDER_M412' },
+          { modelId: 'bridge-ds1-max', label: 'deepseek-v4.1-flash-1214(cheapvibecode) (Max)', value: 1413, model: 'MODEL_PLACEHOLDER_M413' },
+        ];
+        const dsRowTree = hub._AgavaCustomModelMenuItem({ opt: dsOpts[2], cm: deepseekCm, modelOptions: dsOpts, selectedModel: null });
+        const wrapDs = document.createElement('div');
+        wrapDs.appendChild(mount(dsRowTree, 0));
+        document.body.appendChild(wrapDs);
+        result.dsHasBrandIcon = Boolean(wrapDs.querySelector('[data-agava-brand-icon="deepseek"]'));
+        result.dsHasMaxLabel = (wrapDs.textContent || '').includes('Max');
+        result.dsHasNativeEffortList = Boolean(wrapDs.querySelector('[data-testid="agava-custom-effort-list"]'));
+        if (wrapDs.parentNode) wrapDs.parentNode.removeChild(wrapDs);
+
+        const wrapFooter = document.createElement('div');
+        wrapFooter.appendChild(mount(hub.renderOrchestratorFooter(), 0));
+        document.body.appendChild(wrapFooter);
+        result.footerHasOrch = Boolean(wrapFooter.querySelector('[data-testid="agava-orchestrator-footer"]'));
+        result.footerHasIcon = Boolean(wrapFooter.querySelector('[data-agava-orchestrator-icon]'));
+        result.footerHasPair = Boolean(wrapFooter.querySelector('[data-testid="agava-orchestrator-pair-badge"]'));
+        result.footerSeparatorCount = wrapFooter.querySelectorAll('hr').length;
+        if (wrapFooter.parentNode) wrapFooter.parentNode.removeChild(wrapFooter);
+
+        // Execute really patched XBd with hideUpgradeBanner: true and confirm BOTH Orchestrator and View Usage exist in DOM.
+        const prevReact = globalThis.React;
+        const prevChrome = globalThis.chrome;
+        const prevSub = globalThis.Sub_, prevSubTrig = globalThis.SubTrig_, prevSubCont = globalThis.SubCont_;
+        const prevIcon = globalThis.Icon_, prevDefRoles = globalThis.DefRoles_, prevMEnum = globalThis.MEnum_;
+        const prevHasG = globalThis.hasG_, prevGrpList = globalThis.grpList_;
+        const xbdWrap = document.createElement('div');
+        try {
+          const ctxVal = { modelOptions: [], selectedModel: null, setSelectedModel() {} };
+          globalThis.React = Object.assign({}, shim, {
+            createContext: () => ({ Provider: (p) => shim.createElement(shim.Fragment, null, ...(p.children || [])) }),
+            useContext: () => ctxVal,
+            useCallback: (fn) => fn,
+          });
+          globalThis.chrome = { i18n: { getMessage: (k) => 'msg-' + k } };
+          globalThis.Sub_ = (p) => shim.createElement('div', p, ...(p.children || []));
+          globalThis.SubTrig_ = (p) => shim.createElement('div', p, ...(p.children || []));
+          globalThis.SubCont_ = (p) => shim.createElement('div', p, ...(p.children || []));
+          globalThis.Icon_ = () => shim.createElement('span', null);
+          globalThis.DefRoles_ = { orchestrators: [], executors: [] };
+          globalThis.MEnum_ = { Model: { UNSPECIFIED: 0 } };
+          globalThis.sj = (c) => ({ className: c });
+          globalThis.hasG_ = false;
+          globalThis.grpList_ = [];
+          runPatchedXbd();
+          globalThis.__agavaSmokeHub._setStateForTest({ ok: true, language: 'ru', hideUpgradeBanner: true, uiSettings: { hideUpgradeBanner: true }, customModels: [], orchestrator: { orchestratorModelId: 'gemini-4-neon', executorModelId: 'bridge-ds1', executorEffort: 'high' } });
+          const xbdTree = globalThis.__agavaSmokeXBd(null, true, null, { name: 'Pro' }, true);
+          xbdWrap.appendChild(mount(xbdTree, 0));
+          document.body.appendChild(xbdWrap);
+          const xbdTxt = xbdWrap.textContent || '';
+          result.patchedXbdHasOrch = Boolean(xbdWrap.querySelector('[data-testid="model-selector-orchestrator"]'));
+          result.patchedXbdHasOrchIcon = Boolean(xbdWrap.querySelector('[data-agava-orchestrator-icon]'));
+          result.patchedXbdHasViewUsage = Boolean(xbdWrap.querySelector('[data-testid="model-selector-view-usage"]')) && xbdTxt.includes('View Usage');
+          result.patchedXbdHidesUpgrade = !xbdTxt.includes('Upgrade to AI Ultra') && !xbdWrap.querySelector('[data-testid="model-selector-plan-footer"]') && !xbdWrap.querySelector('[data-testid="model-selector-upgrade-banner"]');
+          result.patchedXbdSeparators = xbdWrap.querySelectorAll('hr').length;
+        } finally {
+          if (xbdWrap.parentNode) xbdWrap.parentNode.removeChild(xbdWrap);
+          globalThis.React = prevReact;
+          globalThis.chrome = prevChrome;
+          globalThis.Sub_ = prevSub; globalThis.SubTrig_ = prevSubTrig; globalThis.SubCont_ = prevSubCont;
+          globalThis.Icon_ = prevIcon; globalThis.DefRoles_ = prevDefRoles; globalThis.MEnum_ = prevMEnum;
+          globalThis.hasG_ = prevHasG; globalThis.grpList_ = prevGrpList;
+          delete globalThis.__agavaSmokeXBd; delete globalThis.__agavaSmokeHub;
+        }
+
+        // === Task 1 & Task 2 & Task 3 extended smoke checks ===
+        globalThis.ReactDOM = { createPortal: (n, target) => ({ __portal: true, node: n, target }) };
+        let menuPopup = null;
+        const prevUseContext = shim.useContext;
+        const prevDPl = D.Pl, prevDIj = D.ij, prevDPcb = D.pCb, prevDJ = D.J, prevDBX = D.BX;
+        try {
+          menuPopup = document.createElement('div');
+          menuPopup.className = 'agy-overlay surface-glass animate-slideIn';
+          menuPopup.style.cssText = 'position:fixed;left:560px;top:70px;width:300px;height:420px;overflow:visible;padding:4px;background:rgb(24,24,28);border:1px solid rgb(58,58,68);box-sizing:border-box;';
+          document.body.appendChild(menuPopup);
+
+          const settingsTree = hub._AgavaModelSettingsFlyout({
+            cm: { id: 'm1', label: 'Kimi K3.2 Flash', contextWindow: 256000, maxOutputTokens: 8192, supportsImages: true, advancedParameters: false },
+            pos: { top: 90, left: 280, localTop: 20, side: 'left', menuEl: menuPopup, canMountInMenu: true },
+            onClose() {},
+          });
+          menuPopup.appendChild(mount(settingsTree, 0));
+          void menuPopup.offsetHeight;
+          const syncPanel = menuPopup.querySelector('[data-testid="agava-model-settings-flyout"]');
+          result.settingsInMenuPopup = Boolean(syncPanel) && syncPanel.getAttribute('data-sync-container') === 'menu-popup';
+          result.settingsPanelWidth = syncPanel ? Math.round(syncPanel.getBoundingClientRect().width) : 0;
+          result.settingsPanelTransition = syncPanel ? getComputedStyle(syncPanel).transitionDuration : '';
+          result.settingsNoFooterButtons = Boolean(syncPanel)
+            && !syncPanel.querySelector('[data-testid="agava-model-settings-save"]')
+            && !syncPanel.querySelector('[data-testid="agava-model-settings-cancel"]')
+            && !syncPanel.querySelector('[data-testid="agava-model-settings-footer"]');
+          const syncClose = syncPanel && syncPanel.querySelector('[data-testid="agava-model-settings-close"]');
+          const syncInput = syncPanel && syncPanel.querySelector('[data-testid="agava-input-cw"]');
+          const syncSw = syncPanel && syncPanel.querySelector('[data-testid="agava-switch-images"]');
+          const syncSwRect = syncSw ? syncSw.getBoundingClientRect() : { width: 0, height: 0 };
+          result.settingsSwitchSize = { w: Math.round(syncSwRect.width), h: Math.round(syncSwRect.height) };
+          result.settingsCloseGeom = inspectBtnGeometry(menuPopup, syncPanel, syncClose);
+          result.settingsInputGeom = inspectBtnGeometry(menuPopup, syncPanel, syncInput);
+          let reachedMenuPopup = 0;
+          const onMenuClick = () => { reachedMenuPopup += 1; };
+          menuPopup.addEventListener('click', onMenuClick);
+          if (syncSw) syncSw.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+          menuPopup.removeEventListener('click', onMenuClick);
+          result.settingsClickBubblesToRoot = reachedMenuPopup === 1;
+          // Measure exact outer-border-to-outer-border left flyout gap (6px) after disabling entrance animations.
+          if (syncPanel) {
+            menuPopup.style.animation = 'none';
+            menuPopup.style.transform = 'none';
+            syncPanel.style.animation = 'none';
+            syncPanel.style.transition = 'none';
+            syncPanel.style.transform = 'none';
+            void menuPopup.offsetHeight;
+            result.settingsLeftGapPx = Math.round((menuPopup.getBoundingClientRect().left - syncPanel.getBoundingClientRect().right) * 10) / 10;
+          }
+          menuPopup.innerHTML = '';
+
+          let bxDepth = 0;
+          const strictCtx = {
+            modelOptions: [],
+            selectedModel: { modelId: 'gemini-pro-orchestrator-neon', label: 'Orchestrator', value: 537 },
+            setSelectedModel(opt) { result.customSelectedOpt = opt; },
+            orchestratorPick: { model: 103, select(v) { result.orchSelectedValue = v; } },
+            userStatus: { cascadeModelConfigData: { groupedModels: { 'gemini-4-neon': { defaultThinkingSuffix: 'medium' }, 'gemini-4-carbon': { defaultThinkingSuffix: 'medium' } } } },
+          };
+          const prefWrites = [];
+          const settingsStoreMock = {
+            getState: () => ({
+              getPrefValue: (k) => (k === 'orchestratorModel' ? 103 : 1412),
+              setPrefValue: (k, v) => prefWrites.push({ k, v }),
+              setPrefValues: (obj) => prefWrites.push(obj),
+            }),
+          };
+          const SETTINGS_CTX = { __settings: settingsStoreMock };
+          shim.useContext = (c) => (c === SETTINGS_CTX ? settingsStoreMock : null);
+          D.Pl = SETTINGS_CTX;
+          D.ij = { ORCHESTRATOR_MODEL: 'orchestratorModel', ORCHESTRATOR_EXECUTOR_MODEL: 'orchestratorExecutorModel' };
+          D.pCb = (p) => ({ __portal: true, node: p.children, target: document.body });
+          D.J = { Model: { UNSPECIFIED: 0 } };
+          D.BX = () => {
+            if (bxDepth <= 0) throw new Error('Invalid hook call: D.BX outside render');
+            return strictCtx;
+          };
+
+          const customCm = {
+            id: 'ds1', slug: 'bridge-ds1', label: 'deepseek-v4.1-flash-1214(cheapvibecode)', icon: 'deepseek',
+            contextWindow: 750000, maxOutputTokens: 8192, reasoningEffort: 'max', enabled: true, enabledInSelector: true,
+            allowAsOrchestrator: true, allowAsExecutor: true,
+            thinkingSlots: { low: 410, high: 412, max: 413 },
+            variants: [
+              { modelId: 'bridge-ds1-low', label: 'deepseek-v4.1-flash-1214(cheapvibecode) (Low)', effort: 'low', slot: 410, model: 'MODEL_PLACEHOLDER_M410', wireModel: 'MODEL_PLACEHOLDER_M410' },
+              { modelId: 'bridge-ds1-high', label: 'deepseek-v4.1-flash-1214(cheapvibecode) (High)', effort: 'high', slot: 412, model: 'MODEL_PLACEHOLDER_M412', wireModel: 'MODEL_PLACEHOLDER_M412' },
+              { modelId: 'bridge-ds1-max', label: 'deepseek-v4.1-flash-1214(cheapvibecode) (Max)', effort: 'max', slot: 413, model: 'MODEL_PLACEHOLDER_M413', wireModel: 'MODEL_PLACEHOLDER_M413' },
+            ],
+          };
+          const realCustomOpts = [
+            { modelId: 'bridge-ds1-low', label: 'deepseek-v4.1-flash-1214(cheapvibecode) (Low)', value: 1410, model: 'MODEL_PLACEHOLDER_M410' },
+            { modelId: 'bridge-ds1-high', label: 'deepseek-v4.1-flash-1214(cheapvibecode) (High)', value: 1412, model: 'MODEL_PLACEHOLDER_M412' },
+            { modelId: 'bridge-ds1-max', label: 'deepseek-v4.1-flash-1214(cheapvibecode) (Max)', value: 1413, model: 'MODEL_PLACEHOLDER_M413' },
+          ];
+          strictCtx.modelOptions = realCustomOpts;
+          const postedBodies = [];
+          globalThis.fetch = function (url, init) {
+            if (init && init.body) postedBodies.push({ url: String(url), body: JSON.parse(init.body) });
+            return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, customModels: [customCm], orchestrator: {} }) });
+          };
+          hub._setStateForTest({
+            ok: true, language: 'ru', hubMode: 'orchestrator', customModels: [customCm],
+            orchestrator: { orchestratorModelId: 'gemini-4-neon', orchestratorEffort: 'low', executorModelId: 'bridge-ds1', executorEffort: 'high' },
+          });
+
+          bxDepth++;
+          let customRowTree;
+          try {
+            customRowTree = hub._AgavaCustomModelMenuItem({ opt: realCustomOpts[2], cm: customCm, modelOptions: realCustomOpts, selectedModel: strictCtx.selectedModel });
+          } finally { bxDepth--; }
+
+          function findVirtual(node, pred, out) {
+            out = out || [];
+            if (!node || typeof node !== 'object') return out;
+            if (Array.isArray(node)) { for (const c of node) findVirtual(c, pred, out); return out; }
+            if (node.__portal) { findVirtual(node.__portal, pred, out); return out; }
+            if (node.props && pred(node)) out.push(node);
+            for (const ch of (node.children || [])) findVirtual(ch, pred, out);
+            return out;
+          }
+
+          const triggerNode = findVirtual(customRowTree, (n) => typeof n.props.onDesktopClick === 'function')[0];
+          result.customRowTriggerFound = Boolean(triggerNode);
+          if (triggerNode) {
+            bxDepth = 0;
+            triggerNode.props.onDesktopClick();
+            result.customClickSelected = result.customSelectedOpt === realCustomOpts[2];
+            await new Promise((r) => setTimeout(r, 10));
+            result.customClickModeDirect = postedBodies.some((b) => b.url.includes('/__agava_hub__/mode') && b.body && b.body.mode === 'direct');
+          }
+          const effOptNode = findVirtual(customRowTree, (n) => n.props && n.props['data-testid'] === 'model-selector-effort-option-row')[0];
+          result.customEffortOptFound = Boolean(effOptNode);
+          if (effOptNode) {
+            result.customSelectedOpt = null;
+            let prevented = false;
+            bxDepth = 0;
+            effOptNode.props.onClick({ preventDefault() { prevented = true; } });
+            result.customEffortSelected = Boolean(result.customSelectedOpt) && realCustomOpts.includes(result.customSelectedOpt);
+            result.customEffortNotPrevented = prevented === false;
+          }
+
+          const stockOpts = [
+            { modelId: 'gemini-4-neon-low', label: 'Gemini Neon (Low)', value: 101 },
+            { modelId: 'gemini-4-neon-medium', label: 'Gemini Neon (Medium)', value: 102 },
+            { modelId: 'gemini-4-neon-high', label: 'Gemini Neon (High)', value: 103 },
+            { modelId: 'gemini-4-carbon-low', label: 'Gemini Carbon (Low)', value: 111 },
+            { modelId: 'gemini-4-carbon-medium', label: 'Gemini Carbon (Medium)', value: 112 },
+            { modelId: 'gemini-4-carbon-high', label: 'Gemini Carbon (High)', value: 113 },
+          ];
+          strictCtx.modelOptions = stockOpts.concat(realCustomOpts);
+          bxDepth++;
+          let orchTree;
+          try { orchTree = hub._AgavaOrchestratorMenuItem({}); } finally { bxDepth--; }
+          const orchHost = document.createElement('div');
+          orchHost.style.cssText = 'position:fixed;left:560px;top:70px;width:340px;height:440px;';
+          menuPopup.appendChild(orchHost);
+          orchHost.appendChild(mount(orchTree, 0));
+          void orchHost.offsetHeight;
+
+          const scrollEl = orchHost.querySelector('[data-testid="agava-role-scroll-list"]');
+          result.orchScrollHiddenX = scrollEl ? getComputedStyle(scrollEl).overflowX === 'hidden' && scrollEl.scrollWidth <= scrollEl.clientWidth : false;
+          const allEffLists = Array.from(document.querySelectorAll('[data-testid="agava-role-effort-list"]'));
+          result.orchPortaledEffortLists = allEffLists.length;
+          result.orchEffortOutsideScroll = allEffLists.length > 0 && allEffLists.every((el) => (!scrollEl || !scrollEl.contains(el)) && el.getBoundingClientRect().width > 0);
+          const activeRoleRow = orchHost.querySelector('[data-testid="agava-role-model-item"][data-selected="true"]');
+          result.orchActiveHasCheck = Boolean(activeRoleRow && activeRoleRow.querySelector('[data-testid="agava-role-active-check"]'));
+          result.orchActiveText = activeRoleRow ? activeRoleRow.textContent : '';
+          const allRoleRows = Array.from(orchHost.querySelectorAll('[data-testid="agava-role-model-item"]'));
+          const carbonRow = allRoleRows.find((r) => (r.textContent || '').includes('Gemini Carbon'));
+          result.orchCarbonText = carbonRow ? carbonRow.textContent : '';
+          const dsRoleRow = allRoleRows.find((r) => (r.textContent || '').includes('deepseek'));
+          result.orchDsText = dsRoleRow ? dsRoleRow.textContent : '';
+          const activeChip = orchHost.querySelector('[data-testid="agava-role-context-chip"][aria-pressed="true"]');
+          result.orchActiveChipBg = activeChip ? getComputedStyle(activeChip).backgroundColor : '';
+          result.orchActiveChipPink = activeChip ? (isPinkish(getComputedStyle(activeChip).backgroundColor) || isPinkish(getComputedStyle(activeChip).borderColor)) : false;
+          const activeTabBtn = orchHost.querySelector('[data-role-tab="orchestrator"]');
+          result.orchActiveTabPink = activeTabBtn ? isPinkish(getComputedStyle(activeTabBtn).borderColor) : false;
+          const activeCheckSvg = orchHost.querySelector('[data-testid="agava-role-active-check"]');
+          result.orchActiveCheckPink = activeCheckSvg ? isPinkish(getComputedStyle(activeCheckSvg).color) : false;
+          result.orchActiveRowPink = activeRoleRow ? isPinkish(getComputedStyle(activeRoleRow).backgroundColor) : false;
+
+          const roleItemVNodes = findVirtual(orchTree, (n) => n.props && typeof n.props.onPick === 'function');
+          const neonVNode = roleItemVNodes.find((n) => n.props.item && n.props.item.label === 'Gemini Neon') || roleItemVNodes[0];
+          if (neonVNode) {
+            const variants = neonVNode.props.item.variants || [];
+            const highV = variants.find((v) => v.effort === 'high' && v.opt && v.opt.value === 103) || variants.find((v) => v.effort === 'high') || variants[0];
+            bxDepth = 0;
+            neonVNode.props.onPick('orchestrator', highV.opt, neonVNode.props.item.cm || null, highV.effort);
+            result.roleEffortSavedPref = prefWrites.length > 0;
+            result.roleEffortSelectedPick = result.orchSelectedValue === highV.opt.value;
+          }
+
+          // === Uniform gap constants and D.RM offset props ===
+          result.gapConstsOk = hub.SUBPANEL_GAP_PX === 6 && hub.SUBPANEL_RM_OFFSET === 11
+            && hub.ORCH_SUBPANEL_RM_OFFSET === 13 && hub.LEFT_FLYOUT_CSS_OFFSET === 7;
+          const orchSubVNodes = findVirtual(orchTree, (n) => n.props && n.props['data-testid'] === 'agava-orchestrator-submenu');
+          result.orchSubVNodeOk = orchSubVNodes.length === 1
+            && orchSubVNodes[0].props.offset === 11
+            && orchSubVNodes[0].props.style && orchSubVNodes[0].props.style.height === 'auto'
+            && orchSubVNodes[0].props.style.minHeight === 0
+            && typeof orchSubVNodes[0].props.style.maxHeight === 'string'
+            && orchSubVNodes[0].props.style.maxHeight.indexOf('min(440px') === 0;
+          const roleItemNodes = findVirtual(orchTree, (n) => typeof n.type === 'function' && n.props && n.props.item && n.props.onPick);
+          let roleEffVNodes = [];
+          for (const rn of roleItemNodes.slice(0, 4)) {
+            try {
+              bxDepth++;
+              const renderedItem = hub._AgavaRoleModelItem(Object.assign({}, rn.props));
+              roleEffVNodes = roleEffVNodes.concat(findVirtual(renderedItem, (n) => n.props && n.props['data-testid'] === 'agava-role-effort-list'));
+            } catch (_) {} finally { bxDepth--; }
+          }
+          result.roleEffOffsetsOk = roleEffVNodes.length > 0 && roleEffVNodes.every((n) => n.props.offset === 13);
+
+          // Render custom effort list inside D.ZM via mount to inspect rendered props or deep invoke D.RM children.
+          // customRowTree -> D.ZM vnode props children or node.children contain submenu vnode.
+          const customEffVNodes = findVirtual(customRowTree, (n) => n.props && n.props['data-testid'] === 'agava-custom-effort-list');
+          result.customEffOffsetsOk = customEffVNodes.length === 1 && customEffVNodes[0].props.offset === 11;
+
+          // === Orchestrator adaptive height: small list vs large list ===
+          result.orchSmallScrollOk = Boolean(scrollEl)
+            && scrollEl.style.height === 'auto'
+            && scrollEl.style.minHeight === '0px'
+            && getComputedStyle(scrollEl).overflowY === 'auto'
+            && scrollEl.getBoundingClientRect().height > 0
+            && scrollEl.getBoundingClientRect().height < Math.min(280, window.innerHeight - 220)
+            && scrollEl.scrollHeight <= scrollEl.clientHeight + 1;
+          result.orchSmallHeightPx = scrollEl ? Math.round(scrollEl.getBoundingClientRect().height) : 0;
+
+          const prevModelOptions = strictCtx.modelOptions;
+          let largeHost = null;
+          try {
+            const manyStock = [];
+            for (let i = 0; i < 40; i++) {
+              manyStock.push({ modelId: 'gemini-4-neon-low-' + i, label: 'Model ' + i + ' (Low)', value: 5000 + i * 3 });
+              manyStock.push({ modelId: 'gemini-4-neon-medium-' + i, label: 'Model ' + i + ' (Medium)', value: 5001 + i * 3 });
+              manyStock.push({ modelId: 'gemini-4-neon-high-' + i, label: 'Model ' + i + ' (High)', value: 5002 + i * 3 });
+            }
+            strictCtx.modelOptions = manyStock;
+            bxDepth++;
+            let largeTree;
+            try { largeTree = hub._AgavaOrchestratorMenuItem({}); } finally { bxDepth--; }
+            largeHost = document.createElement('div');
+            largeHost.style.cssText = 'position:fixed;left:900px;top:40px;width:340px;height:auto;overflow:visible;';
+            document.body.appendChild(largeHost);
+            largeHost.appendChild(mount(largeTree, 0));
+            void largeHost.offsetHeight;
+            const largeScroll = largeHost.querySelector('[data-testid="agava-role-scroll-list"]');
+            const lcs = largeScroll ? getComputedStyle(largeScroll) : null;
+            const lh = largeScroll ? largeScroll.getBoundingClientRect().height : 0;
+            result.orchLargeScrollOk = Boolean(largeScroll)
+              && lh <= Math.min(280, window.innerHeight - 220) + 0.5 && lh >= Math.min(280, window.innerHeight - 220) - 8
+              && largeScroll.scrollHeight > largeScroll.clientHeight + 10
+              && lcs.overflowY === 'auto'
+              && lcs.overflowX === 'hidden';
+            result.orchLargeHeightPx = Math.round(lh * 10) / 10;
+          } finally {
+            strictCtx.modelOptions = prevModelOptions;
+            if (largeHost && largeHost.parentNode) largeHost.parentNode.removeChild(largeHost);
+          }
+
+          // === Usage / Context Window extended quota spend UI ===
+          const prevAgavaHubGlobal = globalThis.AgavaHub;
+          try {
+            globalThis.AgavaHub = hub;
+            const ctxFactory = ctxSrcFactory;
+            const ctxRt = ctxFactory({
+              I: shim,
+              formatTokens: (n) => String(n),
+              modelEnum: { Model: { UNSPECIFIED: 0 } },
+            });
+            const qNode = ctxRt._ChatQuotaSpendSection({
+              googleQuota: {
+                gemini: { spent5hPct: 125, spentWeeklyPct: 12 },
+                claude: { spent5hPct: 0, spentWeeklyPct: 3.5 },
+              },
+            });
+            const qHost = document.createElement('div');
+            qHost.appendChild(mount(qNode, 0));
+            const qText = qHost.textContent || '';
+            const gRow = qHost.querySelector('[data-testid="agava-chat-quota-gemini"]');
+            const cRow = qHost.querySelector('[data-testid="agava-chat-quota-claude"]');
+            result.quotaUi125Ok = qText.includes('Gemini в этом чате')
+              && Boolean(gRow) && gRow.textContent.includes('5ч: 125%') && gRow.textContent.includes('Неделя: 12%')
+              && Boolean(cRow) && cRow.textContent.includes('Неделя: 3.5%') && cRow.textContent.includes('5ч: 0%');
+            const prevStQ = hub._getState();
+            hub._setStateForTest(Object.assign({}, prevStQ, { hideClaudeQuota: true, uiSettings: { hideClaudeQuota: true } }));
+            const groupsIn = [{ displayName: 'Gemini Models', buckets: [{ displayName: '5h' }] }, { displayName: 'Claude and GPT models', buckets: [{ displayName: 'Claude 5h' }] }];
+            result.hideClaudeGroupsOk = typeof ctxRt.filterQuotaGroups === 'function' && ctxRt.filterQuotaGroups(groupsIn).length === 1 && ctxRt.filterQuotaGroups(groupsIn)[0].displayName === 'Gemini Models';
+            const qHiddenNode = ctxRt._ChatQuotaSpendSection({ googleQuota: { gemini: { spent5hPct: 0.4, spentWeeklyPct: 1 }, claude: { spent5hPct: 2, spentWeeklyPct: 3 } } });
+            const qHiddenHost = document.createElement('div');
+            qHiddenHost.appendChild(mount(qHiddenNode, 0));
+            result.hideClaudeRowOk = !qHiddenHost.querySelector('[data-testid="agava-chat-quota-claude"]') && Boolean(qHiddenHost.querySelector('[data-testid="agava-chat-quota-gemini"]'));
+            hub._setStateForTest(prevStQ);
+            // showChatGoogleLimits toggle in real Usage popover and View Usage > mounted trees.
+            const prevFetchForGl = globalThis.fetch;
+            globalThis.fetch = function (url) {
+              if (String(url || '').includes('/__agava_hub__/usage')) {
+                return Promise.resolve({ ok: true, json: () => Promise.resolve({
+                  ok: true,
+                  models: [{ key: 'native:gemini-4-neon', label: 'Gemini Neon', source: 'native', isGemini: true }],
+                  googleQuota: { gemini: { spent5hPct: 7.5, spentWeeklyPct: 1.8 }, claude: { spent5hPct: 0, spentWeeklyPct: 0 } },
+                  nativeFamilies: { gemini: true, claude: false },
+                }) });
+              }
+              return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true }) });
+            };
+            try {
+              // Prime routerUsageCache for gl-chat-toggle via persistent hook slots and real effects.
+              const glSlots = [];
+              let glCur = 0;
+              let glPending = [];
+              const glCleanups = [];
+              const glShim = Object.assign({}, shim, {
+                useState(init) { const i = glCur++; if (!(i in glSlots)) glSlots[i] = typeof init === 'function' ? init() : init; return [glSlots[i], n => { glSlots[i] = typeof n === 'function' ? n(glSlots[i]) : n; }]; },
+                useRef(init) { const i = glCur++; if (!(i in glSlots)) glSlots[i] = { current: init }; return glSlots[i]; },
+                useEffect(fn) { glPending.push(fn); glCur++; },
+                useMemo(fn) { glCur++; return fn(); },
+                useSyncExternalStore(_sub, getSnap) { glCur++; return typeof getSnap === 'function' ? getSnap() : null; },
+                useContext() { glCur++; return null; },
+              });
+              const glCtxRt = ctxSrcFactory({ I: glShim, summaryComp: (p) => ({ type: 'div', props: { 'data-testid': 'gl-summary', ...p }, children: [] }), quotaComp: () => ({ type: 'div', props: { 'data-testid': 'gl-quota' }, children: [] }), usageHook: () => ({ usedTokens: 1200, maxTokens: 10000 }), formatTokens: (n) => String(n), modelEnum: { Model: { UNSPECIFIED: 0 } } });
+              const renderGlDom = (node, depth = 0) => {
+                if (node === null || node === undefined || node === false || node === true) return document.createDocumentFragment();
+                if (depth > 40) return document.createDocumentFragment();
+                if (typeof node === 'string' || typeof node === 'number') return document.createTextNode(String(node));
+                if (Array.isArray(node)) {
+                  const frag = document.createDocumentFragment();
+                  for (const c of node) frag.appendChild(renderGlDom(c, depth + 1));
+                  return frag;
+                }
+                if (typeof node.type === 'function') {
+                  return renderGlDom(node.type(Object.assign({}, node.props || {}, { children: node.children || [] })), depth + 1);
+                }
+                if (node.type === '__frag__' || node.type === Symbol.for('react.fragment') || typeof node.type === 'symbol') {
+                  return renderGlDom(node.children || (node.props && node.props.children) || [], depth + 1);
+                }
+                if (typeof node.type !== 'string') return renderGlDom(node.children || [], depth + 1);
+                return mount(node, depth);
+              };
+              const renderGlSync = (kind) => {
+                glCur = 0;
+                glPending = [];
+                const tree = kind === 'pop'
+                  ? glCtxRt.renderPopoverContent({ conversationId: 'gl-chat-toggle', summary: { usedTokens: 1200, maxTokens: 10000 }, percent: 12, showQuota: false })
+                  : glCtxRt.renderViewUsageContent({ renderNative: null });
+                const host = document.createElement('div');
+                host.appendChild(renderGlDom(tree, 0));
+                return host;
+              };
+              const flushGlEffects = () => {
+                const batch = glPending.slice();
+                glPending = [];
+                for (const fn of batch) { try { const c = fn(); if (typeof c === 'function') glCleanups.push(c); } catch {} }
+              };
+              try {
+                for (let wi = 0; wi < 4; wi++) {
+                  renderGlSync('pop'); flushGlEffects();
+                  await new Promise(r => setTimeout(r, 15));
+                }
+
+                hub._setStateForTest(Object.assign({}, prevStQ, { showChatGoogleLimits: true, uiSettings: Object.assign({}, prevStQ.uiSettings || {}, { showChatGoogleLimits: true }) }));
+                result.googleLimitsShownWhenOnOk = Boolean(renderGlSync('pop').querySelector('[data-testid="agava-chat-quota-spend"]'))
+                  && Boolean(renderGlSync('vu').querySelector('[data-testid="agava-chat-quota-spend"]'))
+                  && glCtxRt._shouldShowChatGoogleLimits() === true;
+
+                hub._setStateForTest(Object.assign({}, prevStQ, { showChatGoogleLimits: false, uiSettings: Object.assign({}, prevStQ.uiSettings || {}, { showChatGoogleLimits: false }) }));
+                result.googleLimitsHiddenDirectOk = glCtxRt._ChatQuotaSpendSection({ googleQuota: { gemini: { spent5hPct: 5, spentWeeklyPct: 2 } }, nativeFamilies: { gemini: true } }) === null;
+                result.googleLimitsHiddenPopupsOk = !renderGlSync('pop').querySelector('[data-testid="agava-chat-quota-spend"]')
+                  && !renderGlSync('vu').querySelector('[data-testid="agava-chat-quota-spend"]');
+
+                hub._setStateForTest(Object.assign({}, prevStQ, { showChatGoogleLimits: true, uiSettings: Object.assign({}, prevStQ.uiSettings || {}, { showChatGoogleLimits: true }) }));
+                result.googleLimitsRestoredAfterOffOk = Boolean(renderGlSync('pop').querySelector('[data-testid="agava-chat-quota-spend"]'));
+              } finally {
+                for (const c of glCleanups.splice(0)) { try { c(); } catch {} }
+              }
+            } finally {
+              globalThis.fetch = prevFetchForGl;
+              hub._setStateForTest(prevStQ);
+            }
+            const a840 = ctxRt._analyzeTrajectory({ trajectorySlice: { generatorMetadatasInSlice: [], stepsInSlice: [] } }, [], [], { language: 'ru', nativeCatalogModels: [] }, [{ key: 'native:claude-opus-5-5', label: 'Claude Opus 5.5', contextWindow: 256000, lastContextUsed: 26100, totalTokens: 26100, inputTokens: 26000, outputTokens: 100 }], { usedTokens: 26500, maxTokens: 840000 });
+            result.native840KOk = Boolean(a840 && a840.models && a840.models[0] && a840.models[0].maxTokens === 840000);
+            result.quotaZeroNullOk = ctxRt._ChatQuotaSpendSection({
+              googleQuota: { gemini: { spent5hPct: 0, spentWeeklyPct: 0 }, claude: { spent5hPct: 0, spentWeeklyPct: 0 } },
+            }) === null;
+            result.notifyChatDeletedFnOk = typeof ctxRt.notifyChatDeleted === 'function';
+          } finally {
+            if (prevAgavaHubGlobal === undefined) delete globalThis.AgavaHub;
+            else globalThis.AgavaHub = prevAgavaHubGlobal;
+          }
+
+          // === Pure autosave verification with persistent hook slots ===
+          const prevDIForAuto = D.I;
+          const prevFetchForAuto = globalThis.fetch;
+          const prevReactDOMForAuto = globalThis.ReactDOM;
+          const autoSlots = [];
+          let autoCursor = 0;
+          const autoCleanups = [];
+          const autoPosts = [];
+          const statefulShim = {
+            Fragment: '__frag__',
+            createElement(type, p, ...children) {
+              const merged = Object.assign({}, p || {});
+              if (children.length === 1) merged.children = children[0];
+              else if (children.length > 1) merged.children = children;
+              return { type, props: merged, children: children.flat(Infinity).filter(c => c !== null && c !== undefined && c !== false && c !== true) };
+            },
+            useState(init) {
+              const idx = autoCursor++;
+              if (!(idx in autoSlots)) autoSlots[idx] = { val: typeof init === 'function' ? init() : init };
+              const slot = autoSlots[idx];
+              return [slot.val, (next) => { slot.val = typeof next === 'function' ? next(slot.val) : next; }];
+            },
+            useRef(init) {
+              const idx = autoCursor++;
+              if (!autoSlots[idx]) autoSlots[idx] = { current: init };
+              return autoSlots[idx];
+            },
+            useEffect(fn) {
+              const idx = autoCursor++;
+              if (!autoSlots[idx]) {
+                autoSlots[idx] = { ran: true };
+                const cleanup = fn();
+                if (typeof cleanup === 'function') autoCleanups.push(cleanup);
+              }
+            },
+            useMemo(fn) { return fn(); },
+            useSyncExternalStore(_sub, getSnap) { return typeof getSnap === 'function' ? getSnap() : null; },
+            useContext() { return null; },
+          };
+          const autoProps = {
+            cm: { id: 'auto1', profileId: 'p1', label: 'Kimi', contextWindow: 256000, maxOutputTokens: 8192, supportsImages: true, advancedParameters: false },
+            pos: { top: 20, left: 20, side: 'left' },
+            onClose() {},
+          };
+          const renderAuto = () => {
+            autoCursor = 0;
+            const out = hub._AgavaModelSettingsFlyout(autoProps);
+            return out && out.__portal ? out.node : out;
+          };
+          const waitMs = (ms) => new Promise((r) => setTimeout(r, ms));
+          try {
+            D.I = statefulShim;
+            globalThis.ReactDOM = { createPortal: (n, target) => ({ __portal: true, node: n, target }) };
+            globalThis.fetch = function (url, init) {
+              const urlStr = String(url || '');
+              if (urlStr.includes('/__agava_hub__/model-settings')) {
+                autoPosts.push({
+                  url: urlStr,
+                  body: init && init.body ? JSON.parse(init.body) : null,
+                  keepalive: Boolean(init && init.keepalive),
+                });
+              }
+              return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, customModels: [autoProps.cm], orchestrator: {} }) });
+            };
+            // 1. Switch toggles save immediately.
+            const swVNode = findVirtual(renderAuto(), (n) => n.props && n.props['data-testid'] === 'agava-switch-images')[0];
+            if (swVNode) swVNode.props.onClick({ stopPropagation() {} });
+            await waitMs(20);
+            result.autoSwitchSaved = autoPosts.length === 1
+              && autoPosts[0].body && autoPosts[0].body.changes && autoPosts[0].body.changes.supportsImages === false
+              && autoPosts[0].keepalive === false;
+
+            // 2. Invalid / empty numeric input is never POSTed (both onBlur and debounce window).
+            const cwEmptyVNode = findVirtual(renderAuto(), (n) => n.props && n.props['data-testid'] === 'agava-input-cw')[0];
+            if (cwEmptyVNode) {
+              cwEmptyVNode.props.onChange({ target: { value: '' } });
+              cwEmptyVNode.props.onBlur();
+            }
+            await waitMs(400);
+            result.autoInvalidIgnored = autoPosts.length === 1;
+
+            // 3. Valid numeric input flushes on onBlur with keepalive=false.
+            const cwValidVNode = findVirtual(renderAuto(), (n) => n.props && n.props['data-testid'] === 'agava-input-cw')[0];
+            if (cwValidVNode) {
+              cwValidVNode.props.onChange({ target: { value: '300000' } });
+              cwValidVNode.props.onBlur();
+            }
+            await waitMs(25);
+            result.autoBlurSaved = autoPosts.length === 2
+              && autoPosts[1].body && autoPosts[1].body.changes && autoPosts[1].body.changes.contextWindow === 300000
+              && autoPosts[1].keepalive === false;
+
+            // 4. Dirty numeric field flushes on close (x) with keepalive: true, and unmount does not double-post.
+            const cwDirtyVNode = findVirtual(renderAuto(), (n) => n.props && n.props['data-testid'] === 'agava-input-cw')[0];
+            if (cwDirtyVNode) cwDirtyVNode.props.onChange({ target: { value: '350000' } });
+            const closeVNode = findVirtual(renderAuto(), (n) => n.props && n.props['data-testid'] === 'agava-model-settings-close')[0];
+            if (closeVNode) closeVNode.props.onClick({ preventDefault() {}, stopPropagation() {} });
+            await waitMs(25);
+            result.autoCloseKeepalive = autoPosts.length === 3
+              && autoPosts[2].body && autoPosts[2].body.changes && autoPosts[2].body.changes.contextWindow === 350000
+              && autoPosts[2].keepalive === true;
+            for (const cleanup of autoCleanups) {
+              try { cleanup(); } catch (_) {}
+            }
+            await waitMs(25);
+            result.autoNoDuplicateOnUnmount = autoPosts.length === 3;
+            result.autoPostsCount = autoPosts.length;
+
+            // 5. Backspace on input stops propagation without preventDefault.
+            let bsStopped = false, bsPrevented = false;
+            const cwKeyVNode = findVirtual(renderAuto(), (n) => n.props && n.props['data-testid'] === 'agava-input-cw')[0];
+            if (cwKeyVNode) {
+              cwKeyVNode.props.onKeyDown({
+                key: 'Backspace',
+                stopPropagation() { bsStopped = true; },
+                preventDefault() { bsPrevented = true; },
+              });
+            }
+            result.backspaceSafe = bsStopped && !bsPrevented;
+          } finally {
+            for (const cleanup of autoCleanups) {
+              try { cleanup(); } catch (_) {}
+            }
+            D.I = prevDIForAuto;
+            globalThis.fetch = prevFetchForAuto;
+            globalThis.ReactDOM = prevReactDOMForAuto;
+          }
+        } catch (err2) {
+          result.extendedError = String((err2 && err2.stack) || err2);
+        } finally {
+          shim.useContext = prevUseContext;
+          D.Pl = prevDPl; D.ij = prevDIj; D.pCb = prevDPcb; D.J = prevDJ; D.BX = prevDBX;
+          if (menuPopup && menuPopup.parentNode) menuPopup.parentNode.removeChild(menuPopup);
+          const portalHosts = document.querySelectorAll('[data-agava-portal-host]');
+          for (const h of portalHosts) if (h.parentNode) h.parentNode.removeChild(h);
+        }
+      } catch (err) {
+        result.error = String((err && err.stack) || err);
+      } finally {
+        rootStyle.removeProperty('--primary');
+        for (const id of intervals) clearInterval(id);
+        window.setInterval = origSetInterval;
+        globalThis.ReactDOM = prevReactDOM;
+        globalThis.fetch = prevFetch;
+        if (wrapper.parentNode) wrapper.parentNode.removeChild(wrapper);
+      }
+      return result;
+    };
+    const computedChecks = await hostWindow.webContents.executeJavaScript(
+      '(' + computedChecksFn.toString() + ')(' +
+      menuRuntimeSrc + ',\n' +
+      JSON.stringify(menuRuntimeSrc) + ',\n' +
+      JSON.stringify(ctxRuntimeSrc) + ',\n' +
+      patchedXbdSmokeSrc + ',\n' +
+      ctxRuntimeSrc +
+      ')'
+    );
+    assert.ifError(computedChecks.error ? new Error(computedChecks.error) : null);
+    assert.equal(computedChecks.hideUpgWhenTrue, true, 'shouldHideUpgrade() true when hideUpgradeBanner=true');
+    assert.equal(computedChecks.hideUpgWhenFalse, true, 'shouldHideUpgrade() false when hideUpgradeBanner=false');
+    assert.equal(computedChecks.noSaveCancelButtons, true, 'Flyout has no Save/Cancel buttons or footer container');
+    assert.equal(computedChecks.hasSavedBadge, true, 'Flyout has quiet fixed-size autosave status indicator');
+    assert.equal(computedChecks.swOnChecked, 'true', 'images switch initially ON');
+    assert.equal(computedChecks.swOffChecked, 'false', 'advanced switch initially OFF');
+    assert.equal(computedChecks.swTracksDistinctOpaque, true, 'active and inactive switch tracks have distinct non-transparent computed backgrounds: ' + JSON.stringify(computedChecks));
+    assert.equal(computedChecks.swOnPink, true, 'Active switch track computed background uses pink --primary #ff2a78 (not blue): ' + computedChecks.swOnBg);
+    assert.equal(computedChecks.inputFocusBorderPink, true, 'Focused input border computed color uses pink --primary accent');
+    assert.equal(computedChecks.orchActiveChipPink, true, 'Active Window (O) chip uses pink theme accent');
+    assert.equal(computedChecks.orchActiveTabPink, true, 'Active Orchestrator tab border uses pink theme accent');
+    assert.equal(computedChecks.orchActiveCheckPink, true, 'Active model checkmark ✓ color uses pink --primary');
+    assert.equal(computedChecks.orchActiveRowPink, true, 'Active model row highlight uses pink theme accent');
+    assert.equal(computedChecks.hideClaudeGroupsOk && computedChecks.hideClaudeRowOk, true, 'hideClaudeQuota hides Claude & GPT group and Claude row while keeping Gemini');
+    assert.equal(computedChecks.googleLimitsHiddenDirectOk && computedChecks.googleLimitsHiddenPopupsOk, true, 'showChatGoogleLimits=false hides Google limits in chat section, Usage popover and View Usage >');
+    assert.equal(computedChecks.googleLimitsShownWhenOnOk && computedChecks.googleLimitsRestoredAfterOffOk, true, 'showChatGoogleLimits=true shows Google limits block in Usage popover and View Usage > (before and after OFF)');
+    assert.equal(computedChecks.native840KOk, true, 'Claude Opus 5.5 Models in this chat reconciles 256K catalog checkpoint to real 840K context window');
+    assert.equal(computedChecks.inputOk, true, 'number input non-transparent background and non-zero border: ' + JSON.stringify(computedChecks));
+    assert.equal(computedChecks.panelOpaque, true, 'flyout panel non-transparent background: ' + JSON.stringify(computedChecks));
+    assert.equal(computedChecks.hasRuStrings, true, 'flyout localized to RU when language=ru: ' + JSON.stringify(computedChecks));
+    assert.equal(computedChecks.noForbiddenText, true, 'no Upgrade banner or removed notes in flyout');
+    assert.equal(computedChecks.srcClean, true, 'runtime sources free of removed banners/rows/custom effort popups');
+    assert.ok(computedChecks.baseCloseGeom && computedChecks.baseCloseGeom.ok, 'Close button real geometry inside panel & viewport (base): ' + JSON.stringify(computedChecks.baseCloseGeom));
+    assert.ok(computedChecks.baseInputGeom && computedChecks.baseInputGeom.ok, 'Input real geometry inside panel & viewport (base): ' + JSON.stringify(computedChecks.baseInputGeom));
+    assert.ok(computedChecks.baseSwitchGeom && computedChecks.baseSwitchGeom.ok, 'Switch real geometry inside panel & viewport (base): ' + JSON.stringify(computedChecks.baseSwitchGeom));
+    assert.equal(computedChecks.basePanelWidth, 228, 'Base flyout width is compact 228px');
+    assert.ok(computedChecks.baseInputHeight <= 28 && computedChecks.baseInputHeight >= 24, 'Base input height is compact 28px: ' + computedChecks.baseInputHeight);
+    assert.equal(computedChecks.advNoSaveCancel, true, 'Advanced flyout also has no Save/Cancel buttons');
+    assert.ok(computedChecks.advCloseGeom && computedChecks.advCloseGeom.ok, 'Close button real geometry inside panel & viewport (advancedParameters=true): ' + JSON.stringify(computedChecks.advCloseGeom));
+    assert.equal(computedChecks.advFieldsPresent && computedChecks.advTempInput, true, 'Advanced flyout renders temperature and Top P fields');
+    assert.equal(computedChecks.advPanelOpaque, true, 'advancedParameters=true panel non-transparent background');
+    assert.equal(computedChecks.dsHasBrandIcon, true, 'Custom model renders DeepSeek brand icon instead of gear');
+    assert.equal(computedChecks.dsHasMaxLabel, true, 'Custom model with reasoningEffort=max renders Max label');
+    assert.equal(computedChecks.dsHasNativeEffortList, true, 'Custom model renders native Thinking effort submenu (chevron >)');
+    assert.equal(computedChecks.footerHasOrch, true, 'Pinned Orchestrator footer section rendered');
+    assert.equal(computedChecks.footerHasIcon, true, 'Orchestrator row has local SVG icon');
+    assert.equal(computedChecks.footerHasPair, true, 'Orchestrator row shows active pair badge');
+    assert.ok(computedChecks.footerSeparatorCount >= 2, 'Orchestrator footer section has native separators above and below');
+    assert.equal(computedChecks.patchedXbdHasOrch, true, 'Patched XBd renders Orchestrator in DOM with hideUpgradeBanner=true');
+    assert.equal(computedChecks.patchedXbdHasOrchIcon, true, 'Patched XBd renders Orchestrator SVG icon in DOM');
+    assert.equal(computedChecks.patchedXbdHasViewUsage, true, 'Patched XBd renders View Usage in DOM with hideUpgradeBanner=true');
+    assert.equal(computedChecks.patchedXbdHidesUpgrade, true, 'Patched XBd hides Upgrade to AI Ultra with hideUpgradeBanner=true');
+    assert.ok(computedChecks.patchedXbdSeparators >= 2, 'Patched XBd renders native separators around Orchestrator');
+    assert.ifError(computedChecks.extendedError ? new Error(computedChecks.extendedError) : null);
+    assert.equal(computedChecks.settingsInMenuPopup, true, 'Settings panel portals inside .agy-overlay menu popup (menu-popup sync)');
+    assert.equal(computedChecks.settingsPanelWidth, 228, 'Settings panel compact width 228px');
+    assert.ok(String(computedChecks.settingsPanelTransition || '').includes('0.15s'), 'Settings panel has non-zero 150ms transition: ' + computedChecks.settingsPanelTransition);
+    assert.deepEqual(computedChecks.settingsSwitchSize, { w: 28, h: 16 }, 'Switch track geometry is compact 28x16');
+    assert.equal(computedChecks.settingsNoFooterButtons, true, 'Menu-mounted settings panel has no Save/Cancel/footer');
+    assert.ok(computedChecks.settingsCloseGeom && computedChecks.settingsCloseGeom.ok, 'Close button visible inside menu-mounted panel: ' + JSON.stringify(computedChecks.settingsCloseGeom));
+    assert.ok(computedChecks.settingsInputGeom && computedChecks.settingsInputGeom.ok, 'Input visible inside menu-mounted panel: ' + JSON.stringify(computedChecks.settingsInputGeom));
+    assert.equal(computedChecks.settingsClickBubblesToRoot, true, 'Clicks on switch inside flyout bubble natively up to root container (React delegation unblocked)');
+    assert.equal(computedChecks.srcClean, true, 'Usage runtime has no max-h-44 or 32rem clamps and no removed rows');
+    assert.equal(computedChecks.gapConstsOk, true, 'Gap constants are SUBPANEL_GAP_PX=6, SUBPANEL_RM_OFFSET=11, ORCH_SUBPANEL_RM_OFFSET=13, LEFT_FLYOUT_CSS_OFFSET=7');
+    assert.ok(Math.abs(Number(computedChecks.settingsLeftGapPx) - 6) <= 0.5, 'Left settings flyout outer-border-to-outer-border gap equals 6px, got: ' + computedChecks.settingsLeftGapPx);
+    assert.equal(computedChecks.orchSubVNodeOk, true, 'Orchestrator flyout D.RM has offset=11, height:auto, minHeight:0, maxHeight starting with min(440px');
+    assert.equal(computedChecks.roleEffOffsetsOk, true, 'Nested role Thinking effort D.RM flyouts all have offset=13');
+    assert.equal(computedChecks.customEffOffsetsOk, true, 'Custom API Thinking effort D.RM flyout has offset=11');
+    assert.equal(computedChecks.orchSmallScrollOk, true, 'Orchestrator small model list has adaptive height (<280px) with no black void and overflowY:auto; h=' + computedChecks.orchSmallHeightPx);
+    assert.equal(computedChecks.orchLargeScrollOk, true, 'Orchestrator large model list caps at ~280px maxHeight with overflowY:auto scroll; h=' + computedChecks.orchLargeHeightPx);
+    assert.equal(computedChecks.quotaUi125Ok && computedChecks.quotaZeroNullOk && computedChecks.notifyChatDeletedFnOk, true, 'Usage UI renders honest 125% Gemini / Claude weekly-only quota rows and returns null on zero quota');
+    assert.equal(computedChecks.autoSwitchSaved, true, 'Autosave: switch toggles POST immediately without keepalive; count=' + computedChecks.autoPostsCount);
+    assert.equal(computedChecks.autoInvalidIgnored, true, 'Autosave: empty/invalid numeric input never POSTs corrupt config; count=' + computedChecks.autoPostsCount);
+    assert.equal(computedChecks.autoBlurSaved, true, 'Autosave: valid numeric input flushes on onBlur; count=' + computedChecks.autoPostsCount);
+    assert.equal(computedChecks.autoCloseKeepalive && computedChecks.autoNoDuplicateOnUnmount, true, 'Autosave: close flushes with keepalive=true and unmount does not double-POST; count=' + computedChecks.autoPostsCount);
+    assert.equal(computedChecks.backspaceSafe, true, 'Backspace in input stops propagation without preventDefault');
+    assert.equal(computedChecks.customRowTriggerFound, true, 'Custom API row trigger rendered');
+    assert.equal(computedChecks.customClickSelected, true, 'Custom API row click selects real Redux option without calling D.BX outside render');
+    assert.equal(computedChecks.customClickModeDirect, true, 'Custom API row click posts mode=direct to exit Orchestrator');
+    assert.equal(computedChecks.customEffortSelected && computedChecks.customEffortNotPrevented, true, 'Custom API effort click selects real option and allows menu close');
+    assert.equal(computedChecks.orchScrollHiddenX, true, 'Orchestrator scrollList overflowX=hidden and no horizontal overflow');
+    assert.ok(computedChecks.orchPortaledEffortLists >= 1 && computedChecks.orchEffortOutsideScroll, 'Role Thinking effort lists are portaled outside scrollList with positive geometry');
+    assert.equal(computedChecks.orchActiveHasCheck, true, 'Active role row renders check badge alongside chevron');
+    assert.ok(computedChecks.orchActiveText.includes('High') && !computedChecks.orchActiveText.includes('Low'), 'Active role row shows real High effort (not Low): ' + computedChecks.orchActiveText);
+    assert.ok(computedChecks.orchCarbonText.includes('Medium') && !computedChecks.orchCarbonText.includes('Low'), 'Inactive Gemini Carbon defaults to Medium: ' + computedChecks.orchCarbonText);
+    assert.ok(computedChecks.orchDsText.includes('Max') && !computedChecks.orchDsText.includes('Low'), 'Inactive DeepSeek defaults to Max: ' + computedChecks.orchDsText);
+    assert.notEqual(computedChecks.orchActiveChipBg, 'rgba(96, 165, 250, 0.16)', 'Active context chip no longer uses hardcoded blue');
+    assert.equal(computedChecks.roleEffortSavedPref && computedChecks.roleEffortSelectedPick, true, 'Role effort click persists native pref and calls orchestratorPick.select');
+
+    // Pattern dumper smoke check (runs read-only inside Electron Node context; must never throw on partial/broken bundles).
+    const dumperSmoke = require(path.join(appRoot, 'src', 'core', 'pattern-dumper.cjs'));
+    const pdRes = dumperSmoke.checkHubPatchResolvers(xbdSmokeBundle);
+    assert.ok(pdRes && pdRes.summary && Array.isArray(pdRes.checks) && pdRes.checks.length > 0 && pdRes.dryRun, 'Pattern dumper returns structured summary/checks/dryRun');
+    assert.ok(pdRes.checks.every((c) => c.status === 'ok' || typeof c.snippet === 'string'), 'Non-ok pattern dumper checks include snippet field');
+    const pdFull = await dumperSmoke.dumpHubBundle({ hubSourceText: xbdSmokeBundle });
+    assert.equal(pdFull.ok, false, 'Pattern dumper flags incomplete hub bundle as not ok without throwing');
+    assert.equal(pdFull.reportPath, undefined, 'Pattern dumper hub-only check is read-only by default');
+    pass('Pattern dumper: checkHubPatchResolvers + read-only dumpHubBundle structured diagnostics verified');
+
+    evidence.computedChecks = computedChecks;
+    pass('getComputedStyle + getBoundingClientRect + autosave: compact 228px flyout without Save/Cancel, bubbling clicks, pure autosave with keepalive close flush, brand icons, Max fallback, Orchestrator footer');
+
     hostWindow.destroy();
     await new Promise(resolve => hubServer.close(resolve));
     // IPC sender guard on embedded window.

@@ -73,7 +73,7 @@ Module._load = function (request, parent, isMain) {
 const root = ${JSON.stringify(extracted)};
 const meta = require(path.join(root, 'dist', 'openai-bridge', 'core', 'meta.cjs'));
 assert.equal(meta.APP_NAME, 'AGAVA');
-assert.equal(meta.RUNTIME_VERSION, '2.1.3');
+assert.equal(meta.RUNTIME_VERSION, '3.0.0');
 assert.notEqual(meta.RUNTIME_VERSION, '2.41.1');
 const bootstrap = require(path.join(root, 'dist', 'openai-bridge', 'bootstrap.cjs'));
 assert.equal(typeof bootstrap.beforeStart, 'function');
@@ -158,6 +158,7 @@ test('archive operations bypass Electron asar-aware fs interception', async t =>
   const original = sha256(f.archive);
   const script = path.join(f.root, 'electron-fs-probe.cjs');
   fs.writeFileSync(script, `'use strict';
+if (process.versions.electron) { try { process.noAsar = true; } catch {} }
 const Module = require('node:module');
 const rawFs = require('node:fs');
 const path = require('node:path');

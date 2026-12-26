@@ -1,10 +1,13 @@
 {
   "schemaVersion": 1,
-  "version": "2.1.3",
-  "updatedAt": "2026-12-22T00:00:00.000Z",
+  "version": "3.0.0",
+  "updatedAt": "2026-12-26T00:00:00.000Z",
   "sourceUrl": "https://raw.githubusercontent.com/xroneyaa/AGAVA/main/patterns.json",
   "antigravity": {
-    "supportedVersions": ["2.39.0", "2.41.1"],
+    "supportedVersions": [
+      "2.39.0",
+      "2.41.1"
+    ],
     "manifestName": "antigravity"
   },
   "appAsar": {
@@ -84,7 +87,9 @@
       "rootClassHint": "bg-sidebar",
       "scrollSelector": "[data-sidebar-scroll-container=\"true\"]",
       "footerClassHint": "flex flex-col gap-px pt-2 px-2",
-      "settingsTestIds": ["settings-button"],
+      "settingsTestIds": [
+        "settings-button"
+      ],
       "settingsLabels": [
         "settings",
         "настройки",
@@ -143,36 +148,282 @@
         "expect": 1
       }
     ],
+    "hubPatterns": [
+      {
+        "id": "hub-menu-iife",
+        "regex": "\\(function\\(\\)\\{'use strict';",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-menu-react-context",
+        "regex": "var\\s+[A-Za-z_$][\\w$]{0,29}\\s*=\\s*globalThis\\.React\\s*;\\s*var\\s+[A-Za-z_$][\\w$]{0,29}\\s*=\\s*\\(0,\\s*[A-Za-z_$][\\w$]{0,29}\\.createContext\\)\\(null\\)",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-menu-reactdom",
+        "regex": "var\\s+[A-Za-z_$][\\w$]{0,29}\\s*=\\s*globalThis\\.ReactDOM\\s*;",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-menu-orchestrator-prefix",
+        "regex": "gemini-pro-orchestrator-",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-menu-item-check",
+        "regex": "function\\s+[A-Za-z_$][\\w$]{0,29}\\(\\{children:[^{}]{0,260}\\}\\)[\\s\\S]{0,3000}?\"data-testid\":\"menu-item-check\"",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-menu-separator",
+        "regex": "function\\s+[A-Za-z_$][\\w$]{0,29}\\(\\{className:[A-Za-z_$][\\w$]{0,29}\\}\\)[\\s\\S]{0,160}?\"h-px bg-border my-1\"",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-menu-effort-group-row",
+        "regex": "\"model-selector-effort-group-row\"",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-menu-effort-submenu-header",
+        "regex": "[A-Za-z_$][\\w$]{0,29}\\.createElement\\([A-Za-z_$][\\w$]{0,29},\\{variant:\"submenu\"\\}\\)",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-menu-portal-missing",
+        "regex": "Base UI: <Menu\\.Portal> is missing\\.",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-menu-selector-provider",
+        "regex": "[A-Za-z_$][\\w$]{0,29}=\\(\\)=>\\{var\\s+[A-Za-z_$][\\w$]{0,29}=\\(0,[A-Za-z_$][\\w$]{0,29}\\.useContext\\)\\([A-Za-z_$][\\w$]{0,29}\\);if\\(![A-Za-z_$][\\w$]{0,29}\\)throw Error\\(\"Missing ModelSelectorProvider\"\\);return\\s+[A-Za-z_$][\\w$]{0,29}\\}",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-menu-settings-context",
+        "regex": "useSettings must be used within a SettingsContext\\.Provider",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-menu-orchestrator-pref",
+        "regex": "ORCHESTRATOR_MODEL:\"orchestratorModel\",ORCHESTRATOR_EXECUTOR_MODEL:\"orchestratorExecutorModel\"",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-menu-role-filter",
+        "regex": "function\\s+[A-Za-z_$][\\w$]{0,29}\\([A-Za-z_$][\\w$]{0,29},[A-Za-z_$][\\w$]{0,29},[A-Za-z_$][\\w$]{0,29}=[A-Za-z_$][\\w$]{0,29}\\)\\{var\\s+[A-Za-z_$][\\w$]{0,29}=new\\s+Set\\([A-Za-z_$][\\w$]{0,29}===\"orchestrator\"\\?[A-Za-z_$][\\w$]{0,29}\\.orchestrators:[A-Za-z_$][\\w$]{0,29}\\.executors\\)",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-menu-effort-suffix-regex",
+        "regex": "/-\\(none\\|low\\|medium\\|high\\|xhigh\\|max\\)\\(\\?:-effort\\)\\?\\$/",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-menu-icon-details-slot",
+        "regex": "\"model-selector-effort-group-row\"[\\s\\S]{0,260}?iconDetails:[A-Za-z_$][\\w$]{0,29},reserveSlot:",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-menu-google-symbols",
+        "regex": "size:[A-Za-z_$][\\w$]{0,29}=16,onClick:[\\s\\S]{0,900}?\"google-symbols\"",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-menu-effort-index-fn",
+        "regex": "(?:var\\s+|,)[A-Za-z_$][\\w$]{0,29}=\\([A-Za-z_$][\\w$]{0,29},[A-Za-z_$][\\w$]{0,29}\\)=>\\{if\\([A-Za-z_$][\\w$]{0,29}\\.length===0\\)return new Map",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-menu-effort-by-size",
+        "regex": "byEffort\\.size<2",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-menu-group-map",
+        "regex": "\\.options\\.length>0&&[A-Za-z_$][\\w$]{0,29}\\.createElement\\([A-Za-z_$][\\w$]{0,29},\\{key:[A-Za-z_$][\\w$]{0,29}\\.groupName,group:[A-Za-z_$][\\w$]{0,29}\\}\\)",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-menu-selector-options",
+        "regex": "modelOptions:([A-Za-z_$][\\w$]{0,29})\\.modelOptions,selectedModel:\\1\\.selectedModel,",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-menu-rpc-sorts-grouped",
+        "regex": "([A-Za-z_$][\\w$]{0,29})=([A-Za-z_$][\\w$]{0,29})\\(([A-Za-z_$][\\w$]{0,29})\\.modelSorts\\),([A-Za-z_$][\\w$]{0,29})=\\3\\.groupedModels\\?\\?\\3\\.userStatus\\?\\.cascadeModelConfigData\\?\\.groupedModels,",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-menu-xbd-footer-upgrade",
+        "regex": "chrome\\.i18n\\.getMessage\\(\"8658516442183101445\"\\)",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-menu-view-usage-item",
+        "regex": "\"data-testid\":\"model-selector-view-usage\"",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-context-usage-popover",
+        "regex": "\"data-testid\":\"context-usage-popover\"",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-context-usage-panel",
+        "regex": "\"data-testid\":\"context-usage-panel\"",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-model-quota-panel",
+        "regex": "\"data-testid\":\"model-quota-panel\"",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-model-quota-plan-footer",
+        "regex": "testId:\"model-quota-plan-footer\"",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-quota-use-query",
+        "regex": "endpoints\\.getModelQuota\\.useQueryState",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-quota-window-label",
+        "regex": "kind===\"daily\"\\?\"Daily limit\":\"Weekly limit\"",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-token-formatter",
+        "regex": "a<1E3\\?String\\(a\\):a<1E6\\?",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-model-enum-unspecified",
+        "regex": "choice\\.case===\"model\"\\?[A-Za-z_$][\\w$]{0,29}\\.modelOrAlias\\.choice\\.value:[A-Za-z_$][\\w$]{0,29}\\.Model\\.UNSPECIFIED[\\s\\S]{0,400}?supportedMimeTypes:new Map",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-menu-stock-effort-offset",
+        "regex": "side:\"right\",align:\"start\",className:\"min-w-40 max-w-60\"",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-context-popover-scrollable",
+        "regex": "className:\"w-80 !p-0\",scrollable:!0,\"data-testid\":\"context-usage-popover\"",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-delete-cascade-trajectory",
+        "regex": "deleteCascadeTrajectory:async\\s+[A-Za-z_$][\\w$]{0,29}=>[A-Za-z_$][\\w$]{0,29}\\(async\\s+[A-Za-z_$][\\w$]{0,29}=>\\{",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-context-quota-groups-filter",
+        "regex": "([A-Za-z_$][\\w$]{0,29})=\\1\\?\\.filter\\(([A-Za-z_$][\\w$]{0,29})=>\\2\\.buckets&&\\2\\.buckets\\.length>0\\|\\|!!\\2\\.description\\?\\.trim\\(\\)\\)\\?\\?\\[\\];",
+        "flags": "g",
+        "expect": 1
+      }
+    ],
     "candidateSignals": [
       {
         "id": "candidate-settings-testid",
         "regex": "data-testid[\"']?\\s*:\\s*[\"'][^\"']*settings[^\"']*[\"']",
         "flags": "g",
-        "files": ["hub"]
+        "files": [
+          "hub"
+        ]
       },
       {
         "id": "candidate-sidebar-footer",
         "regex": "flex flex-col gap-[^\"'`]{0,24}pt-[^\"'`]{0,16}px-[^\"'`]{0,16}",
         "flags": "g",
-        "files": ["hub"]
+        "files": [
+          "hub"
+        ]
       },
       {
         "id": "candidate-sidebar-role",
         "regex": "role[\"']?\\s*:\\s*[\"']navigation[\"']",
         "flags": "g",
-        "files": ["hub"]
+        "files": [
+          "hub"
+        ]
       },
       {
         "id": "candidate-settings-i18n",
         "regex": "chrome\\.i18n\\.getMessage\\([\"']\\d+[\"']\\)",
         "flags": "g",
-        "files": ["hub"]
+        "files": [
+          "hub"
+        ]
       },
       {
         "id": "candidate-app-asar-patch-anchors",
         "regex": "async function startLanguageServer\\(|const env = \\{ \\.\\.\\.process\\.env, \\.\\.\\.loginShellEnv \\};|exports\\.LS_CLOUD_CODE_ENDPOINT\\s*=",
         "flags": "g",
-        "files": ["appAsar"]
+        "files": [
+          "appAsar"
+        ]
+      },
+      {
+        "id": "candidate-hub-selector-testids",
+        "regex": "\"data-testid\":\"model-selector-[a-z0-9-]+\"",
+        "flags": "g",
+        "files": [
+          "hub"
+        ]
+      },
+      {
+        "id": "candidate-hub-portal-and-effort",
+        "regex": "Menu\\.Portal|Thinking effort|menu-item-check|byEffort",
+        "flags": "g",
+        "files": [
+          "hub"
+        ]
+      },
+      {
+        "id": "candidate-hub-context-and-quota",
+        "regex": "\"data-testid\":\"context-usage-[a-z0-9-]+\"|endpoints\\.getModelQuota\\.useQueryState|ORCHESTRATOR_MODEL",
+        "flags": "g",
+        "files": [
+          "hub"
+        ]
       }
     ]
   }

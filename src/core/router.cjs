@@ -9,14 +9,26 @@ const { request, decodeStream, readLimited, parseSSE } = require('./transport.cj
 const { systemProxy, resolveGoogleRouting } = require('./system-proxy.cjs');
 const { compressResponsesInput } = require('./turn-guard.cjs');
 const { normalizeCompatFlags, normalizeProviderError, extractProviderErrorDetail } = require('./compat-errors.cjs');
-const { matchesModel, thinkingEffortFromModelId, thinkingEffortForModelId, baseThinkingModelId, allocateCatalogSlots, mergeCatalog, normalizeThinkingEffort, toChatRequest, toResponsesRequest, fromChatResponse, fromResponsesResponse, StreamTranslator } = require('./protocol.cjs');
+const { slug, matchesModel, thinkingEffortFromModelId, thinkingEffortForModelId, baseThinkingModelId, activeThinkingLevels, THINKING_LEVELS, allocateCatalogSlots, mergeCatalog, computeEffectiveOrchestratorWindow, normalizeThinkingEffort, toChatRequest, toResponsesRequest, fromChatResponse, fromResponsesResponse, StreamTranslator } = require('./protocol.cjs');
 const { anthropicHeaders, toAnthropicRequest, fromAnthropicResponse, AnthropicStreamTranslator } = require('./anthropic-protocol.cjs');
 const { normalizeGoogleSystemPromptSettings, applyGoogleSystemPrompt, applySystemPrompt, extractGoogleSystemPromptText, captureSystemPrompt, normalizeSystemPromptSettings } = require('./system-prompt.cjs');
 const { validateGlobalSettings, readGlobalSettingsConfig } = require('./config.cjs');
 const { CONFIG_DIR } = require('./config.cjs');
+const { DEFAULT_ROLE_LISTS, DEFAULT_ORCHESTRATOR_MODEL_ID, DEFAULT_ORCHESTRATOR_EFFORT, modelHasRole, isOrchestratorModeSlot, matchesModelReference, slotMatchesRequest, parseExecutorSlots, validateOrchestratorSettings, readOrchestratorConfig, resolveExecutorOverride, mergeFetchConfigRoles, mergeListExperimentsRoles, createRoutingLogger } = require('./orchestrator.cjs');
+const {
+  FALLBACK_NATIVE_MODELS,
+  isPlaceholderModelId,
+  extractNativeModelsFromCatalog,
+  mergeNativeCatalog,
+  loadNativeModelCache,
+  saveNativeModelCache,
+  resolveUpstreamNativeModel,
+} = require('./native-models.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { defaultLogger, redactUrl, sanitizeHeaders, redactText } = require('./logger.cjs');
+const dataDirs = require('./data-dir.cjs');
+const { createChatStatsStore, extractQuotaBucketsFromPayload, readAntigravityConversationIds, sanitizeChatId: safeChatIdForStats } = require('./chat-stats.cjs');
 
 const GOOGLE_PROMPT_FILE = 'google-system-prompt.json';
 const DISCOVERED_MODEL_ID = /^(?:projects\/[A-Za-z0-9._-]+\/models\/[A-Za-z0-9._-]+|models\/(?:gemini-\d[A-Za-z0-9._-]*|gemini-(?:pro|flash|ultra|exp|nano|lite|thinking)[A-Za-z0-9._-]*|MODEL_(?:PLACEHOLDER_M\d+|GOOGLE_[A-Z0-9_]+|GEMINI_[A-Z0-9_]+|CLAUDE_[A-Z0-9_]+|OPENAI_[A-Z0-9_]+))|gemini-\d[A-Za-z0-9._-]*|gemini-(?:pro|flash|ultra|exp|nano|lite|thinking)[A-Za-z0-9._-]*|MODEL_(?:PLACEHOLDER_M\d+|GOOGLE_[A-Z0-9_]+|GEMINI_[A-Z0-9_]+|CLAUDE_[A-Z0-9_]+|OPENAI_[A-Z0-9_]+))$/i;
@@ -137,6 +149,11 @@ function isGoogleGenerationRequest(method, route) {
   return /(?:^|\/|:)(?:streamGenerateContent|generateContent)$/i.test(clean);
 }
 
+function routeModelFromRoute(route) {
+  const match = /\/models\/([^/:?]+)/i.exec(String(route || ''));
+  return match ? match[1] : '';
+}
+
 function isGoogleGenerationRoute(route) {
   const clean = String(route || '').split('?', 1)[0];
   return /(?:^|\/|:)(?:streamGenerateContent|generateContent)$/i.test(clean);
@@ -229,6 +246,560 @@ function rewriteGooglePassthroughBuffer(raw, headers, settings, route) {
   } catch {
     return raw;
   }
+}
+
+// Live Route Monitor telemetry: module-level in-memory ring buffer (last 25 requests, oldest-first).
+// Never persisted; never stores prompt/response bodies or credentials. Entries carry ONLY the 11 contract fields.
+const TELEMETRY_LIMIT = 5000;
+const DEFAULT_TELEMETRY_SNAPSHOT_LIMIT = 25;
+const routeTelemetryBuffer = [];
+let routeTelemetryCounter = 0;
+let modulePatchStatusProvider = null;
+let lastTelemetryOrch = null;
+let lastTelemetryModels = [];
+const lastTelemetryNativeLabels = new Map();
+const liveHubMode = { mode: null, selectedModelId: '', updatedAt: 0 };
+let lastCatalogOrchContext = null;
+let lastRawCatalogForCtx = null;
+let lastAssignedModelsForCtx = [];
+let roleCountsState = { orchestrator: 0, executor: 0, direct: 0 };
+const stockCatalogByBase = new Map();
+const nativeSlotToUpstream = new Map(); // MODEL_PLACEHOLDER_M* -> real upstream model ID
+const MAX_TRACKED_CONVERSATIONS = 50;
+const conversationUsageMap = new Map(); // conversationId -> Map<modelKey, usageRecord>
+let lastActiveHubChatId = '';
+let _chatStatsStore = null;
+let _chatStatsDirCached = '';
+function getChatStatsStore() {
+  try {
+    const dir = dataDirs.chatStatsDir();
+    if (!_chatStatsStore || _chatStatsDirCached !== dir) {
+      if (_chatStatsStore) { try { _chatStatsStore.close(); } catch { /* ignore */ } }
+      _chatStatsStore = createChatStatsStore({ statsDir: dir });
+      _chatStatsDirCached = dir;
+    }
+    return _chatStatsStore;
+  } catch {
+    return null;
+  }
+}
+const observedNativeWindows = new Map();
+function recordObservedNativeWindow(key, label, contextWindow) {
+  const cw = Number(contextWindow);
+  if (!Number.isFinite(cw) || cw < 4096 || cw > 10000000) return 0;
+  const clean = s => String(s || '').trim().toLowerCase().replace(/^models\//, '').replace(/^(?:native|custom):/, '');
+  const stripEff = s => clean(s).replace(/-(?:none|low|medium|high|extra-high|xhigh|max)(?:-effort)?$/i, '');
+  const normLbl = s => stripEff(s).replace(/\s*\([^)]*\)\s*$/g, '').replace(/[^a-z0-9]+/g, '');
+  const keys = [clean(key), stripEff(key), clean(label), normLbl(label)].filter(Boolean);
+  for (const k of keys) observedNativeWindows.set(k, cw);
+  return cw;
+}
+function lookupObservedNativeWindow(entry) {
+  if (!entry || typeof entry !== 'object') return 0;
+  const clean = s => String(s || '').trim().toLowerCase().replace(/^models\//, '').replace(/^(?:native|custom):/, '');
+  const stripEff = s => clean(s).replace(/-(?:none|low|medium|high|extra-high|xhigh|max)(?:-effort)?$/i, '');
+  const normLbl = s => stripEff(s).replace(/\s*\([^)]*\)\s*$/g, '').replace(/[^a-z0-9]+/g, '');
+  const probes = [
+    clean(entry.key), stripEff(entry.key), stripEff(entry.modelId),
+    clean(entry.modelId), clean(entry.label), normLbl(entry.label),
+  ];
+  for (const p of probes) {
+    if (p && observedNativeWindows.has(p)) return observedNativeWindows.get(p);
+  }
+  return 0;
+}
+function mergeUsageModelLists(memoryList, persistedList) {
+  const out = new Map();
+  const pickWindow = (ex, m) => {
+    const mW = Number(m.contextWindow || m.maxTokens) || 0;
+    const exW = Number(ex.contextWindow || ex.maxTokens) || 0;
+    const mCustom = m.source === 'custom' || String(m.key).startsWith('custom:');
+    if (mCustom || m.hasRealWindow === true) return mW > 0 ? mW : exW;
+    if (mW === 256000 && exW > 256000 && ex.hasRealWindow === true) return exW;
+    if ((m.updatedAt || 0) >= (ex.updatedAt || 0) && mW > 0) return mW;
+    return exW > 0 ? exW : mW;
+  };
+  const put = (m) => {
+    if (!m || !m.key) return;
+    const mCustom = m.source === 'custom' || String(m.key).startsWith('custom:') || String(m.key).startsWith('bridge-');
+    const ex = out.get(m.key);
+    if (!ex) {
+      const copy = { ...m };
+      if (!mCustom) {
+        const obs = lookupObservedNativeWindow(copy);
+        if (obs > 0) { copy.contextWindow = obs; copy.maxTokens = obs; copy.hasRealWindow = true; }
+      }
+      out.set(m.key, copy);
+      return;
+    }
+    let cw = pickWindow(ex, m);
+    if (!mCustom) {
+      const obs = lookupObservedNativeWindow(m);
+      if (obs > 0) cw = obs;
+    }
+    out.set(m.key, {
+      ...ex,
+      label: m.label || ex.label,
+      modelId: m.modelId || ex.modelId,
+      role: (m.role === 'orchestrator' || m.role === 'executor') ? m.role : ex.role,
+      inputTokens: Math.max(ex.inputTokens || 0, m.inputTokens || 0),
+      outputTokens: Math.max(ex.outputTokens || 0, m.outputTokens || 0),
+      cachedTokens: Math.max(ex.cachedTokens || 0, m.cachedTokens || 0),
+      totalTokens: Math.max(ex.totalTokens || 0, m.totalTokens || 0),
+      lastContextUsed: Math.max(ex.lastContextUsed || 0, m.lastContextUsed || 0),
+      contextWindow: cw,
+      maxTokens: cw,
+      hasRealWindow: ex.hasRealWindow === true || m.hasRealWindow === true || (!mCustom && lookupObservedNativeWindow(m) > 0),
+      turns: Math.max(ex.turns || 0, m.turns || 0),
+      updatedAt: Math.max(ex.updatedAt || 0, m.updatedAt || 0),
+    });
+  };
+  for (const m of (Array.isArray(persistedList) ? persistedList : [])) put(m);
+  for (const m of (Array.isArray(memoryList) ? memoryList : [])) put(m);
+  return [...out.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+}
+const NATIVE_MODELS_CACHE_FILE = path.join(CONFIG_DIR, 'runtime', 'native-models-cache.json');
+
+function loadCachedStockCatalog() {
+  try {
+    const cached = loadNativeModelCache(NATIVE_MODELS_CACHE_FILE);
+    if (!cached || !Array.isArray(cached.models)) return;
+    for (const entry of cached.models) {
+      if (!entry || !entry.id) continue;
+      stockCatalogByBase.set(entry.id, {
+        ...entry,
+        thinkingLevels: Array.isArray(entry.thinkingLevels) ? [...entry.thinkingLevels] : [],
+        variants: entry.variants && typeof entry.variants === 'object' ? { ...entry.variants } : {},
+        enumSlots: Array.isArray(entry.enumSlots) ? [...entry.enumSlots] : [],
+      });
+      for (const v of Object.values(entry.variants || {})) {
+        if (v && v.enumSlot && v.upstreamId && !isPlaceholderModelId(v.upstreamId)) {
+          nativeSlotToUpstream.set(v.enumSlot, v.upstreamId);
+        }
+      }
+    }
+  } catch { /* Best effort cache preload. */ }
+}
+loadCachedStockCatalog();
+
+function extractConversationId(req, data) {
+  const clean = value => {
+    if (typeof value !== 'string') return '';
+    const s = value.trim();
+    if (!s || s.length > 160 || /[\x00-\x1f\x7f]/.test(s)) return '';
+    return s;
+  };
+  const fromHeader = clean(req?.headers?.['x-conversation-id'] || req?.headers?.['x-cascade-id'] || req?.headers?.['x-session-id'] || '');
+  if (fromHeader) return fromHeader;
+  const fromBody = clean(
+    data?.metadata?.conversationId ||
+    data?.metadata?.cascadeId ||
+    data?.metadata?.sessionId ||
+    data?.metadata?.session_id ||
+    data?.metadata?.conversation_id ||
+    data?.request?.session_id ||
+    data?.request?.sessionId ||
+    data?.request?.cascadeId ||
+    data?.request?.cascade_id ||
+    data?.request?.conversationId ||
+    data?.session_id ||
+    data?.sessionId ||
+    data?.conversationId ||
+    data?.conversation_id ||
+    data?.cascadeId ||
+    data?.cascade_id ||
+    ''
+  );
+  if (fromBody) return fromBody;
+  const promptId = clean(data?.user_prompt_id || data?.request?.user_prompt_id || '');
+  if (promptId) {
+    const uuidMatch = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i.exec(promptId);
+    if (uuidMatch) return uuidMatch[1];
+  }
+  return '';
+}
+
+function recordConversationUsage(convId, entry) {
+  if (!convId || !entry || !entry.key) return;
+  let modelsMap = conversationUsageMap.get(convId);
+  if (!modelsMap) {
+    if (conversationUsageMap.size >= MAX_TRACKED_CONVERSATIONS) {
+      const oldestKey = conversationUsageMap.keys().next().value;
+      if (oldestKey !== undefined) conversationUsageMap.delete(oldestKey);
+    }
+    modelsMap = new Map();
+    conversationUsageMap.set(convId, modelsMap);
+  }
+  const inputTokens = Math.max(0, Number(entry.inputTokens) || 0);
+  const outputTokens = Math.max(0, Number(entry.outputTokens) || 0);
+  const cachedTokens = Math.max(0, Number(entry.cachedTokens) || 0);
+  const totalTokens = Math.max(0, Number(entry.totalTokens) || (inputTokens + outputTokens));
+  const lastContextUsed = Math.max(0, Number(entry.lastContextUsed) || inputTokens);
+  const prev = modelsMap.get(entry.key) || {
+    key: entry.key,
+    label: entry.label || entry.key,
+    modelId: entry.modelId || entry.key,
+    source: entry.source || 'native',
+    role: entry.role || 'direct',
+    isGemini: Boolean(entry.isGemini),
+    inputTokens: 0,
+    outputTokens: 0,
+    cachedTokens: 0,
+    totalTokens: 0,
+    lastContextUsed: 0,
+    contextWindow: Number(entry.contextWindow) || 0,
+    turns: 0,
+    updatedAt: 0,
+  };
+  prev.label = entry.label || prev.label;
+  prev.modelId = entry.modelId || prev.modelId;
+  const nextRole = entry.role || '';
+  if (nextRole === 'orchestrator' || nextRole === 'executor' || !prev.role || prev.role === 'direct') {
+    prev.role = nextRole || prev.role || 'direct';
+  }
+  prev.isGemini = prev.isGemini || Boolean(entry.isGemini);
+  prev.inputTokens += inputTokens;
+  prev.outputTokens += outputTokens;
+  prev.cachedTokens += cachedTokens;
+  prev.totalTokens += totalTokens;
+  if (lastContextUsed > 0) prev.lastContextUsed = lastContextUsed;
+  const entryCustom = entry.source === 'custom' || String(entry.key).startsWith('custom:') || String(entry.key).startsWith('bridge-');
+  const obsWin = !entryCustom ? lookupObservedNativeWindow(entry) : 0;
+  const effWin = obsWin > 0 ? obsWin : (Number(entry.contextWindow) || 0);
+  if (effWin > 0) {
+    if (entryCustom || obsWin > 0 || entry.hasRealContextWindow === true || prev.hasRealWindow !== true || effWin >= prev.contextWindow) {
+      prev.contextWindow = effWin;
+      if (obsWin > 0 || entry.hasRealContextWindow === true) prev.hasRealWindow = true;
+    }
+  }
+  prev.turns += 1;
+  prev.updatedAt = Date.now();
+  modelsMap.set(entry.key, prev);
+  try { getChatStatsStore()?.recordModelUsage(convId, { ...entry, contextWindow: effWin || prev.contextWindow, hasRealContextWindow: Boolean(prev.hasRealWindow && effWin > 0) }); } catch { /* Best-effort persistence. */ }
+}
+
+function getConversationUsage(convId) {
+  if (!convId || !conversationUsageMap.has(convId)) return [];
+  return [...conversationUsageMap.get(convId).values()]
+    .map(item => ({ ...item }))
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+function clearConversationUsage(convId) {
+  if (convId) conversationUsageMap.delete(convId);
+  else conversationUsageMap.clear();
+}
+
+function extractUsageFromGooglePayload(payload) {
+  if (!payload || typeof payload !== 'object') return null;
+  const u = payload.usageMetadata || payload.response?.usageMetadata || null;
+  if (!u || typeof u !== 'object') return null;
+  const prompt = Math.max(0, Number(u.promptTokenCount ?? u.inputTokenCount) || 0);
+  const cand = Math.max(0, Number(u.candidatesTokenCount ?? u.outputTokenCount) || 0);
+  const thoughts = Math.max(0, Number(u.thoughtsTokenCount) || 0);
+  const cached = Math.max(0, Number(u.cachedContentTokenCount) || 0);
+  const total = Math.max(0, Number(u.totalTokenCount) || (prompt + cand + thoughts));
+  if (prompt === 0 && cand === 0 && total === 0) return null;
+  return { inputTokens: prompt, outputTokens: cand + thoughts, cachedTokens: cached, totalTokens: total, lastContextUsed: prompt };
+}
+
+const EFFORT_LABEL_DISPLAY = Object.freeze({ low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra High', 'extra-high': 'Extra High', max: 'Max', none: 'None', minimal: 'Minimal' });
+
+function effortDisplayLabel(eff) {
+  const clean = String(eff || '').trim().toLowerCase();
+  return EFFORT_LABEL_DISPLAY[clean] || '';
+}
+
+function splitDisplayEffort(label, effortHint = '') {
+  const raw = String(label || '').trim();
+  const m = /^(.*?)\s*\((low|medium|high|extra\s+high|xhigh|max)(?:\s+thinking)?\)\s*$/i.exec(raw);
+  if (m) {
+    const effKey = m[2].toLowerCase().replace(/\s+/g, ' ') === 'extra high' || m[2].toLowerCase() === 'xhigh' ? 'xhigh' : m[2].toLowerCase();
+    return { name: m[1].trim(), effort: EFFORT_LABEL_DISPLAY[effKey] || effortHint };
+  }
+  return { name: raw, effort: effortDisplayLabel(effortHint) || effortHint || '' };
+}
+
+function setHubMode(input) {
+  const mode = input && input.mode;
+  if (mode !== 'orchestrator' && mode !== 'direct') throw new Error("mode must be 'orchestrator' or 'direct'.");
+  let selectedModelId = input.selectedModelId === undefined ? '' : input.selectedModelId;
+  if (typeof selectedModelId !== 'string' || selectedModelId.length > 220 || /[\x00-\x1f\x7f]/.test(selectedModelId)) {
+    throw new Error('selectedModelId must be a string up to 220 characters.');
+  }
+  liveHubMode.mode = mode;
+  liveHubMode.selectedModelId = selectedModelId.trim();
+  liveHubMode.updatedAt = Date.now();
+  return { ...liveHubMode };
+}
+
+function getHubMode() {
+  return { ...liveHubMode };
+}
+
+function resetHubMode() {
+  liveHubMode.mode = null;
+  liveHubMode.selectedModelId = '';
+  liveHubMode.updatedAt = 0;
+}
+
+function getStockCatalogModels() {
+  if (!stockCatalogByBase.size) {
+    return FALLBACK_NATIVE_MODELS.map(item => ({ ...item, thinkingLevels: [...item.thinkingLevels], variants: {}, enumSlots: [] }));
+  }
+  return [...stockCatalogByBase.values()].map(item => ({
+    ...item,
+    thinkingLevels: Array.isArray(item.thinkingLevels) ? [...item.thinkingLevels] : [],
+    variants: item.variants && typeof item.variants === 'object' ? { ...item.variants } : {},
+    enumSlots: Array.isArray(item.enumSlots) ? [...item.enumSlots] : [],
+  }));
+}
+
+function recordStockCatalogModel(key, val) {
+  if (!key || key.startsWith('bridge-') || !val || typeof val !== 'object' || typeof val.model !== 'string') return;
+  if (val.isInternal === true) return;
+  if (!isPlaceholderModelId(key)) nativeSlotToUpstream.set(val.model, key);
+  const extracted = extractNativeModelsFromCatalog({ models: { [key]: val } });
+  for (const item of extracted) {
+    const prev = stockCatalogByBase.get(item.id);
+    if (!prev) {
+      stockCatalogByBase.set(item.id, item);
+    } else {
+      const merged = mergeNativeCatalog({ liveModels: [item], cachedModels: [prev], fallbackModels: [] });
+      if (merged[0]) stockCatalogByBase.set(item.id, merged[0]);
+    }
+  }
+}
+
+let activeMenuFilterPending = false;
+
+function formatBaseLabelFallback(id) {
+  return String(id || '').replace(/-(\d+)-(\d+)$/g, '-$1.$2').replace(/[_-]+/g, ' ').replace(/\b(\w)/g, (_, ch) => ch.toUpperCase());
+}
+
+function ingestActiveMenuModels(activeItems) {
+  if (!Array.isArray(activeItems) || !activeItems.length) return getStockCatalogModels();
+  const cleanItems = activeItems.filter(it => it && typeof it === 'object' && (it.label || it.id) && !it.custom).slice(0, 40);
+  if (!cleanItems.length) return getStockCatalogModels();
+  const catalogExtracted = lastRawCatalogForCtx && lastRawCatalogForCtx.models
+    ? extractNativeModelsFromCatalog(lastRawCatalogForCtx, { source: 'active-menu' })
+    : [];
+  const nextMap = new Map();
+  for (const item of cleanItems) {
+    const lbl = String(item.label || '').replace(/\s*\([^)]*\)\s*$/, '').trim();
+    const rawId = String(item.id || '').replace(/^models\//, '').replace(/-(?:none|low|medium|high|extra-high|xhigh|max)$/i, '');
+    if (/image|banana|imagen|flash[\s_-]*lite/i.test(lbl) || /^MODEL_PLACEHOLDER_M/i.test(rawId)) continue;
+    let found = null;
+    for (const cand of catalogExtracted) {
+      if ((rawId && cand.id.toLowerCase() === rawId.toLowerCase()) || (lbl && cand.label.toLowerCase() === lbl.toLowerCase())) { found = cand; break; }
+    }
+    if (!found) {
+      for (const cand of stockCatalogByBase.values()) {
+        if ((rawId && cand.id.toLowerCase() === rawId.toLowerCase()) || (lbl && cand.label.toLowerCase() === lbl.toLowerCase())) { found = cand; break; }
+      }
+    }
+    if (!found && (rawId || lbl)) {
+      const id = rawId || lbl.toLowerCase().replace(/\s+/g, '-');
+      found = { id, label: lbl || formatBaseLabelFallback(id), provider: /claude/i.test(id) ? 'anthropic' : 'google', thinkingLevels: ['low', 'medium', 'high'], defaultEffort: 'high', contextWindow: /claude/i.test(id) ? 256000 : 512000, maxTokens: 0, checkpointLimit: 0, supportsThinking: true, supportsImages: true, variants: {}, enumSlots: [], source: 'active-menu' };
+    }
+    if (found && found.id) {
+      const dupKey = [...nextMap.values()].some(v => v.id === found.id || v.label.toLowerCase() === String(found.label).toLowerCase());
+      if (!dupKey) nextMap.set(found.id, found);
+    }
+  }
+  if (nextMap.size > 0) {
+    stockCatalogByBase.clear();
+    activeMenuFilterPending = true;
+    for (const [id, rec] of nextMap.entries()) {
+      stockCatalogByBase.set(id, rec);
+      for (const v of Object.values(rec.variants || {})) {
+        if (v && v.enumSlot && v.upstreamId && !isPlaceholderModelId(v.upstreamId)) nativeSlotToUpstream.set(v.enumSlot, v.upstreamId);
+      }
+    }
+    try { saveNativeModelCache(NATIVE_MODELS_CACHE_FILE, { source: 'active-menu', models: getStockCatalogModels() }); } catch { /* ignore */ }
+  }
+  return getStockCatalogModels();
+}
+
+function ingestLiveNativeCatalog(catalogData) {
+  const extracted = extractNativeModelsFromCatalog(catalogData, { source: 'live' });
+  if (!extracted.length) return [];
+  const hasActiveConfigs = Boolean(catalogData && (Array.isArray(catalogData.clientModelConfigs) || Array.isArray(catalogData.cascadeModelConfigData && catalogData.cascadeModelConfigData.clientModelConfigs)));
+  if (hasActiveConfigs || stockCatalogByBase.size === 0) {
+    stockCatalogByBase.clear();
+  }
+  for (const item of extracted) {
+    const prev = stockCatalogByBase.get(item.id);
+    const merged = prev ? (mergeNativeCatalog({ liveModels: [item], cachedModels: [prev], fallbackModels: [] })[0] || item) : item;
+    stockCatalogByBase.set(item.id, merged);
+    for (const v of Object.values(merged.variants || {})) {
+      if (v && v.enumSlot && v.upstreamId && !isPlaceholderModelId(v.upstreamId)) {
+        nativeSlotToUpstream.set(v.enumSlot, v.upstreamId);
+      }
+    }
+  }
+  try {
+    saveNativeModelCache(NATIVE_MODELS_CACHE_FILE, {
+      source: 'live',
+      models: getStockCatalogModels(),
+    });
+  } catch { /* Non-fatal cache persistence. */ }
+  return extracted;
+}
+
+function safePatchStatus(localFn) {
+  const fn = typeof localFn === 'function' ? localFn : (typeof modulePatchStatusProvider === 'function' ? modulePatchStatusProvider : null);
+  if (!fn) return null;
+  try {
+    const value = fn();
+    return value && typeof value === 'object' ? { ...value } : null;
+  } catch { return null; }
+}
+
+function setPatchStatusProvider(fn) {
+  modulePatchStatusProvider = typeof fn === 'function' ? fn : null;
+}
+
+function createRouteTelemetry({ role, roleSource, requestedSlot, resolvedModel, targetType, providerName, effort, requestId }) {
+  const now = Date.now();
+  const split = splitDisplayEffort(resolvedModel, effort);
+  const targetLabel = targetType === 'custom-api' ? 'Custom API' : 'Google Native';
+  const entry = {
+    id: `req-${now}-${++routeTelemetryCounter}`,
+    ts: now,
+    role,
+    roleSource,
+    requestedSlot: String(requestedSlot || ''),
+    resolvedModel: String(resolvedModel || ''),
+    targetType,
+    provider: targetLabel,
+    status: 'pending',
+    httpStatus: 0,
+    latencyMs: 0,
+    requestId: String(requestId || ''),
+    requestedRaw: String(requestedSlot || ''),
+    displayName: split.name || String(resolvedModel || ''),
+    effort: split.effort || effortDisplayLabel(effort),
+    providerName: String(providerName || targetLabel),
+    errorCode: '',
+    errorHint: '',
+  };
+  if (Object.prototype.hasOwnProperty.call(roleCountsState, role)) roleCountsState[role] += 1;
+  routeTelemetryBuffer.push(entry);
+  while (routeTelemetryBuffer.length > TELEMETRY_LIMIT) routeTelemetryBuffer.shift();
+  let settled = false;
+  return {
+    entry,
+    settle(httpStatus, okOverride, meta = null) {
+      if (meta && meta.errorCode) entry.errorCode = String(meta.errorCode);
+      if (meta && meta.errorHint) entry.errorHint = String(meta.errorHint);
+      if (settled) return;
+      settled = true;
+      const code = Number.isInteger(httpStatus) ? httpStatus : 0;
+      entry.httpStatus = code;
+      entry.status = okOverride !== undefined ? (okOverride ? 'ok' : 'error') : (code >= 200 && code < 300 ? 'ok' : 'error');
+      entry.latencyMs = Math.max(0, Date.now() - now);
+    },
+  };
+}
+
+function resolveTelemetryLabel(ref, models, nativeLabels, orch) {
+  const clean = typeof ref === 'string' ? ref.trim() : '';
+  if (!clean) return '';
+  const list = Array.isArray(models) ? models : [];
+  const foundCustom = list.find(m => m && (m.id === clean || slug(m) === clean || matchesModelReference(m, clean)));
+  if (foundCustom) return String(foundCustom.label || foundCustom.model || clean);
+  if (nativeLabels.has(clean)) return nativeLabels.get(clean);
+  const base = baseThinkingModelId(clean);
+  const effort = thinkingEffortFromModelId(clean) || (orch?.reasoningEffort || 'high');
+  const suffixMap = { low: 'low', medium: 'medium', high: 'high', xhigh: 'extra-high', max: 'max' };
+  const candidate = `${base}-${suffixMap[effort] || 'high'}`;
+  if (nativeLabels.has(candidate)) return nativeLabels.get(candidate);
+  return nativeLabels.get(base) || clean;
+}
+
+function resolveRoleProvider(ref, models, orch, defaultTarget) {
+  const clean = typeof ref === 'string' ? ref.trim() : '';
+  if (clean) {
+    const foundCustom = (models || []).find(m => m && (m.id === clean || slug(m) === clean || matchesModelReference(m, clean)));
+    if (foundCustom) return String(foundCustom.profileName || 'Custom API');
+  }
+  if (!clean && defaultTarget) {
+    const foundDefault = (models || []).find(m => m && slug(m) === defaultTarget);
+    if (foundDefault) return String(foundDefault.profileName || 'Custom API');
+  }
+  return 'Google Native';
+}
+
+function normalizeTelemetryLimit(limitOrOpts) {
+  const raw = (limitOrOpts && typeof limitOrOpts === 'object') ? limitOrOpts.limit : limitOrOpts;
+  if (raw === 'all' || raw === '\u221e' || raw === Infinity || raw === 0 || raw === '0') return TELEMETRY_LIMIT;
+  const n = Number(raw);
+  if (Number.isFinite(n) && n > 0) return Math.min(TELEMETRY_LIMIT, Math.floor(n));
+  return DEFAULT_TELEMETRY_SNAPSHOT_LIMIT;
+}
+
+function getRouteTelemetrySnapshot(limitOrOpts) {
+  const limit = normalizeTelemetryLimit(limitOrOpts);
+  let orch = lastTelemetryOrch;
+  if (!orch) {
+    try { orch = readOrchestratorConfig(CONFIG_DIR); } catch { orch = validateOrchestratorSettings(undefined, { tolerant: true }); }
+  }
+  const orchRef = orch.orchestratorModelId || DEFAULT_ORCHESTRATOR_MODEL_ID;
+  const configuredOrchestrator = orch.orchestratorModelId || '';
+  const configuredExecutor = orch.executorModelId || orch.executorSlot || '';
+  const orchEff = orch.orchestratorEffort || DEFAULT_ORCHESTRATOR_EFFORT;
+  const execEff = orch.executorEffort || orch.reasoningEffort || '';
+  const resolvedMode = liveHubMode.mode || (orch.enabled ? 'orchestrator' : 'direct');
+  return {
+    entries: routeTelemetryBuffer.slice(Math.max(0, routeTelemetryBuffer.length - limit)).map(item => ({ ...item })),
+    configuredOrchestrator,
+    configuredExecutor,
+    orchestratorLabels: {
+      orchestrator: resolveTelemetryLabel(orchRef, lastTelemetryModels, lastTelemetryNativeLabels, orch) || 'Gemini Neon',
+      executor: resolveTelemetryLabel(configuredExecutor, lastTelemetryModels, lastTelemetryNativeLabels, orch),
+    },
+    patchStatus: safePatchStatus(null),
+    hubMode: resolvedMode,
+    selectedModelId: liveHubMode.selectedModelId || '',
+    orchestratorEfforts: {
+      orchestrator: effortDisplayLabel(orchEff) || 'High',
+      executor: effortDisplayLabel(execEff) || '',
+    },
+    orchestratorProviders: {
+      orchestrator: resolveRoleProvider(orch.orchestratorModelId, lastTelemetryModels, orch, DEFAULT_ORCHESTRATOR_MODEL_ID),
+      executor: resolveRoleProvider(configuredExecutor, lastTelemetryModels, orch, ''),
+    },
+    roleCounts: { ...roleCountsState },
+  };
+}
+
+function getRouteTelemetry(limitOrOpts) {
+  return getRouteTelemetrySnapshot(limitOrOpts);
+}
+
+function clearRouteTelemetry(limitOrOpts) {
+  routeTelemetryBuffer.length = 0;
+  roleCountsState = { orchestrator: 0, executor: 0, direct: 0 };
+  return getRouteTelemetrySnapshot(limitOrOpts);
+}
+
+function clearAllChatStats() {
+  conversationUsageMap.clear();
+  const store = getChatStatsStore();
+  const summary = store ? store.clearAll() : { directory: dataDirs.chatStatsDir(), count: 0, size: 0 };
+  return { directory: summary.directory || dataDirs.chatStatsDir(), count: 0, size: 0 };
+}
+
+function isModelAllowedForRole(model, role) {
+  if (!model || model.enabled === false) return false;
+  const flag = role === 'orchestrator' ? model.allowAsOrchestrator : model.allowAsExecutor;
+  if (flag !== undefined) return flag === true;
+  if (role === 'orchestrator') {
+    if (Array.isArray(model.roles) && !model.roles.includes('orchestrator')) return false;
+    return true;
+  }
+  return modelHasRole(model, 'executor') || modelHasRole(model, 'chat') || !Array.isArray(model.roles);
 }
 
 const GOOGLE_CLOUD = 'https://daily-cloudcode-pa.googleapis.com';
@@ -337,10 +908,52 @@ async function providerRequest(model, nativeBody, stream, signal, relayManager) 
   };
 }
 
-async function forwardCustom(model, body, stream, res, controller, relayManager, onDiagnostic, onErrorState = () => {}) {
+// Detects provider 400 errors caused by optional reasoning parameters that can be dropped safely
+// before streaming starts. Returns a list of corrective reasons to apply on retry.
+function reasoningRetryReasons(status, errorBody, attemptModel) {
+  if (status !== 400 || typeof errorBody !== 'string') return [];
+  const reasons = [];
+  const contentError = /reasoning[_ -]?content|thought[_ -]?signature|thinking[_ -]?config/i.test(errorBody);
+  const cleaned = errorBody.replace(/reasoning[_ -]?content/gi, 'field');
+  const effortParam = /reasoning[_ -]?effort/i.test(cleaned);
+  const reasoningObject = /["']reasoning["']|\breasoning\b(?!\s+(?:content|effort))/i.test(cleaned) &&
+    /extra_forbidden|unrecognized|unknown|unsupported|not supported|unexpected|invalid|not allowed/i.test(cleaned);
+  const effortInvalid = effortParam &&
+    /extra_forbidden|unrecognized|unknown|unsupported|not supported|invalid|unexpected|not allowed|must be one of|enum/i.test(cleaned);
+  if ((effortInvalid || reasoningObject) && attemptModel.omitReasoningEffort !== true) reasons.push('omit_reasoning_effort');
+  if (contentError && attemptModel.stripReasoningContent !== true) reasons.push('strip_reasoning_content');
+  return reasons;
+}
+
+async function forwardCustom(model, body, stream, res, controller, relayManager, onDiagnostic, onErrorState = () => {}, routeMeta = null) {
   let phase = 'request';
   const requestId = crypto.randomUUID();
   const startedAt = Date.now();
+  const routeKind = routeMeta?.routeKind || 'custom_direct';
+  const logRoute = fields => {
+    try {
+      if (routeMeta?.routeLogEnabled === false) return;
+      routeMeta?.routeLogger?.log({
+        event: 'orchestrator_route',
+        routeKind,
+        requestId: routeMeta?.hubRequestId || requestId,
+        requestedModel: routeMeta?.requestedModel || model.model,
+        targetModel: model.model,
+        matchedSlot: routeMeta?.matchedSlot || undefined,
+        role: routeMeta?.role,
+        roleSource: routeMeta?.roleSource,
+        requestedSlot: routeMeta?.requestedSlot || routeMeta?.requestedModel,
+        resolvedModel: routeMeta?.resolvedModel || model.label || model.model,
+        displayName: routeMeta?.displayName,
+        effort: routeMeta?.effort,
+        providerName: routeMeta?.providerName || model.profileName || 'Custom API',
+        targetType: 'custom-api',
+        provider: 'Custom API',
+        stream,
+        ...fields,
+      });
+    } catch { /* Routing logs never affect forwarding. */ }
+  };
   const debugOn = (() => { try { return defaultLogger().isDebugEnabled(); } catch { return false; } })();
   if (debugOn) logDebug({ event: 'custom_request', requestId, model: model.model, profile: model.profileName || model.profileId || null,
     url: redactUrl(endpoint(model.baseUrl, model.apiMode === 'anthropic' ? 'messages' : model.apiMode === 'responses' ? 'responses' : 'chat/completions')),
@@ -348,54 +961,114 @@ async function forwardCustom(model, body, stream, res, controller, relayManager,
   const timeout = setTimeout(() => controller.abort(), model.timeoutMs || 180000);
   timeout.unref?.();
   try {
-    const { response, names, getUpstreamErrorDetail } = await providerRequest({ ...model, requestId }, body, stream, controller.signal, relayManager);
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      let errorBody = '';
-      try { errorBody = (await readLimited(decodeStream(response), 64 * 1024)).toString('utf8'); } catch { /* Body detection is best effort. */ }
-      response.destroy();
-      const status = response.statusCode >= 400 && response.statusCode <= 599 ? response.statusCode : 502;
-      onDiagnostic(`Custom provider returned HTTP ${response.statusCode}; stopped without retry or route changes.`);
-      logDebug({ event: 'custom_response_error', level: 'error', requestId, status, durationMs: Date.now() - startedAt, errorBody: redactText(errorBody, [model.apiKey, ...Object.values(model.headers || {})]).slice(0, 16 * 1024) });
-      const normalized = normalizeProviderError(status, errorBody, model);
-      const relayDetail = typeof getUpstreamErrorDetail === 'function' ? getUpstreamErrorDetail() : null;
-      const detail = relayDetail && relayDetail.status === status ? relayDetail : extractProviderErrorDetail(status, errorBody, model);
-      onErrorState({
-        timestamp: Date.now(),
-        providerName: String(model.profileName || model.profileId || ''),
-        modelId: String(model.model || model.id || ''),
-        status,
-        code: detail.code || normalized.code || '',
-        type: detail.type || '',
-        message: detail.message || normalized.message || '',
-      });
-      if (normalized.code === 'location_restricted') {
-        json(res, status, { error: { code: normalized.code, reason: normalized.reason, message: `${normalized.message} (HTTP ${status})`, messageRu: normalized.messageRu } });
+    let attemptModel = { ...model };
+    let lastFailure = null;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const { response, names, getUpstreamErrorDetail } = await providerRequest({ ...attemptModel, requestId }, body, stream, controller.signal, relayManager);
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        let errorBody = '';
+        try { errorBody = (await readLimited(decodeStream(response), 64 * 1024)).toString('utf8'); } catch { /* Body detection is best effort. */ }
+        response.destroy();
+
+        const reasons = attempt < 3 && !controller.signal.aborted
+          ? reasoningRetryReasons(response.statusCode, errorBody, attemptModel) : [];
+        if (reasons.length) {
+          if (reasons.includes('omit_reasoning_effort')) attemptModel.omitReasoningEffort = true;
+          if (reasons.includes('strip_reasoning_content')) attemptModel.stripReasoningContent = true;
+          logRoute({ reason: reasons.join('+'), attempt, status: response.statusCode });
+          logDebug({ event: 'custom_reasoning_retry', requestId, attempt, status: response.statusCode, reasons });
+          continue;
+        }
+
+        const status = response.statusCode >= 400 && response.statusCode <= 599 ? response.statusCode : 502;
+        const normalized = normalizeProviderError(status, errorBody, model);
+        const isCtxErr = normalized.code === 'context_length_exceeded';
+        const ctxHint = isCtxErr ? 'Context limit exceeded — lower Context Window for this model in AGAVA (F8).' : '';
+        try { routeMeta?.onStatus?.(response.statusCode, isCtxErr ? { errorCode: 'context_length_exceeded', errorHint: ctxHint } : undefined); } catch { /* Telemetry never breaks routing. */ }
+        onDiagnostic(isCtxErr
+          ? 'Context limit exceeded (HTTP 400) — lower Context Window for this model in AGAVA (F8).'
+          : `Custom provider returned HTTP ${response.statusCode}; stopped without retry or route changes.`);
+        logDebug({ event: 'custom_response_error', level: 'error', requestId, status, durationMs: Date.now() - startedAt, errorBody: redactText(errorBody, [model.apiKey, ...Object.values(model.headers || {})]).slice(0, 16 * 1024) });
+        const relayDetail = typeof getUpstreamErrorDetail === 'function' ? getUpstreamErrorDetail() : null;
+        const detail = relayDetail && relayDetail.status === status ? relayDetail : extractProviderErrorDetail(status, errorBody, model);
+        onErrorState({
+          timestamp: Date.now(),
+          providerName: String(model.profileName || model.profileId || ''),
+          modelId: String(model.model || model.id || ''),
+          status,
+          code: detail.code || normalized.code || '',
+          type: detail.type || '',
+          message: detail.message || normalized.message || '',
+        });
+        logRoute(isCtxErr
+          ? { status, attempt, reason: 'context_length_exceeded', errorCode: 'context_length_exceeded', errorHint: ctxHint, durationMs: Date.now() - startedAt }
+          : { status, attempt, durationMs: Date.now() - startedAt });
+        if (normalized.code === 'location_restricted') {
+          json(res, status, { error: { code: normalized.code, reason: normalized.reason, message: `${normalized.message} (HTTP ${status})`, messageRu: normalized.messageRu } });
+          return;
+        }
+        json(res, normalized.status, { error: { code: normalized.status, ...(normalized.geminiStatus ? { status: normalized.geminiStatus } : {}), message: normalized.message } });
         return;
       }
-      json(res, normalized.status, { error: { code: normalized.status, ...(normalized.geminiStatus ? { status: normalized.geminiStatus } : {}), message: normalized.message } });
-      return;
-    }
-    const type = String(response.headers['content-type'] || '').split(';', 1)[0].trim().toLowerCase();
-    const envelope = value => ({ response: value, traceId: '', metadata: {} });
-    if (stream && type === 'text/event-stream') {
-      phase = 'stream';
-      // Once streaming starts, transport.request enforces socket inactivity.
-      // A healthy response may take much longer than one timeout interval.
-      clearTimeout(timeout);
-      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' });
-      const translator = model.apiMode === 'anthropic' ? new AnthropicStreamTranslator(names) : new StreamTranslator(model.apiMode, names);
-      const rawEvents = [];
-      for await (const event of parseSSE(response)) {
-        if (debugOn) rawEvents.push(event);
-        for (const value of translator.accept(event)) {
-          if (!res.write(`data: ${JSON.stringify(envelope(value))}\n\n`)) await once(res, 'drain', { signal: controller.signal });
+
+      try { routeMeta?.onStatus?.(response.statusCode); } catch { /* Telemetry never breaks routing. */ }
+      const type = String(response.headers['content-type'] || '').split(';', 1)[0].trim().toLowerCase();
+      const envelope = value => ({ response: value, traceId: '', metadata: {} });
+      if (stream && type === 'text/event-stream') {
+        phase = 'stream';
+        // Once streaming starts, transport.request enforces socket inactivity.
+        // A healthy response may take much longer than one timeout interval.
+        clearTimeout(timeout);
+        res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' });
+        const translator = model.apiMode === 'anthropic' ? new AnthropicStreamTranslator(names) : new StreamTranslator(attemptModel.apiMode, names);
+        const rawEvents = [];
+        let streamError = null;
+        let lastCustomUsage = null;
+        try {
+          for await (const event of parseSSE(response)) {
+            if (debugOn) rawEvents.push(event);
+            for (const value of translator.accept(event)) {
+              const u = extractUsageFromGooglePayload(value);
+              if (u) lastCustomUsage = u;
+              if (!res.write(`data: ${JSON.stringify(envelope(value))}\n\n`)) await once(res, 'drain', { signal: controller.signal });
+            }
+          }
+          translator.end();
+        } catch (error) {
+          streamError = error;
         }
+        if (lastCustomUsage && routeMeta?.conversationId) {
+          recordConversationUsage(routeMeta.conversationId, {
+            key: `custom:${model.id || model.model}`,
+            label: model.label || model.model,
+            modelId: model.model,
+            source: 'custom',
+            role: routeMeta.role || 'direct',
+            isGemini: false,
+            contextWindow: Number(model.contextWindow) || 0,
+            ...lastCustomUsage,
+          });
+        }
+        if (!res.writableEnded && !res.destroyed) {
+          if (streamError) {
+            // Always close SSE explicitly with a terminal error frame instead of hanging the IDE.
+            const failure = providerFailure(streamError);
+            try {
+              res.write(`data: ${JSON.stringify({ error: { code: streamError.name === 'AbortError' ? 504 : 502, status: streamError.name === 'AbortError' ? 'DEADLINE_EXCEEDED' : 'INTERNAL', reason: failure.reason, message: failure.message } })}\n\n`);
+            } catch { /* Socket may already be gone. */ }
+          }
+          res.end();
+        }
+        if (streamError) {
+          logRoute({ status: 502, attempt, durationMs: Date.now() - startedAt, reason: 'stream_error' });
+          throw streamError;
+        }
+        onErrorState(null);
+        logRoute({ status: 200, attempt, durationMs: Date.now() - startedAt });
+        if (debugOn) logDebug({ event: 'custom_response_sse', requestId, status: response.statusCode, durationMs: Date.now() - startedAt, events: rawEvents.slice(0, 4000), eventCount: rawEvents.length });
+        return;
       }
-      translator.end();
-      res.end();
-      onErrorState(null);
-      if (debugOn) logDebug({ event: 'custom_response_sse', requestId, status: response.statusCode, durationMs: Date.now() - startedAt, events: rawEvents.slice(0, 4000), eventCount: rawEvents.length });
-    } else {
+
       phase = 'response';
       const bytes = await readLimited(response);
       let data;
@@ -404,17 +1077,33 @@ async function forwardCustom(model, body, stream, res, controller, relayManager,
       if (debugOn) logDebug({ event: 'custom_response_body', requestId, status: response.statusCode, durationMs: Date.now() - startedAt, body: parseBodyForLog(bytes) });
       const mapped = model.apiMode === 'anthropic' ? fromAnthropicResponse(data, names)
         : model.apiMode === 'responses' ? fromResponsesResponse(data, names) : fromChatResponse(data, names);
+      const nonStreamUsage = extractUsageFromGooglePayload(mapped);
+      if (nonStreamUsage && routeMeta?.conversationId) {
+        recordConversationUsage(routeMeta.conversationId, {
+          key: `custom:${model.id || model.model}`,
+          label: model.label || model.model,
+          modelId: model.model,
+          source: 'custom',
+          role: routeMeta.role || 'direct',
+          isGemini: false,
+          contextWindow: Number(model.contextWindow) || 0,
+          ...nonStreamUsage,
+        });
+      }
       if (stream) {
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
         res.end(`data: ${JSON.stringify(envelope(mapped))}\n\n`);
       } else json(res, 200, envelope(mapped));
       onErrorState(null);
+      logRoute({ status: 200, attempt, durationMs: Date.now() - startedAt });
+      return;
     }
   } catch (error) {
     if (!error || typeof error !== 'object') error = new Error('Provider request failed.');
     error.bridgePhase = phase;
     logDebug({ event: 'custom_request_error', level: 'error', requestId, durationMs: Date.now() - startedAt, phase, error });
     const failure = providerFailure(error);
+    try { routeMeta?.onError?.(error); } catch { /* Telemetry never breaks routing. */ }
     const canceled = error.name === 'AbortError';
     onErrorState({
       timestamp: Date.now(),
@@ -515,7 +1204,135 @@ async function googleRequest(target, options, proxy, fallbackDirect, strictProxy
   throw error;
 }
 
-async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOUD, genaiOrigin = GOOGLE_GENAI, onDiagnostic = () => {}, onUpstreamError = () => {}, googlePromptConfig = null, bypass = null, bypassConfig = null, environment = process.env, uiTrigger = null, uiStatus = null }) {
+function isLoopbackAddress(addr) {
+  const value = String(addr || '');
+  return value === '127.0.0.1' || value === '::1' || value === '::ffff:127.0.0.1';
+}
+
+function buildHubStatePayload(models, catalogSlots, orch, patchStatus, language = 'en') {
+  const customModels = (Array.isArray(models) ? models : []).filter(m => m && m.enabled !== false).map(m => {
+    const rt = catalogSlots.get(m.id) || {};
+    const slot = rt.slot || m.slot;
+    const thinkingSlots = rt.thinkingSlots || m.thinkingSlots || {};
+    const allowAsOrchestrator = m.allowAsOrchestrator !== undefined ? m.allowAsOrchestrator === true
+      : (Array.isArray(m.roles) ? m.roles.includes('orchestrator') : true);
+    const allowAsExecutor = m.allowAsExecutor !== undefined ? m.allowAsExecutor === true
+      : (m.roles === undefined ? true : (modelHasRole(m, 'executor') || modelHasRole(m, 'chat')));
+    const roles = ['chat',
+      ...(allowAsExecutor ? ['executor'] : []),
+      ...(allowAsOrchestrator ? ['orchestrator'] : [])];
+    const levels = activeThinkingLevels(m);
+    const variants = levels.length >= 2
+      ? levels.map(level => {
+        const vslot = thinkingSlots[level.effort] || slot;
+        return {
+          modelId: `bridge-${m.id}-${level.thinkingSuffix}`,
+          label: `${m.label} (${level.thinkingDisplayName})`,
+          effort: level.effort,
+          slot: vslot,
+          model: `MODEL_PLACEHOLDER_M${vslot}`,
+          wireModel: `MODEL_PLACEHOLDER_M${vslot}`,
+        };
+      })
+      : [{ modelId: `bridge-${m.id}`, label: m.label, effort: '', slot, model: `MODEL_PLACEHOLDER_M${slot}`, wireModel: `MODEL_PLACEHOLDER_M${slot}` }];
+    return {
+      id: m.id,
+      slug: slug(m),
+      label: m.label,
+      displayName: m.label,
+      source: 'custom',
+      enabled: m.enabled !== false,
+      enabledInSelector: m.enabledInSelector !== false,
+      allowAsOrchestrator,
+      allowAsExecutor,
+      roles: [...new Set(roles)],
+      slot,
+      model: `MODEL_PLACEHOLDER_M${slot}`,
+      thinkingSlots: { ...thinkingSlots },
+      variants,
+      profileName: m.profileName || 'Custom API',
+      reasoningEffort: m.reasoningEffort || '',
+      contextWindow: Number(m.contextWindow) || 0,
+      maxOutputTokens: Number(m.maxOutputTokens) || 0,
+      supportsImages: m.supportsImages === true,
+      advancedParameters: m.advancedParameters === true,
+      ...(m.temperature !== undefined ? { temperature: m.temperature } : {}),
+      ...(m.topP !== undefined ? { topP: m.topP } : {}),
+      icon: typeof m.icon === 'string' && m.icon ? m.icon : 'auto',
+      profileId: typeof m.profileId === 'string' ? m.profileId : '',
+      ...(m.detectedContextWindow ? { detectedContextWindow: m.detectedContextWindow } : {}),
+    };
+  });
+  const validatedOrch = validateOrchestratorSettings(orch, { tolerant: true });
+  const resolvedLang = String(language || '').toLowerCase().startsWith('ru') ? 'ru' : 'en';
+  return {
+    ok: true,
+    language: resolvedLang,
+    orchestrator: validatedOrch,
+    customModels,
+    nativeDefaults: {
+      orchestrators: [...DEFAULT_ROLE_LISTS.orchestrators],
+      executors: [...DEFAULT_ROLE_LISTS.executors],
+    },
+    patchStatus,
+    hubMode: liveHubMode.mode || (validatedOrch.enabled ? 'orchestrator' : 'direct'),
+    selectedModelId: liveHubMode.selectedModelId || '',
+    effectiveOrchestratorModelId: validatedOrch.orchestratorModelId || DEFAULT_ORCHESTRATOR_MODEL_ID,
+    effectiveOrchestratorEffort: validatedOrch.orchestratorEffort || DEFAULT_ORCHESTRATOR_EFFORT,
+    effectiveOrchestratorContextWindow: lastCatalogOrchContext?.effectiveWindow || 0,
+    effectiveOrchestratorRoleWindow: lastCatalogOrchContext?.effectiveOrchestratorRoleWindow || lastCatalogOrchContext?.effectiveWindow || 0,
+    effectiveExecutorRoleWindow: lastCatalogOrchContext?.effectiveExecutorRoleWindow || lastCatalogOrchContext?.effectiveWindow || 0,
+    orchestratorModelMaxWindow: lastCatalogOrchContext?.orchestratorWindow || 0,
+    executorModelMaxWindow: lastCatalogOrchContext?.executorWindow || 0,
+    nativeCatalogModels: getStockCatalogModels(),
+    ...(() => {
+      const gs = readGlobalSettingsConfig(CONFIG_DIR);
+      return {
+        hideUpgradeBanner: gs.hideUpgradeBanner === true,
+        hideClaudeQuota: gs.hideClaudeQuota === true,
+        showChatGoogleLimits: gs.showChatGoogleLimits !== false,
+        uiSettings: {
+          hideUpgradeBanner: gs.hideUpgradeBanner === true,
+          hideClaudeQuota: gs.hideClaudeQuota === true,
+          showChatGoogleLimits: gs.showChatGoogleLimits !== false,
+          routeHistoryLimit: gs.routeHistoryLimit === 'all' ? 'all' : (Number(gs.routeHistoryLimit) === 100 ? 100 : 25),
+        },
+      };
+    })(),
+  };
+}
+
+const HUB_ORCHESTRATOR_KEYS = Object.freeze([
+  'enabled', 'executorSlot', 'executorModelId', 'orchestratorModelId', 'reasoningEffort',
+  'orchestratorEffort', 'executorEffort',
+  'routeLogEnabled', 'stripReasoningContent', 'injectFetchConfigRoles', 'hubPatchEnabled', 'nativeModels', 'contextWindowLimit',
+  'orchestratorContextLimit', 'executorContextLimit',
+]);
+
+function resolveNativeTargetModel(ref, effort, _nativeModelSlots) {
+  // Always resolve to the REAL upstream Cloud Code model ID (e.g. "gemini-helium-high"),
+  // never a local LS placeholder enum ("MODEL_PLACEHOLDER_M556") which Google rejects with HTTP 404.
+  return resolveUpstreamNativeModel(ref, effort, getStockCatalogModels(), nativeSlotToUpstream);
+}
+
+function rewriteGoogleModelBody(raw, headers, newModel) {
+  const unpacked = decodeResponse(raw, headers['content-encoding']);
+  const data = JSON.parse(unpacked.toString('utf8'));
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Request body must be a JSON object.');
+  data.model = newModel;
+  if (data.request && typeof data.request === 'object' && !Array.isArray(data.request) &&
+      (Object.prototype.hasOwnProperty.call(data.request, 'model') || Object.prototype.hasOwnProperty.call(data.request, 'modelId'))) {
+    data.request.model = newModel;
+  }
+  const out = Buffer.from(JSON.stringify(data), 'utf8');
+  const enc = String(headers['content-encoding'] || '').trim().toLowerCase();
+  if (enc === 'gzip') return zlib.gzipSync(out);
+  if (enc === 'deflate') return zlib.deflateSync(out);
+  if (enc === 'br') return zlib.brotliCompressSync(out);
+  return out;
+}
+
+async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOUD, genaiOrigin = GOOGLE_GENAI, aicodeOrigin = 'https://aicode.googleapis.com', baicodeOrigin = 'https://businessaicode.googleapis.com', onDiagnostic = () => {}, onUpstreamError = () => {}, googlePromptConfig = null, bypass = null, bypassConfig = null, orchestratorConfig = null, routeLogger = null, environment = process.env, uiTrigger = null, uiStatus = null, saveOrchestratorConfig = null, getPatchStatus = null, getLanguage = null, onOrchestratorSaved = null, saveModelSettings = null, saveUiSettings = null }) {
   const token = crypto.randomBytes(32).toString('hex');
   const prefix = `/bridge/${token}`;
   const triggerToken = uiTrigger && typeof uiTrigger.token === 'string' && /^[a-f0-9]{32,128}$/i.test(uiTrigger.token)
@@ -523,6 +1340,9 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
   const triggerPath = triggerToken ? `/agava-ui/${triggerToken}` : null;
   const catalogSlots = new Map();
   const thinkingOverrides = new Map();
+  const nativeModelSlots = new Map(); // native modelId -> MODEL_PLACEHOLDER_... slot string
+  if (typeof getPatchStatus === 'function') setPatchStatusProvider(getPatchStatus);
+  const safeGetPatchStatus = () => safePatchStatus(getPatchStatus);
   let lastUpstreamError = null;
   const setUpstreamError = next => {
     lastUpstreamError = next && typeof next === 'object' ? { ...next } : null;
@@ -539,7 +1359,29 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
     catch { return resolveGoogleRouting(null, environment); }
   };
   const googlePrompt = () => googlePromptConfig ? normalizeGoogleSystemPromptSettings(googlePromptConfig()) : readGoogleSystemPromptSettings();
+  const hasExplicitRouteLogger = Boolean(routeLogger);
+  const defaultRoutingLogger = routeLogger || createRoutingLogger({ directory: path.join(CONFIG_DIR, 'logs') });
+  const isRouteLoggingEnabled = orch => {
+    try {
+      if (hasExplicitRouteLogger) return orch && orch.routeLogEnabled !== false;
+      return readGlobalSettingsConfig(CONFIG_DIR).debugLogging === true;
+    } catch { return false; }
+  };
+  const readOrchestrator = () => {
+    try {
+      if (typeof orchestratorConfig === 'function') return orchestratorConfig();
+      if (orchestratorConfig && typeof orchestratorConfig === 'object') return orchestratorConfig;
+      return readOrchestratorConfig(CONFIG_DIR);
+    } catch { return validateOrchestratorSettings(undefined, { tolerant: true }); }
+  };
+  const writeRouteLog = (orch, entry) => {
+    try {
+      if (!isRouteLoggingEnabled(orch)) return;
+      defaultRoutingLogger?.log({ event: 'orchestrator_route', ...entry });
+    } catch { /* Logging must never affect routing. */ }
+  };
   let base;
+  const chatStatsStoreRef = getChatStatsStore();
   const server = http.createServer(async (req, res) => {
     const controller = new AbortController();
     res.on('close', () => { if (!res.writableEnded) controller.abort(); });
@@ -549,6 +1391,10 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
     const requestStartedAt = Date.now();
     let googleMetadata = false;
     let requestModelId = null;
+    let nativeRouteContext = null;
+    let telemetryHandle = null;
+    let orchestratorRewrittenBody = null;
+    let orchestratorRouteKind = 'native_passthrough';
     try {
       // IDE pill trigger: loopback only, POST only, per-session random token and
       // loopback Host + Origin/Referer verification. No user data crosses it.
@@ -634,6 +1480,307 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
         json(res, 200, { ok: true }, corsHeaders);
         return;
       }
+      // Internal Hub state/orchestrator API for main-process proxying (strictly no Origin, no CORS, server-to-server).
+      if (String(req.url || '').startsWith('/agava-hub/')) {
+        const hubJsonHeaders = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
+        if (!triggerToken) { json(res, 404, { ok: false, error: 'Not found.' }, hubJsonHeaders); return; }
+        const remoteOk = isLoopbackAddress(req.socket?.remoteAddress);
+        const hostOk = req.headers.host === new URL(base).host;
+        if (!remoteOk || !hostOk || req.headers.origin || req.headers['sec-fetch-site']) {
+          json(res, 403, { ok: false, error: 'Forbidden.' }, hubJsonHeaders);
+          return;
+        }
+        const match = /^\/agava-hub\/([^/]+)\/(state|orchestrator|mode|usage|model-settings|active-models|ui-settings|chat-stats|chat-quota|chat-deleted|chat-sync|active-chat)\/?$/.exec(String(req.url).split('?')[0]);
+        if (!match) { json(res, 404, { ok: false, error: 'Not found.' }, hubJsonHeaders); return; }
+        let tokenOk = false;
+        try {
+          const a = Buffer.from(match[1]);
+          const b = Buffer.from(triggerToken);
+          tokenOk = a.length === b.length && crypto.timingSafeEqual(a, b);
+        } catch { tokenOk = false; }
+        if (!tokenOk) { json(res, 403, { ok: false, error: 'Forbidden.' }, hubJsonHeaders); return; }
+        if (match[2] === 'usage' || match[2] === 'chat-stats') {
+          if (req.method !== 'GET') { json(res, 405, { ok: false, error: 'Method not allowed.' }, hubJsonHeaders); return; }
+          const parsedUrl = new URL(String(req.url), originBase);
+          const convId = String(parsedUrl.searchParams.get('conversationId') || parsedUrl.searchParams.get('chatId') || '').trim().slice(0, 160);
+          if (!convId || !safeChatIdForStats(convId)) {
+            json(res, 400, { ok: false, error: 'Valid chatId/conversationId is required.' }, hubJsonHeaders);
+            return;
+          }
+          if (safeChatIdForStats(convId)) lastActiveHubChatId = convId;
+          const store = getChatStatsStore();
+          let persisted = [];
+          let googleQuota = { gemini: { spent5hPct: 0, spentWeeklyPct: 0 }, claude: { spent5hPct: 0, spentWeeklyPct: 0 } };
+          let nativeFamilies = { gemini: false, claude: false };
+          try {
+            persisted = store ? store.getModelsList(convId) : [];
+            if (store) {
+              googleQuota = store.getGoogleQuota(convId);
+              nativeFamilies = store.getNativeFamilies(convId);
+            }
+          } catch { /* best effort */ }
+          const mergedModels = mergeUsageModelLists(getConversationUsage(convId), persisted);
+          json(res, 200, { ok: true, conversationId: convId, models: mergedModels, googleQuota, nativeFamilies }, hubJsonHeaders);
+          return;
+        }
+        if (match[2] === 'state') {
+          if (req.method !== 'GET') { json(res, 405, { ok: false, error: 'Method not allowed.' }, hubJsonHeaders); return; }
+          let currentModels = [];
+          try {
+            currentModels = (loadModels() || []).map(m => ({ ...m, ...(catalogSlots.get(m.id) || {}) }));
+            lastTelemetryModels = currentModels;
+          } catch { currentModels = []; }
+          const orch = validateOrchestratorSettings(readOrchestrator(), { tolerant: true });
+          lastTelemetryOrch = orch;
+          const lang = (() => {
+            try {
+              if (typeof getLanguage === 'function') {
+                const l = getLanguage();
+                if (l === 'ru' || l === 'en') return l;
+              }
+            } catch { /* fall through to preference files */ }
+            for (const pf of ['runtime-ui-preferences.json', 'manager-preferences.json']) {
+              try {
+                const obj = JSON.parse(fs.readFileSync(path.join(CONFIG_DIR, pf), 'utf8'));
+                if (obj && (obj.language === 'ru' || obj.language === 'en')) return obj.language;
+              } catch { /* try next */ }
+            }
+            return 'en';
+          })();
+          json(res, 200, buildHubStatePayload(currentModels, catalogSlots, orch, safeGetPatchStatus(), lang), hubJsonHeaders);
+          return;
+        }
+        if (req.method !== 'POST') { json(res, 405, { ok: false, error: 'Method not allowed.' }, hubJsonHeaders); return; }
+        let rawBody = '';
+        let totalBytes = 0;
+        let tooLarge = false;
+        try {
+          for await (const chunk of req) {
+            totalBytes += chunk.length;
+            if (totalBytes > 64 * 1024) { tooLarge = true; continue; }
+            rawBody += chunk.toString('utf8');
+          }
+        } catch {
+          json(res, 400, { ok: false, error: 'Failed to read request body.' }, hubJsonHeaders);
+          return;
+        }
+        if (tooLarge) { json(res, 413, { ok: false, error: 'Request body exceeds 64 KB limit.' }, hubJsonHeaders); return; }
+        let parsed;
+        try { parsed = JSON.parse(rawBody); } catch { parsed = null; }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          json(res, 400, { ok: false, error: 'Body must be a JSON object.' }, hubJsonHeaders);
+          return;
+        }
+        if (match[2] === 'chat-deleted') {
+          const chatId = String(parsed.chatId || parsed.conversationId || '').trim().slice(0, 256);
+          if (!chatId) { json(res, 400, { ok: false, error: 'chatId is required.' }, hubJsonHeaders); return; }
+          try { await getChatStatsStore()?.deleteChat(chatId); } catch { /* ignore */ }
+          clearConversationUsage(chatId);
+          json(res, 200, { ok: true, deleted: chatId }, hubJsonHeaders);
+          return;
+        }
+        if (match[2] === 'active-chat') {
+          const convId = String(parsed.conversationId || parsed.chatId || '').trim().slice(0, 160);
+          if (convId && safeChatIdForStats(convId)) lastActiveHubChatId = convId;
+          json(res, 200, { ok: true, conversationId: lastActiveHubChatId }, hubJsonHeaders);
+          return;
+        }
+        if (match[2] === 'chat-quota') {
+          try {
+            const store = getChatStatsStore();
+            const convId = String(parsed.conversationId || parsed.chatId || '').trim().slice(0, 160);
+            if (convId && safeChatIdForStats(convId)) lastActiveHubChatId = convId;
+            if (store) {
+              if (convId && parsed.nativeRequest === true) {
+                store.noteNativeRequest(convId, typeof parsed.modelId === 'string' ? parsed.modelId : '');
+              }
+              if (convId && parsed.nativeFamilies && typeof parsed.nativeFamilies === 'object') {
+                // UI trajectory flags (nativeFamilies) are display hints only — never mark native requests or touch baseline.
+                if (parsed.nativeFamilies.gemini === true) store.markNativeFamily(convId, 'gemini');
+                if (parsed.nativeFamilies.claude === true) store.markNativeFamily(convId, 'claude');
+              }
+              if (parsed.nativeContextWindow && typeof parsed.nativeContextWindow === 'object') {
+                const ncw = Number(parsed.nativeContextWindow.contextWindow);
+                const nKey = String(parsed.nativeContextWindow.key || '');
+                const nLbl = String(parsed.nativeContextWindow.label || '');
+                const appliedCw = recordObservedNativeWindow(nKey, nLbl, ncw);
+                if (appliedCw > 0) {
+                  if (convId) {
+                    const mmap = conversationUsageMap.get(convId);
+                    if (mmap) {
+                      const probeEntry = { key: nKey, label: nLbl, modelId: nKey };
+                      for (const mItem of mmap.values()) {
+                        if (!mItem || mItem.source === 'custom' || String(mItem.key).startsWith('custom:') || String(mItem.key).startsWith('bridge-')) continue;
+                        const mW = lookupObservedNativeWindow({ key: mItem.key, label: mItem.label, modelId: mItem.modelId });
+                        const directMatch = (nKey && (mItem.key === nKey || mItem.key === 'native:' + nKey || mItem.modelId === nKey)) ||
+                          (mW === appliedCw && (lookupObservedNativeWindow(probeEntry) === appliedCw));
+                        if (directMatch) { mItem.contextWindow = appliedCw; mItem.hasRealWindow = true; }
+                      }
+                    }
+                    if (store && typeof store.updateModelContextWindow === 'function') {
+                      if (nKey) store.updateModelContextWindow(convId, nKey, appliedCw);
+                      if (nLbl) store.updateModelContextWindow(convId, nLbl, appliedCw);
+                    }
+                  }
+                }
+              }
+              const buckets = Array.isArray(parsed.buckets) ? parsed.buckets : extractQuotaBucketsFromPayload(parsed);
+              store.ingestQuotaSnapshot(buckets, { fallbackChatId: convId || undefined });
+            }
+            const googleQuota = store && convId ? store.getGoogleQuota(convId) : { gemini: { spent5hPct: 0, spentWeeklyPct: 0 }, claude: { spent5hPct: 0, spentWeeklyPct: 0 } };
+            const nativeFamilies = store && convId ? store.getNativeFamilies(convId) : { gemini: false, claude: false };
+            json(res, 200, { ok: true, googleQuota, nativeFamilies }, hubJsonHeaders);
+          } catch (error) {
+            json(res, 400, { ok: false, error: String(error?.message || 'Invalid quota snapshot.').slice(0, 300) }, hubJsonHeaders);
+          }
+          return;
+        }
+        if (match[2] === 'chat-sync') {
+          const chatIds = Array.isArray(parsed.chatIds) ? parsed.chatIds.filter(id => typeof id === 'string' && id).slice(0, 5000) : [];
+          const store = getChatStatsStore();
+          const result = store ? await store.pruneOrphaned(chatIds) : { deleted: 0, skipped: 0 };
+          json(res, 200, { ok: true, deleted: result.deleted, skipped: result.skipped }, hubJsonHeaders);
+          return;
+        }
+        if (match[2] === 'mode') {
+          try {
+            const hm = setHubMode(parsed);
+            json(res, 200, { ok: true, hubMode: hm }, hubJsonHeaders);
+          } catch (error) {
+            json(res, 400, { ok: false, error: String(error?.message || 'Invalid mode.').slice(0, 300) }, hubJsonHeaders);
+          }
+          return;
+        }
+        if (match[2] === 'active-models') {
+          try {
+            const list = ingestActiveMenuModels(parsed.models || parsed.activeModels || []);
+            json(res, 200, { ok: true, nativeCatalogModels: list }, hubJsonHeaders);
+          } catch (error) {
+            json(res, 400, { ok: false, error: String(error?.message || 'Invalid active models.').slice(0, 300) }, hubJsonHeaders);
+          }
+          return;
+        }
+        if (match[2] === 'ui-settings') {
+          try {
+            const { ConfigStore } = require('./config.cjs');
+            const st = new ConfigStore(null, CONFIG_DIR);
+            const cur = st.readGlobalSettings();
+            const patch = {};
+            if (typeof parsed.hideUpgradeBanner === 'boolean') patch.hideUpgradeBanner = parsed.hideUpgradeBanner;
+            if (typeof parsed.hideClaudeQuota === 'boolean') patch.hideClaudeQuota = parsed.hideClaudeQuota;
+            if (typeof parsed.showChatGoogleLimits === 'boolean') patch.showChatGoogleLimits = parsed.showChatGoogleLimits;
+            if (parsed.routeHistoryLimit !== undefined) {
+              const rl = parsed.routeHistoryLimit === 'all' || parsed.routeHistoryLimit === '\u221e' ? 'all' : Number(parsed.routeHistoryLimit);
+              if (rl === 25 || rl === 100 || rl === 'all') patch.routeHistoryLimit = rl;
+            }
+            const next = typeof saveUiSettings === 'function' ? saveUiSettings(patch) : st.saveGlobalSettings({ ...cur, ...patch });
+            json(res, 200, { ok: true, settings: { hideUpgradeBanner: next.hideUpgradeBanner === true, hideClaudeQuota: next.hideClaudeQuota === true, showChatGoogleLimits: next.showChatGoogleLimits !== false, routeHistoryLimit: next.routeHistoryLimit || 25 } }, hubJsonHeaders);
+          } catch (error) {
+            json(res, 400, { ok: false, error: String(error?.message || 'Invalid UI settings.').slice(0, 300) }, hubJsonHeaders);
+          }
+          return;
+        }
+        if (match[2] === 'model-settings') {
+          try {
+            const { ConfigStore } = require('./config.cjs');
+            const store = new ConfigStore(null, CONFIG_DIR);
+            const targetProfileId = typeof parsed.profileId === 'string' ? parsed.profileId : '';
+            const targetModelId = typeof parsed.modelId === 'string' ? parsed.modelId : '';
+            const changes = parsed.changes && typeof parsed.changes === 'object' && !Array.isArray(parsed.changes) ? parsed.changes : {};
+            if (!targetModelId) throw new Error('modelId is required.');
+            let targetProfile = targetProfileId ? store.list().find(p => p.id === targetProfileId) : null;
+            if (!targetProfile) targetProfile = store.list().find(p => (p.models || []).some(m => m.id === targetModelId || m.model === targetModelId));
+            if (!targetProfile) throw new Error('Model profile not found.');
+            const targetModel = (targetProfile.models || []).find(m => m.id === targetModelId || m.model === targetModelId);
+            if (!targetModel) throw new Error('Model not found.');
+            const patch = {};
+            if (Object.prototype.hasOwnProperty.call(changes, 'contextWindow')) patch.contextWindow = changes.contextWindow;
+            if (Object.prototype.hasOwnProperty.call(changes, 'maxOutputTokens')) patch.maxOutputTokens = changes.maxOutputTokens;
+            if (Object.prototype.hasOwnProperty.call(changes, 'supportsImages')) patch.supportsImages = changes.supportsImages === true;
+            if (Object.prototype.hasOwnProperty.call(changes, 'advancedParameters')) patch.advancedParameters = changes.advancedParameters === true;
+            if (Object.prototype.hasOwnProperty.call(changes, 'temperature')) patch.temperature = changes.temperature === '' || changes.temperature === null ? undefined : Number(changes.temperature);
+            if (Object.prototype.hasOwnProperty.call(changes, 'topP')) patch.topP = changes.topP === '' || changes.topP === null ? undefined : Number(changes.topP);
+            if (Object.prototype.hasOwnProperty.call(changes, 'icon')) patch.icon = changes.icon;
+            const nextModels = targetProfile.models.map(m => (m.id === targetModel.id ? { ...m, ...patch } : m));
+            if (typeof saveModelSettings === 'function') {
+              saveModelSettings(targetProfile.id, nextModels);
+            } else {
+              store.save({
+                id: targetProfile.id,
+                revision: targetProfile.revision,
+                name: targetProfile.name,
+                baseUrl: targetProfile.baseUrl,
+                apiMode: targetProfile.apiMode,
+                enabled: targetProfile.enabled,
+                icon: targetProfile.icon,
+                timeoutMs: targetProfile.timeoutMs,
+                spoofOpenCode: targetProfile.spoofOpenCode,
+                relay: targetProfile.relay,
+                systemPromptEnabled: targetProfile.systemPromptEnabled,
+                systemPromptMode: targetProfile.systemPromptMode,
+                systemPromptPreset: targetProfile.systemPromptPreset,
+                systemPromptText: targetProfile.systemPromptText,
+                preserveIdeBase: targetProfile.preserveIdeBase,
+                captureSystemPrompt: targetProfile.captureSystemPrompt,
+                models: nextModels,
+              });
+            }
+            const freshModels = (loadModels() || []).map(m => ({ ...m, ...(catalogSlots.get(m.id) || {}) }));
+            const orchNow = validateOrchestratorSettings(readOrchestrator(), { tolerant: true });
+            const lang = (() => {
+            try {
+              if (typeof getLanguage === 'function') {
+                const l = getLanguage();
+                if (l === 'ru' || l === 'en') return l;
+              }
+            } catch { /* fall through to preference files */ }
+            for (const pf of ['runtime-ui-preferences.json', 'manager-preferences.json']) {
+              try {
+                const obj = JSON.parse(fs.readFileSync(path.join(CONFIG_DIR, pf), 'utf8'));
+                if (obj && (obj.language === 'ru' || obj.language === 'en')) return obj.language;
+              } catch { /* try next */ }
+            }
+            return 'en';
+          })();
+            json(res, 200, { ok: true, customModels: buildHubStatePayload(freshModels, catalogSlots, orchNow, safeGetPatchStatus(), lang).customModels }, hubJsonHeaders);
+          } catch (error) {
+            json(res, 400, { ok: false, error: String(error?.message || 'Invalid model settings.').slice(0, 400) }, hubJsonHeaders);
+          }
+          return;
+        }
+        const allowedPatch = {};
+        for (const key of HUB_ORCHESTRATOR_KEYS) {
+          if (Object.prototype.hasOwnProperty.call(parsed, key)) allowedPatch[key] = parsed[key];
+        }
+        if (Object.prototype.hasOwnProperty.call(allowedPatch, 'executorEffort') && !Object.prototype.hasOwnProperty.call(allowedPatch, 'reasoningEffort')) {
+          allowedPatch.reasoningEffort = allowedPatch.executorEffort;
+        } else if (Object.prototype.hasOwnProperty.call(allowedPatch, 'reasoningEffort') && !Object.prototype.hasOwnProperty.call(allowedPatch, 'executorEffort')) {
+          allowedPatch.executorEffort = allowedPatch.reasoningEffort;
+        }
+        let current;
+        try { current = validateOrchestratorSettings(readOrchestrator(), { tolerant: true }); }
+        catch { current = validateOrchestratorSettings(undefined, { tolerant: true }); }
+        let saved;
+        try {
+          const merged = validateOrchestratorSettings({ ...current, ...allowedPatch });
+          if (typeof saveOrchestratorConfig === 'function') {
+            saved = saveOrchestratorConfig(allowedPatch);
+          } else {
+            const { ConfigStore } = require('./config.cjs');
+            saved = new ConfigStore(null, CONFIG_DIR).saveOrchestrator(merged);
+          }
+          saved = validateOrchestratorSettings(saved || merged, { tolerant: true });
+        } catch (error) {
+          json(res, 400, { ok: false, error: String(error?.message || 'Invalid orchestrator settings.').slice(0, 500) }, hubJsonHeaders);
+          return;
+        }
+        lastTelemetryOrch = saved;
+        try { lastCatalogOrchContext = computeEffectiveOrchestratorWindow(lastRawCatalogForCtx, lastAssignedModelsForCtx, saved, getStockCatalogModels()); } catch { /* ignore */ }
+        try { if (typeof onOrchestratorSaved === 'function') onOrchestratorSaved(saved, allowedPatch); } catch { /* ignore */ }
+        json(res, 200, { ok: true, orchestrator: saved }, hubJsonHeaders);
+        return;
+      }
+
       // No browser access and no externally supplied destination URL.
       if (req.headers.origin || req.headers['sec-fetch-site'] || req.headers.host !== new URL(base).host ||
           !req.url?.startsWith(`${prefix}/`)) {
@@ -641,11 +1788,15 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
         return;
       }
       const tail = req.url.slice(prefix.length);
-      const lane = tail.startsWith('/cloud/') ? 'cloud' : tail.startsWith('/genai/') ? 'genai' : null;
+      const lane = tail.startsWith('/cloud/') ? 'cloud' : tail.startsWith('/genai/') ? 'genai' :
+        tail.startsWith('/aicode/') ? 'aicode' : tail.startsWith('/baicode/') ? 'baicode' : null;
       if (!lane || !['POST', 'GET'].includes(req.method)) { json(res, 404, { error: { message: 'Unknown bridge route.' } }); return; }
       const route = tail.slice(lane.length + 1);
+      const isConfigFetchRoute = (lane === 'aicode' || lane === 'baicode') && req.method === 'POST' && /:fetchConfig$/i.test(route.split('?')[0]);
+      const isListExperimentsRoute = lane === 'cloud' && req.method === 'POST' && /\/listExperiments$/i.test(route.split('?')[0]);
       const raw = await readLimited(req, 32 * 1024 * 1024);
       const models = loadModels().map(m => ({ ...m, ...(catalogSlots.get(m.id) || {}) }));
+      lastTelemetryModels = models;
       const generation = isGoogleGenerationRoute(route);
       if (req.method === 'POST' && raw.length) {
         try {
@@ -659,14 +1810,17 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
         const routingNow = googleRouting();
         logDebug({
           event: 'google_request', requestId, method: req.method, lane, route: route.split('?')[0],
-          url: redactUrl(lane === 'cloud' ? cloudOrigin : genaiOrigin), model: requestModelId,
+          url: redactUrl(lane === 'cloud' ? cloudOrigin : lane === 'genai' ? genaiOrigin : lane === 'aicode' ? aicodeOrigin : baicodeOrigin), model: requestModelId,
           proxyMode: routingNow.mode, proxy: redactUrl(routingNow.proxy || ''), strictProxyNoFallback: routingNow.strict === true,
           headers: headersForLog(req.headers), body: parseBodyForLog(raw),
         });
       } catch { /* Debug logging must never affect routing. */ }
+      let conversationId = '';
       if (generation && req.method === 'POST') {
         const unpacked = decodeResponse(raw, req.headers['content-encoding']);
         const data = JSON.parse(unpacked.toString('utf8'));
+        conversationId = extractConversationId(req, data);
+        if (!conversationId && lastActiveHubChatId) conversationId = lastActiveHubChatId;
         const id = data.model || data.modelId || data.model_id;
         requestModelId = typeof id === 'string' ? id : requestModelId;
         const model = models.find(m => matchesModel(m, id));
@@ -683,9 +1837,65 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
             parameters: summarizePrompt(data.request || data, promptNow, requestModelId)?.parameters,
           });
         } catch { /* Debug logging must never affect routing. */ }
+        const orch = readOrchestrator();
+        lastTelemetryOrch = orch;
+        const inDirectMode = liveHubMode.mode === 'direct';
+        const inOrchestratorMode = liveHubMode.mode === 'orchestrator';
+        const inSlotOrchestratorMode = !inDirectMode && (liveHubMode.mode === 'orchestrator' || (liveHubMode.mode === null && orch.enabled));
+
+        const makeLogMeta = ({ role, roleSource, requestedSlot, resolvedModel, targetType, providerName, effort, targetModel, matchedSlot }) => {
+          const sp = splitDisplayEffort(resolvedModel, effort);
+          return {
+            hubRequestId: requestId, requestId, role, roleSource,
+            requestedSlot: String(requestedSlot || ''), requestedModel: String(requestedSlot || ''),
+            targetModel: String(targetModel || ''), matchedSlot: matchedSlot || undefined,
+            resolvedModel: String(resolvedModel || ''), displayName: sp.name || String(targetModel || ''), effort: sp.effort || effortDisplayLabel(effort),
+            providerName: providerName || (targetType === 'custom-api' ? 'Custom API' : 'Google Native'),
+            targetType: targetType || 'native-google', provider: targetType === 'custom-api' ? 'Custom API' : 'Google Native',
+            stream: route.includes('streamGenerateContent'),
+          };
+        };
+
         if (routedModel) {
+          const refMatches = ref => {
+            if (!ref) return false;
+            const cleanRef = String(ref).trim().replace(/^models\//, '');
+            return matchesModel(routedModel, cleanRef) || matchesModel(routedModel, `bridge-${cleanRef}`) ||
+              cleanRef === `bridge-${routedModel.id}` || cleanRef === routedModel.id;
+          };
+          let directRole = { role: 'direct', roleSource: 'direct' };
+          let routeKindCustom = 'custom_direct';
+          if (inSlotOrchestratorMode) {
+            if (refMatches(orch.orchestratorModelId)) { directRole = { role: 'orchestrator', roleSource: 'planModel' }; routeKindCustom = 'custom_orchestrator_route'; }
+            else if (refMatches(orch.executorModelId) || (orch.executorSlot && parseExecutorSlots(orch.executorSlot).some(s => slotMatchesRequest(s, id)))) {
+              directRole = { role: 'executor', roleSource: 'executionModel' }; routeKindCustom = 'custom_executor_override';
+            }
+          }
+          const targetEffortCustom = directRole.role === 'orchestrator'
+            ? (orch.orchestratorEffort || requestThinkingEffort)
+            : directRole.role === 'executor' ? (orch.executorEffort || orch.reasoningEffort || requestThinkingEffort) : requestThinkingEffort;
+          const directCustomModel = directRole.role !== 'direct'
+            ? { ...routedModel, ...(targetEffortCustom ? { requestThinkingEffort: targetEffortCustom } : {}), stripReasoningContent: orch.stripReasoningContent !== false }
+            : routedModel;
+          const logMeta = makeLogMeta({
+            ...directRole,
+            requestedSlot: typeof id === 'string' ? id : routedModel.model,
+            resolvedModel: routedModel.label || routedModel.model,
+            targetType: 'custom-api', providerName: routedModel.profileName || 'Custom API',
+            effort: targetEffortCustom, targetModel: routedModel.model,
+          });
+          telemetryHandle = createRouteTelemetry(logMeta);
+          writeRouteLog(orch, { routeKind: routeKindCustom, ...logMeta, reason: directRole.role === 'direct' ? 'dispatch' : `role_${directRole.role}` });
           clearTimeout(deadline); // forwardCustom owns the provider timeout.
-          await forwardCustom(routedModel, data.request || data, route.includes('streamGenerateContent'), res, controller, relayManager, onDiagnostic, setUpstreamError);
+          await forwardCustom(directCustomModel, data.request || data, route.includes('streamGenerateContent'), res, controller, relayManager, onDiagnostic, setUpstreamError, {
+            routeKind: routeKindCustom, requestedModel: logMeta.requestedModel, requestedSlot: logMeta.requestedSlot,
+            conversationId,
+            role: logMeta.role, roleSource: logMeta.roleSource, displayName: logMeta.displayName, effort: logMeta.effort,
+            resolvedModel: logMeta.resolvedModel, providerName: logMeta.providerName, hubRequestId: requestId,
+            routeLogger: defaultRoutingLogger, routeLogEnabled: isRouteLoggingEnabled(orch),
+            onStatus: (code, meta) => telemetryHandle?.settle(code, undefined, meta),
+            onError: err => telemetryHandle?.settle(Number.isInteger(err?.statusCode) ? err.statusCode : 502, false),
+          });
           return;
         }
         if (typeof id === 'string' && (id.startsWith('bridge-') || [...catalogSlots.values()].some(model => [
@@ -694,30 +1904,170 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
           json(res, 404, { error: { message: 'Custom model is disabled or has been removed. Choose an available model.' } });
           return;
         }
+
+        // Orchestrator Model override on wire: route orchestrator-row requests to configured orchestratorModelId.
+        const cleanReqId = typeof id === 'string' ? id.replace(/^models\//, '') : '';
+        const onOrchestratorSlot = isOrchestratorModeSlot(cleanReqId);
+        if (inSlotOrchestratorMode && onOrchestratorSlot) {
+          const effOrchId = orch.orchestratorModelId || DEFAULT_ORCHESTRATOR_MODEL_ID;
+          const effOrchEffort = orch.orchestratorEffort || DEFAULT_ORCHESTRATOR_EFFORT;
+          const orchTarget = models.find(m => matchesModelReference(m, effOrchId));
+          if (orchTarget && isModelAllowedForRole(orchTarget, 'orchestrator')) {
+            const cleanOrch = String(effOrchId).replace(/^models\//, '');
+            const targetEffort = effOrchEffort || thinkingEffortFromModelId(cleanReqId) || thinkingEffortFromModelId(cleanOrch) || '';
+            const overrideTarget = {
+              ...orchTarget,
+              ...(targetEffort ? { requestThinkingEffort: targetEffort } : {}),
+              stripReasoningContent: orch.stripReasoningContent !== false,
+            };
+            const orchMeta = makeLogMeta({ role: 'orchestrator', roleSource: 'planModel', requestedSlot: cleanReqId, resolvedModel: orchTarget.label || orchTarget.model, targetType: 'custom-api', providerName: orchTarget.profileName || 'Custom API', effort: targetEffort, targetModel: orchTarget.model });
+            telemetryHandle = createRouteTelemetry(orchMeta);
+            writeRouteLog(orch, { routeKind: 'custom_orchestrator_route', ...orchMeta, reason: 'orchestrator_model_id' });
+            clearTimeout(deadline);
+            await forwardCustom(overrideTarget, data.request || data, route.includes('streamGenerateContent'), res, controller, relayManager, onDiagnostic, setUpstreamError, {
+              routeKind: 'custom_orchestrator_route', requestedModel: cleanReqId, matchedSlot: cleanReqId,
+              conversationId,
+              role: 'orchestrator', roleSource: 'planModel', displayName: orchMeta.displayName, effort: orchMeta.effort,
+              resolvedModel: orchMeta.resolvedModel, providerName: orchMeta.providerName, hubRequestId: requestId,
+              routeLogger: defaultRoutingLogger, routeLogEnabled: isRouteLoggingEnabled(orch),
+              onStatus: (code, meta) => telemetryHandle?.settle(code, undefined, meta),
+              onError: err => telemetryHandle?.settle(Number.isInteger(err?.statusCode) ? err.statusCode : 502, false),
+            });
+            return;
+          }
+          // Stock/native orchestrator target: rewrite data.model in Google passthrough body.
+          if (!orchTarget) {
+            const baseOrchRef = baseThinkingModelId(String(effOrchId).replace(/^models\//, ''));
+            const nativeCfg = orch.nativeModels?.[effOrchId] || orch.nativeModels?.[baseOrchRef];
+            const nativeAllowed = nativeCfg?.allowAsOrchestrator !== false;
+            const nativeModelValue = resolveNativeTargetModel(effOrchId, effOrchEffort, nativeModelSlots);
+            if (nativeAllowed && nativeModelValue && !isPlaceholderModelId(nativeModelValue) && nativeModelValue !== cleanReqId) {
+              orchestratorRewrittenBody = rewriteGoogleModelBody(raw, req.headers, nativeModelValue);
+              orchestratorRouteKind = 'native_orchestrator_route';
+              requestModelId = nativeModelValue;
+              const label = resolveTelemetryLabel(effOrchId, models, lastTelemetryNativeLabels, orch) || nativeModelValue;
+              const orchMeta = makeLogMeta({ role: 'orchestrator', roleSource: 'planModel', requestedSlot: cleanReqId, resolvedModel: label, targetType: 'native-google', effort: effOrchEffort, targetModel: nativeModelValue });
+              telemetryHandle = createRouteTelemetry(orchMeta);
+              writeRouteLog(orch, { routeKind: 'native_orchestrator_route', ...orchMeta, reason: 'orchestrator_model_override' });
+            }
+          }
+        }
+
+        // Executor Override: intercept configured native executor slots (or default executor slots when executorSlot is empty).
+        const execRefForCtx = orch.executorModelId ? String(orch.executorModelId).replace(/^models\//, '') : '';
+        const execContext = {
+          orchestratorSlots: models.filter(m => orch.orchestratorModelId && matchesModelReference(m, orch.orchestratorModelId))
+            .flatMap(m => [`MODEL_PLACEHOLDER_M${m.slot}`, ...Object.values(m.thinkingSlots || {}).map(s => `MODEL_PLACEHOLDER_M${s}`)]),
+          executorNativeSlot: execRefForCtx ? (nativeModelSlots.get(execRefForCtx) || '') : '',
+          nativeModelIds: [...nativeModelSlots.keys()],
+          inOrchestratorMode,
+        };
+        const decision = (inDirectMode || orchestratorRewrittenBody) ? { match: false, reason: 'orchestrator_model_route' } : resolveExecutorOverride(id, models, orch, execContext);
+        if (decision.match && decision.nativeTarget) {
+          const cleanExecIn = typeof id === 'string' ? id.replace(/^models\//, '') : '';
+          const nativeExecValue = resolveNativeTargetModel(decision.nativeTarget, decision.effort || orch.reasoningEffort, nativeModelSlots);
+          const isValidUpstream = Boolean(nativeExecValue) && !isPlaceholderModelId(nativeExecValue);
+          if (isValidUpstream && nativeExecValue !== cleanExecIn) {
+            orchestratorRewrittenBody = rewriteGoogleModelBody(raw, req.headers, nativeExecValue);
+            orchestratorRouteKind = 'native_executor_route';
+            requestModelId = nativeExecValue;
+          }
+          if (!telemetryHandle) {
+            const execLabel = resolveTelemetryLabel(decision.nativeTarget, models, lastTelemetryNativeLabels, orch) || nativeExecValue || decision.nativeTarget;
+            const execMeta = makeLogMeta({ role: 'executor', roleSource: 'executionModel', requestedSlot: cleanExecIn || decision.matchedSlot, resolvedModel: execLabel, targetType: 'native-google', effort: decision.effort, targetModel: nativeExecValue || decision.nativeTarget });
+            telemetryHandle = createRouteTelemetry(execMeta);
+            writeRouteLog(orch, { routeKind: 'native_executor_route', ...execMeta, reason: 'executor_model_override' });
+          }
+        } else if (decision.match && decision.model) {
+          const target = decision.model;
+          const overrideModel = {
+            ...target,
+            ...(decision.effort ? { requestThinkingEffort: decision.effort } : {}),
+            stripReasoningContent: orch.stripReasoningContent !== false,
+          };
+          const ovMeta = makeLogMeta({ role: 'executor', roleSource: 'executionModel', requestedSlot: typeof id === 'string' ? id : decision.matchedSlot, resolvedModel: target.label || target.model, targetType: 'custom-api', providerName: target.profileName || 'Custom API', effort: decision.effort, targetModel: target.model });
+          writeRouteLog(orch, { routeKind: 'custom_executor_override', ...ovMeta, reason: 'override_dispatch' });
+          telemetryHandle = createRouteTelemetry(ovMeta);
+          clearTimeout(deadline); // forwardCustom owns the provider timeout.
+          await forwardCustom(overrideModel, data.request || data, route.includes('streamGenerateContent'), res, controller, relayManager, onDiagnostic, setUpstreamError, {
+            routeKind: 'custom_executor_override', requestedModel: ovMeta.requestedModel,
+            conversationId,
+            matchedSlot: decision.matchedSlot, role: 'executor', roleSource: 'executionModel',
+            displayName: ovMeta.displayName, effort: ovMeta.effort, resolvedModel: ovMeta.resolvedModel,
+            providerName: ovMeta.providerName, hubRequestId: requestId,
+            routeLogger: defaultRoutingLogger, routeLogEnabled: isRouteLoggingEnabled(orch),
+            onStatus: (code, meta) => telemetryHandle?.settle(code, undefined, meta),
+            onError: err => telemetryHandle?.settle(Number.isInteger(err?.statusCode) ? err.statusCode : 502, false),
+          });
+          return;
+        }
+        nativeRouteContext = {
+          conversationId,
+          requestedModel: typeof id === 'string' ? id : (routeModelFromRoute(route) || ''),
+          requestedSlot: typeof id === 'string' ? id : cleanReqId,
+          stream: route.includes('streamGenerateContent'),
+          orch,
+          routeKind: orchestratorRouteKind,
+          matchedSlot: decision.reason === 'target_missing' ? decision.matchedSlot : undefined,
+          reason: orchestratorRouteKind === 'native_executor_route' ? 'executor_model_override'
+            : (orchestratorRewrittenBody ? 'orchestrator_model_override' : (decision.reason === 'target_missing' ? 'override_target_missing' : undefined)),
+        };
+        if (!telemetryHandle) {
+          const execRef = orch.executorModelId ? String(orch.executorModelId).replace(/^models\//, '') : '';
+          const execNativeSlot = execRef ? (nativeModelSlots.get(execRef) || '') : '';
+          const matchesExecRef = Boolean(execRef) && (
+            execRef === cleanReqId || slotMatchesRequest(execRef, cleanReqId) ||
+            (Boolean(execNativeSlot) && (execNativeSlot === cleanReqId || slotMatchesRequest(execNativeSlot, cleanReqId)))
+          );
+          const effOrchRef = orch.orchestratorModelId || (inOrchestratorMode ? DEFAULT_ORCHESTRATOR_MODEL_ID : '');
+          const matchesOrchRef = Boolean(effOrchRef) && !matchesExecRef && (
+            slotMatchesRequest(effOrchRef, cleanReqId) || baseThinkingModelId(effOrchRef) === baseThinkingModelId(cleanReqId) ||
+            (nativeModelSlots.get(effOrchRef) || '') === cleanReqId
+          );
+          const telemetryRole = inDirectMode
+            ? { role: 'direct', roleSource: 'direct' }
+            : ((inOrchestratorMode && (isOrchestratorModeSlot(cleanReqId) || matchesOrchRef || orchestratorRouteKind === 'native_orchestrator_route'))
+              ? { role: 'orchestrator', roleSource: 'planModel' }
+              : ((inOrchestratorMode || (orch.enabled && orch.executorModelId)) && (matchesExecRef || orchestratorRouteKind === 'native_executor_route' ||
+                  (orch.executorSlot && parseExecutorSlots(orch.executorSlot).some(s => slotMatchesRequest(s, cleanReqId))))
+                ? { role: 'executor', roleSource: 'executionModel' }
+                : { role: 'direct', roleSource: 'direct' }));
+          const cleanNative = orchestratorRewrittenBody ? requestModelId : (cleanReqId || routeModelFromRoute(route));
+          const rawLabel = lastTelemetryNativeLabels.get(cleanNative) || resolveTelemetryLabel(cleanNative, models, lastTelemetryNativeLabels, orch) || cleanNative;
+          const natMeta = makeLogMeta({ ...telemetryRole, requestedSlot: cleanReqId || cleanNative, resolvedModel: rawLabel, targetType: 'native-google', targetModel: cleanNative });
+          nativeRouteContext.logMeta = natMeta;
+          telemetryHandle = createRouteTelemetry(natMeta);
+        }
       }
-      const origin = lane === 'cloud' ? cloudOrigin : genaiOrigin;
+      const origin = lane === 'cloud' ? cloudOrigin : lane === 'genai' ? genaiOrigin : lane === 'aicode' ? aicodeOrigin : baicodeOrigin;
       const target = new URL(origin);
       // Assign only path/query: an absolute URL in req.url cannot change origin.
       const queryIndex = route.indexOf('?');
-      target.pathname = queryIndex < 0 ? route : route.slice(0, queryIndex);
+      const routePath = queryIndex < 0 ? route : route.slice(0, queryIndex);
+      const originBasePath = target.pathname && target.pathname !== '/' ? target.pathname.replace(/\/+$/, '') : '';
+      target.pathname = `${originBasePath}${routePath.startsWith('/') ? routePath : `/${routePath}`}`;
       target.search = queryIndex < 0 ? '' : route.slice(queryIndex);
       const headers = transportHeaders(req.headers);
       headers['accept-encoding'] = 'identity';
-      const metadata = lane === 'cloud' && !generation;
+      const metadata = (lane === 'cloud' && !generation) || isConfigFetchRoute || isListExperimentsRoute;
       googleMetadata = !generation;
-      let upstreamBody = raw;
-      if (isGoogleGenerationRequest(req.method, route)) {
+      let upstreamBody = orchestratorRewrittenBody || raw;
+      if (!orchestratorRewrittenBody && isGoogleGenerationRequest(req.method, route)) {
         const promptSettings = googlePrompt();
         try {
           const summary = summarizePrompt(JSON.parse(decodeResponse(raw, req.headers['content-encoding']).toString('utf8')), promptSettings, requestModelId);
           logDebug({ event: 'google_request_summary', requestId, model: requestModelId, route: route.split('?')[0], summary });
         } catch { /* best effort debug log */ }
         if (promptSettings.enabled || promptSettings.capture) {
-          upstreamBody = rewriteGooglePassthroughBuffer(raw, req.headers, promptSettings, route);
+          upstreamBody = rewriteGooglePassthroughBuffer(upstreamBody, req.headers, promptSettings, route);
         }
       }
       headers['content-length'] = String(upstreamBody.length);
-      if (upstreamBody !== raw) delete headers['transfer-encoding'];
+      if (upstreamBody !== raw) {
+        delete headers['transfer-encoding'];
+        if (req.headers['content-encoding']) headers['content-encoding'] = req.headers['content-encoding'];
+        else delete headers['content-encoding'];
+      }
       const routing = googleRouting();
       const proxy = routing.proxy;
       const strictProxy = routing.strict === true;
@@ -734,17 +2084,79 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
       }
       logDebug({ event: 'google_response_headers', requestId, url: redactUrl(target.href), status: upstream.statusCode,
         durationMs: Date.now() - requestStartedAt, headers: headersForLog(upstream.headers) });
-      if (metadata && upstream.statusCode === 200 && String(upstream.headers['content-type']).includes('json')) {
+      if (telemetryHandle) telemetryHandle.settle(upstream.statusCode);
+      if (nativeRouteContext && nativeRouteContext.conversationId && upstream.statusCode === 200) {
+        try {
+          const natModel = (nativeRouteContext.logMeta && nativeRouteContext.logMeta.targetModel) || requestModelId || nativeRouteContext.requestedModel || '';
+          getChatStatsStore()?.noteNativeRequest(nativeRouteContext.conversationId, natModel);
+        } catch { /* best effort */ }
+      }
+      if (nativeRouteContext) {
+        writeRouteLog(nativeRouteContext.orch, {
+          routeKind: nativeRouteContext.routeKind || 'native_passthrough', requestedModel: nativeRouteContext.requestedModel,
+          stream: nativeRouteContext.stream, status: upstream.statusCode, durationMs: Date.now() - requestStartedAt,
+          matchedSlot: nativeRouteContext.matchedSlot, reason: nativeRouteContext.reason,
+          ...(nativeRouteContext.logMeta || {}), requestId,
+        });
+      }
+      if (isConfigFetchRoute && upstream.statusCode === 200 && String(upstream.headers['content-type']).includes('json')) {
+        // Enrich AICode / BAIC FetchConfig flags with custom model role base IDs, leaving everything else intact.
+        let bytes = decodeResponse(await readLimited(upstream), upstream.headers['content-encoding']);
+        try {
+          const orch = readOrchestrator();
+          let data = JSON.parse(bytes.toString('utf8'));
+          data = mergeFetchConfigRoles(data, models);
+          bytes = Buffer.from(JSON.stringify(data));
+        } catch {
+          onDiagnostic('Orchestrator roles could not be merged into fetchConfig; the original Google response was preserved.');
+        }
+        const responseHeaders = transportHeaders(upstream.headers);
+        delete responseHeaders['content-encoding'];
+        delete responseHeaders.etag;
+        responseHeaders['content-length'] = String(bytes.length);
+        res.writeHead(upstream.statusCode, responseHeaders);
+        res.end(bytes);
+      } else if (metadata && (lane === 'cloud') && upstream.statusCode === 200 && String(upstream.headers['content-type']).includes('json')) {
         let bytes = decodeResponse(await readLimited(upstream), upstream.headers['content-encoding']);
         logDebug({ event: 'google_response_body', requestId, url: redactUrl(target.href), status: upstream.statusCode,
           durationMs: Date.now() - requestStartedAt, contentType: upstream.headers['content-type'] || null, body: parseBodyForLog(bytes) });
         try {
           let data = JSON.parse(bytes.toString('utf8'));
+          if (isListExperimentsRoute) {
+            const orch = readOrchestrator();
+            data = mergeListExperimentsRoles(data, models);
+          }
           const discovered = extractDiscoveredModels(data);
-          if (route.split('?')[0] === '/v1internal:fetchAvailableModels' && models.length) {
-            const assigned = allocateCatalogSlots(data, models);
-            data = mergeCatalog(data, assigned);
-            for (const m of assigned) catalogSlots.set(m.id, { slot: m.slot, thinkingSlots: m.thinkingSlots });
+          if (route.split('?')[0] === '/v1internal:fetchAvailableModels') {
+            // Do NOT ingest per-model fetchAvailableModels quotaInfo into chat quota spend:
+            // it is a non-canonical source whose per-model buckets oscillate independently.
+            if (data.models && typeof data.models === 'object' && !Array.isArray(data.models)) {
+              for (const [key, val] of Object.entries(data.models)) {
+                if (!val || typeof val !== 'object' || key.startsWith('bridge-') || typeof val.model !== 'string') continue;
+                nativeModelSlots.set(key, val.model);
+                if (!isPlaceholderModelId(key)) nativeSlotToUpstream.set(val.model, key);
+                if (typeof val.modelId === 'string' && val.modelId) nativeModelSlots.set(val.modelId, val.model);
+                const disp = typeof val.displayName === 'string' && val.displayName.trim() ? val.displayName.trim() : key;
+                lastTelemetryNativeLabels.set(key, disp);
+                lastTelemetryNativeLabels.set(val.model, disp);
+                if (typeof val.modelId === 'string') lastTelemetryNativeLabels.set(val.modelId, disp);
+              }
+            }
+            ingestLiveNativeCatalog(data);
+          }
+          if (route.split('?')[0] === '/v1internal:fetchAvailableModels') {
+            const orchForCat = readOrchestrator();
+            const liveNativeList = getStockCatalogModels();
+            lastRawCatalogForCtx = structuredClone(data);
+            lastAssignedModelsForCtx = models.length ? allocateCatalogSlots(data, models) : [];
+            lastCatalogOrchContext = computeEffectiveOrchestratorWindow(lastRawCatalogForCtx, lastAssignedModelsForCtx, orchForCat, liveNativeList);
+            if (models.length) {
+              const assigned = lastAssignedModelsForCtx;
+              data = mergeCatalog(data, assigned, { orchestrator: orchForCat, nativeModels: liveNativeList, nativeModelRoles: orchForCat.nativeModels });
+              for (const m of assigned) catalogSlots.set(m.id, { slot: m.slot, thinkingSlots: m.thinkingSlots });
+            } else if (Number(orchForCat.contextWindowLimit) > 0 || Number(orchForCat.orchestratorContextLimit) > 0 || Number(orchForCat.executorContextLimit) > 0) {
+              data = mergeCatalog(data, [], { orchestrator: orchForCat, nativeModels: liveNativeList, nativeModelRoles: orchForCat.nativeModels });
+            }
           }
           bytes = Buffer.from(JSON.stringify(data).split(GOOGLE_CLOUD).join(`${base}/cloud`).split(GOOGLE_GENAI).join(`${base}/genai`));
         } catch (error) {
@@ -766,16 +2178,55 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
         res.writeHead(upstream.statusCode, transportHeaders(upstream.headers));
         upstream.on('error', () => res.destroy());
         const debugEnabled = (() => { try { return defaultLogger().isDebugEnabled(); } catch { return false; } })();
+        const trackNativeUsage = Boolean(generation && upstream.statusCode === 200 && nativeRouteContext?.conversationId);
         const chunks = [];
         let captured = 0;
         const limit = 1024 * 1024;
-        if (debugEnabled) upstream.on('data', chunk => {
-          if (captured >= limit) return;
-          chunks.push(chunk);
-          captured += chunk.length;
+        let usageTail = '';
+        let latestGoogleUsage = null;
+        if (debugEnabled || trackNativeUsage) upstream.on('data', chunk => {
+          if (debugEnabled && captured < limit) {
+            chunks.push(chunk);
+            captured += chunk.length;
+          }
+          if (trackNativeUsage) {
+            try {
+              usageTail = (usageTail + chunk.toString('utf8')).slice(-32768);
+              if (usageTail.includes('"usageMetadata"')) {
+                const re = /"usageMetadata"\s*:\s*(\{[^{}]{1,600}\})/g;
+                let m;
+                while ((m = re.exec(usageTail)) !== null) {
+                  try {
+                    const u = extractUsageFromGooglePayload({ usageMetadata: JSON.parse(m[1]) });
+                    if (u) latestGoogleUsage = u;
+                  } catch { /* Partial JSON chunk; will re-parse on next chunk. */ }
+                }
+              }
+            } catch { /* Non-UTF8 / gzip chunk must never break streaming. */ }
+          }
         });
         upstream.pipe(res);
         await new Promise(resolve => { upstream.once('end', resolve); upstream.once('close', resolve); });
+        if (trackNativeUsage && latestGoogleUsage) {
+          const targetId = String(nativeRouteContext.logMeta?.targetModel || requestModelId || nativeRouteContext.requestedModel || '');
+          const baseKey = baseThinkingModelId(targetId.replace(/^models\//, '')) || targetId;
+          const catHit = stockCatalogByBase.get(baseKey);
+          const obsNativeWin = lookupObservedNativeWindow({ key: baseKey, label: catHit?.label, modelId: targetId });
+          const catIsClaude = catHit?.provider === 'anthropic' || /claude/i.test(baseKey);
+          const catWin = (catIsClaude && Number(catHit?.maxTokens) > Number(catHit?.checkpointLimit || 0))
+            ? Number(catHit.maxTokens)
+            : (Number(catHit?.contextWindow || catHit?.checkpointLimit || catHit?.maxTokens) || 0);
+          recordConversationUsage(nativeRouteContext.conversationId, {
+            key: `native:${baseKey}`,
+            label: catHit?.label || nativeRouteContext.logMeta?.displayName || baseKey,
+            modelId: targetId,
+            source: 'native',
+            role: nativeRouteContext.logMeta?.role || 'direct',
+            isGemini: /gemini/i.test(baseKey),
+            contextWindow: obsNativeWin || catWin,
+            ...latestGoogleUsage,
+          });
+        }
         if (debugEnabled) {
           const raw = Buffer.concat(chunks);
           logDebug({ event: 'google_response_body', requestId, status: upstream.statusCode, durationMs: Date.now() - requestStartedAt,
@@ -785,6 +2236,7 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
         }
       }
     } catch (error) {
+      if (telemetryHandle) telemetryHandle.settle(Number.isInteger(error?.statusCode) ? error.statusCode : 502, false);
       const canceled = error.name === 'AbortError';
       logDebug({ event: 'request_error', level: 'error', requestId: typeof requestId === 'string' ? requestId : null,
         url: base ? 'bridge' : undefined, durationMs: typeof requestStartedAt === 'number' ? Date.now() - requestStartedAt : undefined, error });
@@ -821,12 +2273,31 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
   });
   const originBase = `http://127.0.0.1:${server.address().port}`;
   base = `${originBase}${prefix}`;
+  const runDiskReconcile = () => {
+    try {
+      const ids = readAntigravityConversationIds();
+      const store = getChatStatsStore();
+      if (Array.isArray(ids) && ids.length > 0 && store) {
+        store.pruneOrphaned(ids).catch(() => {});
+      }
+    } catch { /* Disk reconcile is strictly best-effort. */ }
+  };
+  const initialSweepTimer = setTimeout(runDiskReconcile, 15000);
+  if (initialSweepTimer.unref) initialSweepTimer.unref();
+  const reconcileTimer = setInterval(runDiskReconcile, 5 * 60 * 1000);
+  if (reconcileTimer.unref) reconcileTimer.unref();
   return {
     cloudUrl: `${base}/cloud`, genaiUrl: `${base}/genai`,
+    aicodeUrl: `${base}/aicode`, baicodeUrl: `${base}/baicode`,
     uiTriggerUrl: triggerPath ? `${originBase}${triggerPath}` : null,
     uiTriggerToken: triggerToken,
     getLastUpstreamError: () => lastUpstreamError ? { ...lastUpstreamError } : null,
     clearLastUpstreamError: () => setUpstreamError(null),
+    getRouteTelemetry: (opts) => getRouteTelemetrySnapshot(opts),
+    getRouteTelemetrySnapshot: (opts) => getRouteTelemetrySnapshot(opts),
+    clearRouteTelemetry: () => { clearRouteTelemetry(); return getRouteTelemetrySnapshot(); },
+    setHubMode: patch => setHubMode(patch),
+    getHubMode: () => getHubMode(),
     setThinkingOverride: (modelId, effort) => {
       if (typeof modelId !== 'string' || !modelId) return;
       const normalized = normalizeThinkingEffort(effort);
@@ -834,10 +2305,21 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
       else thinkingOverrides.delete(modelId);
     },
     getThinkingOverrides: () => Object.fromEntries(thinkingOverrides.entries()),
-    close: () => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }),
+    close: () => new Promise(resolve => {
+      clearTimeout(initialSweepTimer);
+      clearInterval(reconcileTimer);
+      const closingStore = getChatStatsStore();
+      try { closingStore?.flushAll(); } catch { /* ignore */ }
+      server.close(() => { try { closingStore?.close(); } catch { /* ignore */ } if (_chatStatsStore === closingStore) { _chatStatsStore = null; _chatStatsDirCached = ''; } resolve(); });
+      server.closeAllConnections();
+    }),
   };
 }
 
 module.exports = { startRouter, providerRequest, providerHeaders, providerFailure, googleRequest, GOOGLE_CLOUD, GOOGLE_GENAI,
+  getRouteTelemetrySnapshot, getRouteTelemetry, clearRouteTelemetry, setPatchStatusProvider,
+  setHubMode, getHubMode, resetHubMode, getStockCatalogModels,
+  ingestLiveNativeCatalog, ingestActiveMenuModels, resolveNativeTargetModel,
+  recordConversationUsage, getConversationUsage, clearConversationUsage, clearAllChatStats, extractConversationId, extractUsageFromGooglePayload,
   readGoogleSystemPromptSettings, writeGoogleSystemPromptSettings, googleViewFromUnified, rewriteGooglePassthroughBuffer, isGoogleGenerationRequest, isGoogleGenerationRoute,
-  validateDiscoveredModelId, extractDiscoveredModels };
+  validateDiscoveredModelId, extractDiscoveredModels, _buildHubStatePayload: buildHubStatePayload };

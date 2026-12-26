@@ -277,7 +277,7 @@ test('Windows lock errors retry with backoff and produce actionable diagnostics 
     assert.throws(() => patcher.apply(plan2.directory, {
       runningCheck: () => false,
       lockRetry: { attempts: 3, baseDelayMs: 0, maxDelayMs: 0, sleep: () => {} },
-    }), error => /locked or access was denied \(EPERM\).*Close Antigravity/.test(error.message) && error.code === 'EPERM' && error.lockFailure === true);
+    }), error => /^File receipt\.json is locked \(EPERM\)\. Close Antigravity completely and try again\.$/.test(error.message) && error.code === 'EPERM' && error.lockFailure === true);
     assert.equal(patcher.sha256(f2.archive), original2);
     const leftovers = fs.readdirSync(path.join(f2.install, 'resources')).filter(name => name.endsWith('.tmp'));
     assert.deepEqual(leftovers, []);

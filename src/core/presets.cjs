@@ -48,8 +48,8 @@ function applyModelPreset(id, model, apiMode = 'chat') {
   if (!model || typeof model !== 'object' || Array.isArray(model)) throw new Error('Model settings must be an object.');
   const defaults = modelDefaults(model.model, apiMode).values;
   const contextWindow = model.contextWindow === undefined ? defaults.contextWindow : Number(model.contextWindow);
-  if (!Number.isSafeInteger(contextWindow) || contextWindow < 4096 || contextWindow > 4000000) {
-    throw new Error('Context window must be an integer from 4096 to 4000000.');
+  if (!Number.isSafeInteger(contextWindow) || contextWindow < 4096 || contextWindow > 10000000) {
+    throw new Error('Context window must be an integer from 4096 to 10000000.');
   }
   const family = familyFor(model.model);
   // Legacy o1-mini/preview do not expose an adjustable effort. Unknown gateway
@@ -62,6 +62,7 @@ function applyModelPreset(id, model, apiMode = 'chat') {
     label: model.label,
     ...defaults,
     contextWindow,
+    detectedContextWindow: model.detectedContextWindow,
     maxOutputTokens: Math.min(budgets[id], Math.floor(contextWindow / 2)),
     reasoningEffort: adjustableReasoning ? efforts[id] : '',
     supportsImages: model.supportsImages === undefined ? defaults.supportsImages : model.supportsImages,

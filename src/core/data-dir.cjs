@@ -33,6 +33,10 @@ function dumpsDir(environment = process.env) {
   return path.join(dataDir(environment), 'dumps');
 }
 
+function chatStatsDir(environment = process.env) {
+  return path.join(dataDir(environment), 'chat-stats');
+}
+
 function configFile(environment = process.env) {
   return path.join(dataDir(environment), CONFIG_FILE);
 }
@@ -142,6 +146,7 @@ module.exports = {
   backupsDir,
   runtimeDir,
   dumpsDir,
+  chatStatsDir,
   configFile,
   ensureDataDirs,
   migrateLegacyData,

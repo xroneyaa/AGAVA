@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const MAX_CONTEXT_WINDOW = 10000000;
 const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
@@ -8,6 +9,8 @@ const { normalizeProxyUrl, redactProxyUrl } = require('./net-proxy.cjs');
 const dataDirs = require('./data-dir.cjs');
 const { normalizeSystemPromptPreset, normalizeSystemPromptSettings, isKnownSystemPromptPreset } = require('./system-prompt.cjs');
 const { LEGACY_THINKING_EFFORTS, THINKING_LEVEL_EFFORTS, normalizeThinkingEffort } = require('./protocol.cjs');
+const { validateModelRoles, validateOrchestratorSettings, readOrchestratorConfig } = require('./orchestrator.cjs');
+const { normalizeIconId } = require('./ui/model-icons.cjs');
 
 const CONFIG_DIR = dataDirs.dataDir();
 const RUNTIME_DIR = dataDirs.runtimeDir();
@@ -130,10 +133,38 @@ function validateRelay(input) {
   };
 }
 
+function modelRoleFlags(m, previous = undefined) {
+  const source = m && typeof m === 'object' ? m : {};
+  const rolesValidated = validateModelRoles(source, previous, { tolerant: true });
+  const hasExplicitRoles = source.roles !== undefined || source.nativeRoles !== undefined;
+  const enabledInSelector = source.enabledInSelector !== undefined ? source.enabledInSelector === true
+    : (previous?.enabledInSelector !== undefined ? previous.enabledInSelector !== false : true);
+  let allowAsOrchestrator;
+  if (source.allowAsOrchestrator !== undefined) allowAsOrchestrator = source.allowAsOrchestrator === true;
+  else if (hasExplicitRoles) allowAsOrchestrator = rolesValidated.includes('orchestrator');
+  else if (previous?.allowAsOrchestrator !== undefined) allowAsOrchestrator = previous.allowAsOrchestrator === true;
+  else allowAsOrchestrator = true;
+  let allowAsExecutor;
+  if (source.allowAsExecutor !== undefined) allowAsExecutor = source.allowAsExecutor === true;
+  else if (hasExplicitRoles) allowAsExecutor = rolesValidated.includes('executor');
+  else if (previous?.allowAsExecutor !== undefined) allowAsExecutor = previous.allowAsExecutor === true;
+  else allowAsExecutor = rolesValidated.includes('executor') || rolesValidated.includes('chat');
+  const roles = validateModelRoles({
+    roles: ['chat', ...(allowAsExecutor ? ['executor'] : []), ...(allowAsOrchestrator ? ['orchestrator'] : [])],
+  });
+  return { roles, enabledInSelector, allowAsOrchestrator, allowAsExecutor };
+}
+
 function validateModel(input, previous, slot) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Model settings must be an object.');
-  const contextWindow = integer(input.contextWindow ?? 128000, 4096, 4000000, 'Context window');
+  const contextWindow = integer(input.contextWindow ?? 128000, 4096, MAX_CONTEXT_WINDOW, 'Context window');
   const maxOutputTokens = integer(input.maxOutputTokens ?? 8192, 256, Math.floor(contextWindow / 2), 'Output tokens');
+  let detectedContextWindow;
+  if (input.detectedContextWindow !== undefined && input.detectedContextWindow !== null && input.detectedContextWindow !== '') {
+    detectedContextWindow = integer(input.detectedContextWindow, 4096, MAX_CONTEXT_WINDOW, 'Detected context window');
+  } else if (Number.isSafeInteger(previous?.detectedContextWindow) && previous.detectedContextWindow >= 4096 && previous.detectedContextWindow <= MAX_CONTEXT_WINDOW) {
+    detectedContextWindow = previous.detectedContextWindow;
+  }
   // Retain the legacy values for round-trip compatibility only. Runtime catalog
   // and request handling intentionally ignore them.
   const earlyCompaction = boolean(input.earlyCompaction, previous?.earlyCompaction === true, 'Early compaction');
@@ -173,12 +204,22 @@ function validateModel(input, previous, slot) {
     supportsThinking = boolean(input.supportsThinking, previous?.supportsThinking === true, 'Thinking support');
     thinkingLevels = supportsThinking ? [...LEGACY_THINKING_EFFORTS] : [];
   }
+  // Validate explicitly supplied roles first so invalid role names always reject.
+  validateModelRoles(input, previous);
+  const { roles, enabledInSelector, allowAsOrchestrator, allowAsExecutor } = modelRoleFlags(input, previous);
   return {
     id: previous?.id || crypto.randomBytes(8).toString('hex'),
     slot: previous?.slot ?? slot,
+    source: 'custom',
+    enabledInSelector,
+    allowAsOrchestrator,
+    allowAsExecutor,
     model: text(input.model, 'Model ID', 300),
     label: text(input.label || input.model, 'Model label', 120),
+    icon: normalizeIconId(input.icon !== undefined ? input.icon : previous?.icon),
     contextWindow, maxOutputTokens, reasoningEffort, tokenParameter, parameterMode,
+    ...(detectedContextWindow !== undefined ? { detectedContextWindow } : {}),
+    roles,
     earlyCompaction,
     compactionPercent,
     ...(temperature === undefined ? {} : { temperature }),
@@ -249,6 +290,11 @@ function readBypassConfig(directory = CONFIG_DIR) {
 const SYSTEM_PROMPT_RULE_LIMIT = 100;
 const GLOBAL_SETTINGS_DEFAULTS = Object.freeze({
   debugLogging: false,
+  hideUpgradeBanner: false,
+  hideClaudeQuota: false,
+  showChatGoogleLimits: true,
+  routeHistoryLimit: 25,
+  showUsageInChatCorner: true,
   systemPrompt: Object.freeze({
     enabled: false,
     mode: 'replace',
@@ -320,8 +366,31 @@ function validateGlobalSettings(input, { tolerant = false } = {}) {
       if (!tolerant) throw new Error('Debug logging setting must be a boolean.');
     } else debugLogging = raw.debugLogging;
   }
+  if (raw.showUsageInChatCorner !== undefined && typeof raw.showUsageInChatCorner !== 'boolean' && !tolerant) {
+    throw new Error('showUsageInChatCorner must be a boolean.');
+  }
+  if (raw.hideUpgradeBanner !== undefined && typeof raw.hideUpgradeBanner !== 'boolean' && !tolerant) {
+    throw new Error('hideUpgradeBanner must be a boolean.');
+  }
+  if (raw.hideClaudeQuota !== undefined && typeof raw.hideClaudeQuota !== 'boolean' && !tolerant) {
+    throw new Error('hideClaudeQuota must be a boolean.');
+  }
+  if (raw.showChatGoogleLimits !== undefined && typeof raw.showChatGoogleLimits !== 'boolean' && !tolerant) {
+    throw new Error('showChatGoogleLimits must be a boolean.');
+  }
+  let routeHistoryLimit = 25;
+  if (raw.routeHistoryLimit !== undefined) {
+    const rl = raw.routeHistoryLimit === '\u221e' || raw.routeHistoryLimit === 'all' || raw.routeHistoryLimit === 0 ? 'all' : Number(raw.routeHistoryLimit);
+    if (rl === 25 || rl === 100 || rl === 'all') routeHistoryLimit = rl;
+    else if (!tolerant) throw new Error('routeHistoryLimit must be 25, 100 or all.');
+  }
   return {
     debugLogging,
+    hideUpgradeBanner: raw.hideUpgradeBanner === true,
+    hideClaudeQuota: raw.hideClaudeQuota === true,
+    showChatGoogleLimits: raw.showChatGoogleLimits !== false,
+    routeHistoryLimit,
+    showUsageInChatCorner: raw.showUsageInChatCorner !== false,
     systemPrompt: validateGlobalSystemPrompt(raw.systemPrompt, { tolerant }),
   };
 }
@@ -408,6 +477,7 @@ function profileSettings(input, previous) {
     baseUrl: normalizeBaseUrl(input.baseUrl),
     apiMode,
     enabled: boolean(input.enabled, true, 'Profile enabled'),
+    icon: normalizeIconId(input.icon !== undefined ? input.icon : previous?.icon),
     timeoutMs: integer(input.timeoutMs ?? 180000, 5000, 600000, 'Timeout'),
     relay: validateRelay(input.relay === undefined ? previous?.relay : input.relay),
     spoofOpenCode,
@@ -457,12 +527,15 @@ function visibleProfiles(profiles) {
         const supportsThinking = Array.isArray(m.thinkingLevels) ? thinkingLevels.length >= 2 : m.supportsThinking === true;
         return {
           ...m,
+          icon: normalizeIconId(m.icon),
           parameterMode: m.parameterMode ?? 'auto',
           earlyCompaction: m.earlyCompaction === true,
           compactionPercent: m.compactionPercent ?? 80,
           advancedParameters: m.advancedParameters !== undefined ? m.advancedParameters === true : hasSampling,
           supportsThinking,
           thinkingLevels,
+          ...modelRoleFlags(m),
+          source: 'custom',
         };
       }),
       keyHint: p.keyHint || '', hasCredentials: Boolean(credentials), revision: profileRevision(profile) };
@@ -583,6 +656,26 @@ class ConfigStore {
     return this.list();
   }
 
+  setModelFlags(profileId, modelId, flags = {}) {
+    const config = this.read();
+    const profile = config.profiles.find(p => p.id === profileId);
+    if (!profile) throw new Error('Profile no longer exists. Refresh the window.');
+    const target = (profile.models || []).find(m => String(m.id) === String(modelId));
+    if (!target) throw new Error('Model no longer exists in this profile.');
+    if (!flags || typeof flags !== 'object' || Array.isArray(flags)) throw new Error('Model flags must be an object.');
+    const next = { ...target };
+    for (const key of ['enabledInSelector', 'allowAsOrchestrator', 'allowAsExecutor']) {
+      if (flags[key] !== undefined) {
+        if (typeof flags[key] !== 'boolean') throw new Error(`${key} must be a boolean.`);
+        next[key] = flags[key];
+      }
+    }
+    const mergedFlags = modelRoleFlags(next, target);
+    Object.assign(target, mergedFlags);
+    atomicWrite(this.file, JSON.stringify(config, null, 2) + '\n');
+    return this.list();
+  }
+
   setModelsEnabled(profileId, modelIds, enabled, revision) {
     const config = this.read();
     const profile = config.profiles.find(p => p.id === profileId);
@@ -610,6 +703,19 @@ class ConfigStore {
     config.bypass = bypass;
     atomicWrite(this.file, JSON.stringify(config, null, 2) + '\n');
     return bypass;
+  }
+
+  readOrchestrator() {
+    const config = this.read();
+    return validateOrchestratorSettings(config.orchestrator, { tolerant: true });
+  }
+
+  saveOrchestrator(input) {
+    const config = this.read();
+    const orchestrator = validateOrchestratorSettings(input);
+    config.orchestrator = orchestrator;
+    atomicWrite(this.file, JSON.stringify(config, null, 2) + '\n');
+    return orchestrator;
   }
 
   readGlobalSettings() {
@@ -739,6 +845,10 @@ class ConfigStore {
     const supportsThinking = Array.isArray(model.thinkingLevels) ? thinkingLevels.length >= 2 : model.supportsThinking === true;
     return {
       ...model,
+      icon: normalizeIconId(model.icon && model.icon !== 'auto' ? model.icon : profile.icon),
+      profileId: profile.id,
+      ...modelRoleFlags(model),
+      source: 'custom',
       parameterMode: model.parameterMode ?? 'auto',
       advancedParameters: model.advancedParameters !== undefined ? model.advancedParameters === true : hasSampling,
       supportsThinking,
@@ -792,5 +902,5 @@ class ConfigStore {
   }
 }
 
-module.exports = { ConfigStore, CONFIG_DIR, LOGS_DIR, BACKUPS_DIR, RUNTIME_DIR, runtimeDir: dataDirs.runtimeDir, GLOBAL_SETTINGS_DEFAULTS, SYSTEM_PROMPT_RULE_LIMIT, OPENCODE_USER_AGENT, API_MODES, BYPASS_DEFAULTS, BYPASS_MODES, applyOpenCodeProfile, atomicWrite, normalizeBaseUrl, endpoint, validateHeaders, validateModel, validateRelay,
-  validateBypass, readBypassConfig, validateGlobalSystemPrompt, validateGlobalSettings, readGlobalSettingsConfig, redactProxyUrl, normalizeProxyUrl };
+module.exports = { MAX_CONTEXT_WINDOW, ConfigStore, CONFIG_DIR, LOGS_DIR, BACKUPS_DIR, RUNTIME_DIR, runtimeDir: dataDirs.runtimeDir, GLOBAL_SETTINGS_DEFAULTS, SYSTEM_PROMPT_RULE_LIMIT, OPENCODE_USER_AGENT, API_MODES, BYPASS_DEFAULTS, BYPASS_MODES, applyOpenCodeProfile, atomicWrite, normalizeBaseUrl, endpoint, validateHeaders, validateModel, validateRelay,
+  validateBypass, readBypassConfig, validateOrchestratorSettings, readOrchestratorConfig, validateModelRoles, validateGlobalSystemPrompt, validateGlobalSettings, readGlobalSettingsConfig, redactProxyUrl, normalizeProxyUrl };

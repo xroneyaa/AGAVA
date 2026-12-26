@@ -7,7 +7,7 @@
   const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
   const I = window.BridgeI18n;
   const state = {
-    language: 'ru', version: '', supportedVersion: '',
+    language: 'ru', autoCloseAndRestart: true, version: '', supportedVersion: '',
     inspection: null, selectedBackupId: null, prepared: false, preparedDir: '', plan: null, busy: false,
     cautionConfirmed: false, cautionKey: '', update: null, notice: null, dataPaths: null,
     patterns: null, patternsPending: null, patternsError: '', patternFileDraft: '',
@@ -354,6 +354,8 @@
     $('#check-update').disabled = !available('checkUpdate') || state.busy;
     $('#open-data').disabled = !available('openFolder');
     $('#open-logs').disabled = !available('openFolder');
+    if ($('#open-chat-metrics')) $('#open-chat-metrics').disabled = !available('openFolder');
+    if ($('#clear-chat-metrics')) $('#clear-chat-metrics').disabled = !available('clearChatMetrics');
     $('#reset-proxy').disabled = !available('resetProxySettings');
     $('#open-docs').disabled = !available('openExternalSafe');
     const patternsBusy = Boolean(state.patternsPending || state.patterns?.busy);
@@ -372,6 +374,11 @@
     $('#install-dir').disabled = patternsBusy;
     for (const node of $$('#update-result button')) node.disabled = !available('openExternalSafe');
     $('#language').disabled = !available('setLanguage');
+    const autoToggle = $('#auto-close-restart');
+    if (autoToggle) {
+      autoToggle.checked = state.autoCloseAndRestart !== false;
+      autoToggle.disabled = state.busy;
+    }
     $('#caution-confirm').disabled = !state.inspection || !state.inspection.untestedVersion;
   }
   async function inspect() {
@@ -388,6 +395,7 @@
   async function changeLanguage(value) {
     if (!['ru', 'en'].includes(value) || state.busy) return;
     state.language = value; applyTranslations(); renderInspection(); renderBackups(); renderUpdate(); renderPaths(); renderNotice(); renderPlan(); renderPatterns(); refreshControls();
+    if (window.AgavaSelect && typeof window.AgavaSelect.sync === 'function') window.AgavaSelect.sync(document);
     if (!available('setLanguage')) return;
     void action(async () => { try { await call('setLanguage', value); } catch { /* keep local preference */ } });
   }
@@ -405,8 +413,9 @@
     const cancelBtn = $('#close-caution-cancel');
     const confirmBtn = $('#close-caution-confirm');
     const body = $('#close-caution-body');
-    if (!modal || !cancelBtn || !confirmBtn) return Promise.resolve(window.confirm(t('closeCautionBody') + (detail ? '\n' + detail : '')));
-    if (body) body.textContent = t('closeCautionBody') + (detail ? ' ' + detail : '');
+    const baseText = t(state.autoCloseAndRestart !== false ? 'closeCautionBodyRestart' : 'closeCautionBody');
+    if (!modal || !cancelBtn || !confirmBtn) return Promise.resolve(window.confirm(baseText + (detail ? '\n' + detail : '')));
+    if (body) body.textContent = baseText + (detail ? ' ' + detail : '');
     if (closeCautionResolve) settleCloseCaution(false);
     modal.hidden = false;
     refreshControls();
@@ -466,6 +475,13 @@
       state.patterns = snapshot; renderPatterns(); refreshControls();
     });
     $('#language').addEventListener('change', event => void changeLanguage(event.target.value));
+    $('#auto-close-restart')?.addEventListener('change', event => {
+      const next = Boolean(event.target.checked);
+      state.autoCloseAndRestart = next;
+      if (available('setAutoCloseAndRestart')) {
+        void call('setAutoCloseAndRestart', next).catch(() => {});
+      }
+    });
     $('#install-dir').addEventListener('input', () => { invalidatePlan(); renderInspection(); refreshControls(); });
     $('#choose-install').addEventListener('click', () => void action(async () => {
       const chosen = await call('chooseInstall');
@@ -478,7 +494,6 @@
     $('#prepare').addEventListener('click', () => void action(async () => {
       const info = state.inspection || await inspect();
       if (!info?.supported) throw new Error(t('unsupported'));
-      if (!window.confirm(t(canRepatch() ? 'repatchConfirm' : 'prepareConfirm'))) return;
       const options = info.untestedVersion === true && state.cautionConfirmed ? { allowUntestedVersion: true } : undefined;
       const plan = await call('prepare', $('#install-dir').value.trim(), options);
       state.plan = plan; state.prepared = true; state.preparedDir = $('#install-dir').value.trim();
@@ -486,7 +501,7 @@
     }));
     $('#apply').addEventListener('click', () => void action(async () => {
       if (!state.prepared) throw new Error(t('inspectFirst'));
-      const info = state.inspection || await inspect();
+      const info = await inspect();
       if (info?.untestedVersion === true && !state.cautionConfirmed) throw new Error(t('cautionMessage', { version: info.version || '—', verified: state.supportedVersion || '—' }));
       const untestedNote = info?.untestedVersion === true ? t('applyUntestedDetail') : '';
       let confirmCloseRunning = false;
@@ -494,13 +509,15 @@
         if (!await confirmCloseAntigravity(untestedNote)) return;
         confirmCloseRunning = true;
         notify('closingAntigravity');
-      } else if (!window.confirm(t(canRepatch() ? 'repatchConfirm' : 'applyConfirm') + (untestedNote ? '\n' + untestedNote : ''))) return;
+      }
       const options = {
+        confirmed: true,
+        autoRestart: state.autoCloseAndRestart !== false,
         ...(info?.untestedVersion === true ? { allowUntestedVersion: true } : {}),
         ...(confirmCloseRunning ? { confirmCloseRunning: true } : {}),
       };
-      const result = await call('apply', Object.keys(options).length ? options : undefined);
-      if (!result?.canceled) { invalidatePlan(); await inspect(); notify('applied'); }
+      const result = await call('apply', options);
+      if (!result?.canceled) { invalidatePlan(); await inspect(); notify(result?.restarted ? 'appliedAndRestarted' : 'applied'); }
     }));
     $('#restore').addEventListener('click', () => void action(async () => {
       const chosen = selectedBackup();
@@ -513,10 +530,13 @@
         confirmCloseRunning = true;
         notify('closingAntigravity');
       } else if (!window.confirm(t('restoreConfirm'))) return;
-      const result = confirmCloseRunning
-        ? await call('restore', $('#install-dir').value.trim(), chosen.id, { confirmCloseRunning: true })
-        : await call('restore', $('#install-dir').value.trim(), chosen.id);
-      if (!result?.canceled) { await inspect(); notify('restored'); }
+      const restoreOpts = {
+        confirmed: true,
+        autoRestart: state.autoCloseAndRestart !== false,
+        ...(confirmCloseRunning ? { confirmCloseRunning: true } : {}),
+      };
+      const result = await call('restore', $('#install-dir').value.trim(), chosen.id, restoreOpts);
+      if (!result?.canceled) { await inspect(); notify(result?.restarted ? 'restoredAndRestarted' : 'restored'); }
     }));
     $('#restart-antigravity').addEventListener('click', () => void action(async () => {
       if (!window.confirm(t('restartConfirm'))) return;
@@ -531,6 +551,12 @@
     }));
     $('#open-data').addEventListener('click', () => void action(() => call('openFolder', 'data')));
     $('#open-logs').addEventListener('click', () => void action(() => call('openFolder', 'logs')));
+    $('#open-chat-metrics')?.addEventListener('click', () => void action(() => call('openFolder', 'chat-stats')));
+    $('#clear-chat-metrics')?.addEventListener('click', () => void action(async () => {
+      if (!window.confirm(t('clearChatMetricsConfirm'))) return;
+      await call('clearChatMetrics');
+      notify('chatMetricsCleared');
+    }));
     $('#reset-proxy').addEventListener('click', () => void action(async () => {
       if (!window.confirm(t('proxyResetConfirm'))) return;
       const result = await call('resetProxySettings');
@@ -543,16 +569,20 @@
   }
   renderNotice(); renderPatterns();
   bind();
+  if (window.AgavaSelect && typeof window.AgavaSelect.enhance === 'function') window.AgavaSelect.enhance(document);
   applyTranslations();
+  if (window.AgavaSelect && typeof window.AgavaSelect.sync === 'function') window.AgavaSelect.sync(document);
   refreshControls();
   void action(async () => {
     const initial = await call('initial');
     state.language = initial.language === 'en' ? 'en' : 'ru';
+    state.autoCloseAndRestart = initial.autoCloseAndRestart !== false;
     state.version = initial.version || initial.runtimeVersion || '';
     state.supportedVersion = initial.supportedVersion || '';
     state.dataPaths = { dataDirectory: initial.dataDirectory, logsDirectory: initial.logsDirectory };
     $('#app-version').textContent = 'v' + state.version;
     $('#language').value = state.language;
+    if (window.AgavaSelect && typeof window.AgavaSelect.sync === 'function') window.AgavaSelect.sync(document);
     if (initial.ideTheme) applyIdeTheme(initial.ideTheme);
     if (initial.installDir) $('#install-dir').value = initial.installDir;
     applyTranslations(); renderPaths();

@@ -30,10 +30,17 @@ function normalizeThinkingLevels(value) {
 
 function activeThinkingLevels(model) {
   if (Array.isArray(model?.thinkingLevels)) {
-    const selected = normalizeThinkingLevels(model.thinkingLevels);
-    return selected && selected.length >= 2
-      ? THINKING_LEVELS.filter(level => selected.includes(level.effort))
-      : [];
+    const selected = normalizeThinkingLevels(model.thinkingLevels) || [];
+    if (selected.length >= 2) {
+      return THINKING_LEVELS.filter(level => selected.includes(level.effort));
+    }
+    if (selected.length === 1) return [];
+    const eff = normalizeThinkingEffort(model.reasoningEffort);
+    if (eff) {
+      const allowed = new Set(['low', 'high', eff]);
+      return THINKING_LEVELS.filter(level => allowed.has(level.effort));
+    }
+    return [];
   }
   if (model?.supportsThinking === true) {
     return THINKING_LEVELS.filter(level => LEGACY_THINKING_EFFORTS.includes(level.effort));
@@ -147,11 +154,130 @@ function checkpointExperiment(model) {
   }) };
 }
 
-function mergeCatalog(catalog, models) {
+function catalogModelFlags(m) {
+  const rawRoles = Array.isArray(m?.roles) ? m.roles : (Array.isArray(m?.nativeRoles) ? m.nativeRoles : null);
+  const hasOrchRole = rawRoles ? rawRoles.includes('orchestrator') : true;
+  const hasExecRole = rawRoles ? (rawRoles.includes('executor') || rawRoles.includes('chat')) : true;
+  const enabledInSelector = m?.enabledInSelector !== false;
+  const allowAsOrchestrator = m?.allowAsOrchestrator !== undefined ? m.allowAsOrchestrator === true : hasOrchRole;
+  const allowAsExecutor = m?.allowAsExecutor !== undefined ? m.allowAsExecutor === true : hasExecRole;
+  return {
+    enabledInSelector,
+    allowAsOrchestrator,
+    allowAsExecutor,
+    includeInCatalog: m?.enabled !== false && (enabledInSelector || allowAsOrchestrator || allowAsExecutor),
+  };
+}
+
+function extractCatalogEntryWindow(entry, keyHint) {
+  let ckpt = 0;
+  const raw = entry?.modelExperiments?.experiments?.CASCADE_USE_EXPERIMENT_CHECKPOINTER?.stringValue;
+  if (typeof raw === 'string') {
+    try {
+      const p = JSON.parse(raw);
+      const n = Number(p.max_token_limit);
+      if (Number.isSafeInteger(n) && n >= 4096) ckpt = n;
+    } catch { /* Ignore malformed experiment JSON. */ }
+  }
+  const mt = Number(entry?.maxTokens);
+  const validMt = Number.isSafeInteger(mt) && mt >= 4096 ? mt : 0;
+  const isClaude = /claude|anthropic/i.test(String(keyHint || '') + ' ' + String(entry?.apiProvider || '') + ' ' + String(entry?.modelId || '') + ' ' + String(entry?.displayName || ''));
+  if (isClaude && validMt > ckpt) return validMt;
+  if (ckpt > 0) return ckpt;
+  return validMt;
+}
+
+function computeEffectiveOrchestratorWindow(catalog, models, orch, nativeModels = []) {
+  const list = Array.isArray(models) ? models : [];
+  const nativeList = Array.isArray(nativeModels) ? nativeModels : [];
+  const catModels = catalog && catalog.models && typeof catalog.models === 'object' ? catalog.models : {};
+  const cleanRef = value => String(value || '').trim().replace(/^models\//, '');
+  const LEGACY_ALIASES = {
+    'gemini-4-helium': 'gemini-helium',
+    'gemini-neon': 'gemini-4-neon',
+    'gemini-carbon': 'gemini-4-carbon',
+    'gemini-hydrogen': 'gemini-4-hydrogen',
+    'gemini-argon': 'gemini-4-argon',
+  };
+  const orchId = cleanRef(orch?.orchestratorModelId) || 'gemini-4-neon';
+  const execId = cleanRef(orch?.executorModelId);
+
+  const lookupNativeList = ref => {
+    const base = baseThinkingModelId(ref);
+    const alias = LEGACY_ALIASES[base] || '';
+    const hit = nativeList.find(n => n && (n.id === ref || n.id === base || (alias && n.id === alias)));
+    if (!hit) return 0;
+    const isClaudeHit = hit.provider === 'anthropic' || /claude/i.test(hit.id || ref);
+    const win = (isClaudeHit && Number(hit.maxTokens) > Number(hit.checkpointLimit || 0))
+      ? Number(hit.maxTokens)
+      : (Number(hit.contextWindow || hit.checkpointLimit || hit.maxTokens) || 0);
+    return win >= 4096 ? win : 0;
+  };
+
+  const lookupWindow = (ref, fallbackKeys) => {
+    if (!ref) return 0;
+    const custom = list.find(m => m && (slug(m) === ref || m.id === ref || m.model === ref || matchesModel(m, ref) || `${slug(m)}-${String(ref).split('-').pop()}` === ref));
+    if (custom) {
+      return Number(custom.contextWindow) || 0;
+    }
+    if (catModels[ref]) {
+      const w = extractCatalogEntryWindow(catModels[ref], ref);
+      if (w > 0) return w;
+    }
+    const base = baseThinkingModelId(ref);
+    const alias = LEGACY_ALIASES[base] || '';
+    const keys = [
+      `${ref}-high`, `${ref}-medium`, `${ref}-low`, `${ref}-extra-high`,
+      ...(alias ? [alias, `${alias}-high`, `${alias}-medium`] : []),
+      ...(Array.isArray(fallbackKeys) ? fallbackKeys : []),
+    ];
+    for (const k of keys) {
+      if (catModels[k]) {
+        const w = extractCatalogEntryWindow(catModels[k], k);
+        if (w > 0) return w;
+      }
+    }
+    return lookupNativeList(ref);
+  };
+
+  const orchWin = lookupWindow(orchId, ['gemini-4-neon-high', 'gemini-pro-orchestrator-neon']) || 0;
+  const execWin = execId
+    ? (lookupWindow(execId, ['gemini-helium-high', 'gemini-4-hydrogen-high', 'gemini-flash-worker-agy']) || 0)
+    : (lookupWindow('gemini-4-hydrogen-high', ['gemini-helium-high', 'gemini-flash-worker-agy']) || 0);
+  const pairWindow = (orchWin > 0 && execWin > 0) ? Math.min(orchWin, execWin) : (orchWin || execWin || 0);
+  const rawLegacy = Number(orch?.contextWindowLimit) || 0;
+  const legacyLimit = rawLegacy >= 4096 ? rawLegacy : 0;
+  const rawOrchL = orch?.orchestratorContextLimit !== undefined ? Number(orch.orchestratorContextLimit) : legacyLimit;
+  const rawExecL = orch?.executorContextLimit !== undefined ? Number(orch.executorContextLimit) : legacyLimit;
+  const orchestratorLimit = rawOrchL >= 4096 ? rawOrchL : 0;
+  const executorLimit = rawExecL >= 4096 ? rawExecL : 0;
+  const effectiveOrchestratorRoleWindow = orchestratorLimit > 0 ? (orchWin > 0 ? Math.min(orchWin, orchestratorLimit) : orchestratorLimit) : orchWin;
+  const effectiveExecutorRoleWindow = executorLimit > 0 ? (execWin > 0 ? Math.min(execWin, executorLimit) : executorLimit) : execWin;
+  const effectiveWindow = (effectiveOrchestratorRoleWindow > 0 && effectiveExecutorRoleWindow > 0)
+    ? Math.min(effectiveOrchestratorRoleWindow, effectiveExecutorRoleWindow)
+    : (effectiveOrchestratorRoleWindow || effectiveExecutorRoleWindow || 0);
+  return {
+    orchestratorWindow: orchWin,
+    executorWindow: execWin,
+    pairWindow,
+    manualLimit: legacyLimit,
+    orchestratorLimit,
+    executorLimit,
+    effectiveOrchestratorRoleWindow,
+    effectiveExecutorRoleWindow,
+    effectiveWindow,
+  };
+}
+
+function mergeCatalog(catalog, models, options = null) {
   const result = structuredClone(catalog);
   if (!result.models || Array.isArray(result.models)) throw new Error('Unrecognized Antigravity model catalog. Built-in catalog was preserved.');
   const reserved = new Set(Object.values(result.models).map(m => m.model));
+  const includedModels = [];
   for (const model of models) {
+    const flags = catalogModelFlags(model);
+    if (!flags.includeInCatalog) continue;
+    includedModels.push(model);
     if (reserved.has(placeholder(model))) throw new Error('A custom model slot conflicts with the Google catalog.');
     const levels = activeThinkingLevels(model);
     const hasThinkingMenu = levels.length >= 2;
@@ -181,6 +307,7 @@ function mergeCatalog(catalog, models) {
     const configured = normalizeThinkingEffort(model.reasoningEffort);
     const defaultLevel = levels.find(level => level.effort === configured)
       || levels.find(level => level.effort === 'medium')
+      || levels.find(level => level.effort === 'high')
       || levels[0];
     const supportedThinkingLevels = levels.map(level => {
       const variantId = thinkingVariantId(model, level.effort);
@@ -212,12 +339,238 @@ function mergeCatalog(catalog, models) {
   for (const sort of sorts) {
     const group = Array.isArray(sort.groups) ? sort.groups.find(item => Array.isArray(item?.modelIds)) : undefined;
     if (!group) continue;
-    for (const model of models) {
+    for (const model of includedModels) {
+      if (catalogModelFlags(model).enabledInSelector !== true) continue;
       const levels = activeThinkingLevels(model);
       const ids = levels.length >= 2
         ? levels.map(level => thinkingVariantId(model, level.effort))
         : [slug(model)];
       for (const id of ids) if (!group.modelIds.includes(id)) group.modelIds.push(id);
+    }
+  }
+  // If catalog carries clientModelConfigs (LS GetCascadeModelConfigData shape), mirror visibility rules there too.
+  if (Array.isArray(result.clientModelConfigs)) {
+    const customSlots = new Set();
+    const customSlotNums = new Set();
+    const slotOwner = new Map();
+    for (const model of models) {
+      if (!model || typeof model !== 'object') continue;
+      const mSlot = Number(model.slot);
+      if (Number.isInteger(mSlot) && mSlot > 0) { customSlotNums.add(mSlot); slotOwner.set(mSlot, model); }
+      customSlots.add(placeholder(model));
+      for (const value of Object.values(model.thinkingSlots || {})) {
+        const n = Number(value);
+        if (Number.isInteger(n) && n > 0) { customSlots.add(`MODEL_PLACEHOLDER_M${n}`); customSlotNums.add(n); slotOwner.set(n, model); }
+      }
+    }
+    const slotFromRef = (refStr) => {
+      const m = /^(?:models\/)?(?:MODEL_)?PLACEHOLDER_M(\d+)$/i.exec(String(refStr || '').trim());
+      return m ? Number(m[1]) : 0;
+    };
+    const refOf = (entry) => {
+      const moa = entry?.modelOrAlias;
+      if (!moa || typeof moa !== 'object') return '';
+      if (moa.choice && typeof moa.choice === 'object' && moa.choice.case === 'model') {
+        const cv = moa.choice.value;
+        if (typeof cv === 'number' && cv >= 1000) return `MODEL_PLACEHOLDER_M${cv - 1000}`;
+        if (typeof cv === 'string' && cv) return cv.startsWith('PLACEHOLDER_M') ? `MODEL_${cv}` : cv;
+      }
+      if (typeof moa.model === 'string' && moa.model) return moa.model.startsWith('PLACEHOLDER_M') ? `MODEL_${moa.model}` : moa.model;
+      if (typeof moa.model === 'number' && moa.model >= 1000) return `MODEL_PLACEHOLDER_M${moa.model - 1000}`;
+      return '';
+    };
+    const kept = result.clientModelConfigs.filter(entry => {
+      const ref = refOf(entry);
+      const mid = typeof entry?.modelId === 'string' ? entry.modelId : '';
+      const slotNum = slotFromRef(ref);
+      const owner = slotNum && slotOwner.get(slotNum) ? slotOwner.get(slotNum) : null;
+      const isCustomEntry = Boolean(owner) || mid.startsWith('bridge-') || customSlots.has(ref) || customSlotNums.has(slotNum);
+      if (!isCustomEntry) return true;
+      if (owner) {
+        if (!catalogModelFlags(owner).includeInCatalog) return false;
+        return !mid || mid.startsWith('bridge-') || mid === slug(owner) || mid.startsWith(`${slug(owner)}-`) || slotNum === Number(owner.slot);
+      }
+      return models.some(model => catalogModelFlags(model).includeInCatalog &&
+        (mid === slug(model) || mid.startsWith(`${slug(model)}-`) || placeholder(model) === ref));
+    });
+    const existingKeys = new Set(kept.map(entry => `${entry?.modelId || ''}|${refOf(entry)}`));
+    const pushCfg = (modelId, label, modelRef, model) => {
+      const k = `${modelId}|${modelRef}`;
+      if (existingKeys.has(k)) return;
+      existingKeys.add(k);
+      const slotNum = slotFromRef(modelRef) || Number(model && model.slot) || 0;
+      const enumNum = slotNum >= 1 ? 1000 + slotNum : 0;
+      kept.push({
+        label,
+        modelId,
+        modelOrAlias: { choice: { case: 'model', value: enumNum } },
+        supportsImages: Boolean(model && model.supportsImages),
+        supportsThinking: true,
+        disabled: false,
+        ...(model && Number(model.contextWindow) > 0 ? { maxTokens: Number(model.contextWindow) } : {}),
+        contextWindowOptions: [],
+        supportedMimeTypes: {},
+      });
+    };
+    const visibleCustomLabels = [];
+    for (const model of includedModels) {
+      const flags = catalogModelFlags(model);
+      if (!flags.includeInCatalog) continue;
+      const levels = activeThinkingLevels(model);
+      if (levels.length >= 2) {
+        for (const level of levels) {
+          const vslot = model.thinkingSlots?.[level.effort] || model.slot;
+          const vLabel = `${model.label} (${level.thinkingDisplayName})`;
+          pushCfg(thinkingVariantId(model, level.effort), vLabel, placeholder({ slot: vslot }), model);
+          if (flags.enabledInSelector === true) visibleCustomLabels.push(vLabel);
+        }
+      } else {
+        pushCfg(slug(model), model.label, placeholder(model), model);
+        if (flags.enabledInSelector === true) visibleCustomLabels.push(model.label);
+      }
+    }
+    result.clientModelConfigs = kept;
+    if (Array.isArray(result.clientModelSorts)) {
+      for (const sort of result.clientModelSorts) {
+        for (const group of (Array.isArray(sort?.groups) ? sort.groups : [])) {
+          if (!Array.isArray(group?.modelLabels)) continue;
+          group.modelLabels = group.modelLabels.filter(label => {
+            for (const model of models) {
+              const flags = catalogModelFlags(model);
+              if (flags.includeInCatalog && flags.enabledInSelector) continue;
+              if (label === model.label || (typeof label === 'string' && label.startsWith(`${model.label} (`))) return false;
+            }
+            return true;
+          });
+          for (const lbl of visibleCustomLabels) {
+            if (!group.modelLabels.includes(lbl)) group.modelLabels.push(lbl);
+          }
+        }
+      }
+    }
+  }
+  // Hide stock models whose `В меню` (enabledInSelector) toggle is off from selector sort lists.
+  const nativeRoles = options && options.nativeModelRoles && typeof options.nativeModelRoles === 'object' ? options.nativeModelRoles : null;
+  if (nativeRoles) {
+    const hiddenBaseIds = new Set();
+    const hiddenLabels = new Set();
+    for (const [k, v] of Object.entries(nativeRoles)) {
+      if (!v || v.enabledInSelector !== false) continue;
+      const cleanKey = String(k).replace(/^models\//, '').replace(/-(?:none|low|medium|high|extra-high|xhigh|max)$/i, '');
+      if (cleanKey) hiddenBaseIds.add(cleanKey.toLowerCase());
+      if (typeof v.displayName === 'string' && v.displayName.trim()) hiddenLabels.add(v.displayName.trim().toLowerCase());
+    }
+    // Enrich hiddenLabels from catalog metadata so clientModelSorts entries without displayName in nativeRoles also hide.
+    const cleanEff = s => String(s || '').replace(/^models\//, '').replace(/-(?:none|low|medium|high|extra-high|xhigh|max)$/i, '').trim().toLowerCase();
+    const cleanLbl = s => String(s || '').replace(/\s*\([^)]*\)\s*$/, '').trim().toLowerCase();
+    for (const [, val] of Object.entries(result.models || {})) {
+      if (!val || typeof val !== 'object') continue;
+      if (hiddenBaseIds.has(cleanEff(val.modelId))) {
+        if (val.displayName) { hiddenLabels.add(cleanLbl(val.displayName)); hiddenLabels.add(String(val.displayName).trim().toLowerCase()); }
+        if (val.label) { hiddenLabels.add(cleanLbl(val.label)); hiddenLabels.add(String(val.label).trim().toLowerCase()); }
+      }
+    }
+    for (const cfg of (Array.isArray(result.clientModelConfigs) ? result.clientModelConfigs : [])) {
+      if (!cfg || typeof cfg !== 'object') continue;
+      if (hiddenBaseIds.has(cleanEff(cfg.modelId)) && cfg.label) {
+        hiddenLabels.add(cleanLbl(cfg.label));
+        hiddenLabels.add(String(cfg.label).trim().toLowerCase());
+      }
+    }
+    if (hiddenBaseIds.size || hiddenLabels.size) {
+      const isHiddenLabel = label => {
+        const clean = String(label || '').replace(/\s*\([^)]*\)\s*$/, '').trim().toLowerCase();
+        return hiddenLabels.has(clean) || hiddenLabels.has(String(label || '').trim().toLowerCase());
+      };
+      for (const sort of (Array.isArray(result.agentModelSorts) ? result.agentModelSorts : Object.values(result.agentModelSorts || {}))) {
+        for (const group of (Array.isArray(sort?.groups) ? sort.groups : [])) {
+          if (Array.isArray(group?.modelIds)) {
+            group.modelIds = group.modelIds.filter(mid => {
+              const clean = String(mid || '').replace(/^models\//, '');
+              const base = clean.replace(/-(?:none|low|medium|high|extra-high|xhigh|max)$/i, '').toLowerCase();
+              return !hiddenBaseIds.has(base) && !hiddenBaseIds.has(clean.toLowerCase());
+            });
+          }
+        }
+      }
+      if (Array.isArray(result.clientModelSorts)) {
+        for (const sort of result.clientModelSorts) {
+          for (const group of (Array.isArray(sort?.groups) ? sort.groups : [])) {
+            if (Array.isArray(group?.modelLabels)) group.modelLabels = group.modelLabels.filter(l => !isHiddenLabel(l));
+          }
+        }
+      }
+    }
+  }
+  if (options && options.orchestrator && typeof options.orchestrator === 'object') {
+    const ctxInfo = computeEffectiveOrchestratorWindow(result, models, options.orchestrator, options.nativeModels);
+    const applyWindow = (entry, win) => {
+      if (!entry || typeof entry !== 'object' || !(win >= 4096)) return;
+      entry.maxTokens = win;
+      if (!entry.modelExperiments || typeof entry.modelExperiments !== 'object') entry.modelExperiments = {};
+      if (!entry.modelExperiments.experiments || typeof entry.modelExperiments.experiments !== 'object') entry.modelExperiments.experiments = {};
+      const exps = entry.modelExperiments.experiments;
+      let exp = exps.CASCADE_USE_EXPERIMENT_CHECKPOINTER;
+      if (!exp || typeof exp !== 'object') {
+        exp = { stringValue: JSON.stringify({ max_token_limit: String(win), token_threshold: String(Math.min(50000, Math.max(4096, Math.floor(win / 5)))) }) };
+        exps.CASCADE_USE_EXPERIMENT_CHECKPOINTER = exp;
+      } else {
+        try {
+          const parsed = typeof exp.stringValue === 'string' && exp.stringValue.trim() ? JSON.parse(exp.stringValue) : {};
+          if (parsed && typeof parsed === 'object') {
+            parsed.max_token_limit = String(win);
+            if (Number(parsed.max_output_tokens) > Math.floor(win / 2)) {
+              parsed.max_output_tokens = String(Math.floor(win / 2));
+            }
+            const maxThreshold = Math.max(4096, Math.min(50000, Math.floor(win / 5)));
+            if (parsed.token_threshold !== undefined && Number(parsed.token_threshold) > maxThreshold) {
+              parsed.token_threshold = String(maxThreshold);
+            }
+            exp.stringValue = JSON.stringify(parsed);
+          }
+        } catch { /* Leave unparseable experiment string untouched. */ }
+      }
+    };
+    const applyWindowToRef = (ref, win) => {
+      const rawRef = String(ref || '').trim().replace(/^models\//, '');
+      if (!rawRef) return;
+      const baseRef = baseThinkingModelId(rawRef).toLowerCase();
+      const legacyAlias = { 'gemini-4-helium': 'gemini-helium', 'gemini-neon': 'gemini-4-neon', 'gemini-carbon': 'gemini-4-carbon', 'gemini-hydrogen': 'gemini-4-hydrogen' };
+      const altBase = legacyAlias[baseRef] || '';
+      for (const [key, entry] of Object.entries(result.models || {})) {
+        if (!entry || typeof entry !== 'object') continue;
+        const kClean = String(key).replace(/^models\//, '');
+        const kBase = baseThinkingModelId(kClean).toLowerCase();
+        const eMidBase = baseThinkingModelId(String(entry.modelId || '').replace(/^models\//, '')).toLowerCase();
+        const matched = kClean === rawRef || kBase === baseRef || (altBase && (kBase === altBase || kClean === altBase)) || eMidBase === baseRef;
+        if (matched) applyWindow(entry, win);
+      }
+      for (const list of [result.clientModelConfigs, result.cascadeModelConfigData?.clientModelConfigs]) {
+        if (!Array.isArray(list)) continue;
+        for (const cfg of list) {
+          if (!cfg || typeof cfg !== 'object') continue;
+          const cMid = String(cfg.modelId || '').replace(/^models\//, '');
+          const cBase = baseThinkingModelId(cMid).toLowerCase();
+          const refModel = String(cfg.modelOrAlias?.model || cfg.model || '');
+          if (cMid === rawRef || cBase === baseRef || (altBase && cBase === altBase) || refModel === rawRef) {
+            cfg.maxTokens = win;
+            applyWindow(cfg, win);
+          }
+        }
+      }
+    };
+    for (const key of Object.keys(result.models)) {
+      if (key === 'gemini-pro-orchestrator' || key === 'gemini-pro-coordinator' || key.startsWith('gemini-pro-orchestrator-')) {
+        applyWindow(result.models[key], ctxInfo.effectiveOrchestratorRoleWindow);
+      }
+    }
+    applyWindow(result.models['gemini-flash-worker-agy'], ctxInfo.effectiveExecutorRoleWindow);
+    // Also clamp the ACTUAL selected role models so LS enforces Окно (O) / Окно (E) on them too.
+    if (ctxInfo.orchestratorLimit >= 4096) {
+      applyWindowToRef(options.orchestrator.orchestratorModelId || 'gemini-4-neon', ctxInfo.effectiveOrchestratorRoleWindow);
+    }
+    if (ctxInfo.executorLimit >= 4096 && options.orchestrator.executorModelId) {
+      applyWindowToRef(options.orchestrator.executorModelId, ctxInfo.effectiveExecutorRoleWindow);
     }
   }
   return result;
@@ -316,7 +669,7 @@ function toChatRequest(body, model, stream) {
     const thought = parts.filter(p => p.thought).map(p => p.text || '').join('');
     if (calls.length) {
       const message = { role: 'assistant', content: content || null, tool_calls: calls };
-      if (thought) message.reasoning_content = thought;
+      if (thought && model.stripReasoningContent !== true) message.reasoning_content = thought;
       messages.push(message);
       activeBatch = { calls: pending.slice(-calls.length), tools: [], attachments: [], extraContents: [] };
     }
@@ -358,9 +711,9 @@ function toChatRequest(body, model, stream) {
     }
     if (hasContent) {
       const message = { role: item.role === 'model' ? 'assistant' : 'user', content };
-      if (thought && message.role === 'assistant') message.reasoning_content = thought;
+      if (thought && message.role === 'assistant' && model.stripReasoningContent !== true) message.reasoning_content = thought;
       messages.push(message);
-    } else if (thought && item.role === 'model') {
+    } else if (thought && item.role === 'model' && model.stripReasoningContent !== true) {
       messages.push({ role: 'assistant', content: '', reasoning_content: thought });
     }
   }
@@ -379,7 +732,7 @@ function toChatRequest(body, model, stream) {
   const reasoning = /(^|\/)(o[134](?:-|$)|gpt-(?:5|6)(?:[.-]|$))/i.test(model.model);
   const tokenParameter = model.tokenParameter === 'auto' || !model.tokenParameter ? (reasoning ? 'max_completion_tokens' : 'max_tokens') : model.tokenParameter;
   if (tokenParameter !== 'none') payload[tokenParameter] = outputLimit;
-  if (reasoningEffort) payload.reasoning_effort = reasoningEffort;
+  if (reasoningEffort && model.omitReasoningEffort !== true) payload.reasoning_effort = reasoningEffort;
   // Blank optional fields mean provider defaults, not zero. Existing explicit
   // reasoning settings remain intact; auto mode only avoids conflicting
   // sampling parameters on known thinking families. Manual mode is deliberate.
@@ -471,11 +824,17 @@ function functionPart(call, names) {
 function nativeResponse(parts, finishReason, usage) {
   const response = { candidates: [{ index: 0, content: { role: 'model', parts } }] };
   if (finishReason) response.candidates[0].finishReason = finishReason;
-  if (usage) response.usageMetadata = {
-    promptTokenCount: usage.prompt_tokens ?? usage.input_tokens ?? 0,
-    candidatesTokenCount: usage.completion_tokens ?? usage.output_tokens ?? 0,
-    totalTokenCount: usage.total_tokens ?? ((usage.prompt_tokens ?? usage.input_tokens ?? 0) + (usage.completion_tokens ?? usage.output_tokens ?? 0)),
-  };
+  if (usage) {
+    const promptTokens = usage.prompt_tokens ?? usage.input_tokens ?? 0;
+    const outputTokens = usage.completion_tokens ?? usage.output_tokens ?? 0;
+    const cachedTokens = usage.prompt_tokens_details?.cached_tokens ?? usage.cache_read_input_tokens ?? usage.cached_tokens ?? 0;
+    response.usageMetadata = {
+      promptTokenCount: promptTokens,
+      candidatesTokenCount: outputTokens,
+      totalTokenCount: usage.total_tokens ?? (promptTokens + outputTokens),
+      ...(cachedTokens > 0 ? { cachedContentTokenCount: cachedTokens } : {}),
+    };
+  }
   return response;
 }
 
@@ -722,5 +1081,5 @@ class StreamTranslator {
   }
 }
 
-module.exports = { slug, placeholder, matchesModel, THINKING_LEVELS, THINKING_LEVEL_EFFORTS, LEGACY_THINKING_EFFORTS, normalizeThinkingLevels, activeThinkingLevels, thinkingEffortFromModelId, thinkingEffortForModelId, baseThinkingModelId, allocateCatalogSlots, mergeCatalog, checkpointExperiment, EARLY_COMPACTION_FEATURE_ENABLED, normalizeThinkingEffort, normalizeSchema, toolAlias, toChatRequest, toResponsesRequest,
+module.exports = { slug, placeholder, matchesModel, THINKING_LEVELS, THINKING_LEVEL_EFFORTS, LEGACY_THINKING_EFFORTS, normalizeThinkingLevels, activeThinkingLevels, thinkingEffortFromModelId, thinkingEffortForModelId, baseThinkingModelId, allocateCatalogSlots, mergeCatalog, extractCatalogEntryWindow, computeEffectiveOrchestratorWindow, checkpointExperiment, EARLY_COMPACTION_FEATURE_ENABLED, normalizeThinkingEffort, normalizeSchema, toolAlias, toChatRequest, toResponsesRequest,
   fromChatResponse, fromResponsesResponse, StreamTranslator, nativeResponse };

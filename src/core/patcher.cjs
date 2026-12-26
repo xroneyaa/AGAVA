@@ -10,10 +10,11 @@ const { parseArchive, readEntry, rewriteArchive } = require('./asar.cjs');
 const { CONFIG_DIR, BACKUPS_DIR } = require('./config.cjs');
 const dataDirs = require('./data-dir.cjs');
 const { SUPPORTED_ANTIGRAVITY_VERSIONS } = require('./constants.cjs');
+const { isAntigravityRunningForDir, isAsarUnlocked, clearReadOnlyAttribute, findLockingProcesses } = require('./antigravity-control.cjs');
 const patternsModule = require('./patterns.cjs');
 const SUPPORTED_VERSIONS = SUPPORTED_ANTIGRAVITY_VERSIONS;
 const VERIFIED_VERSIONS = SUPPORTED_VERSIONS;
-const LEGACY_VERSIONS = ['0.1.0', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.1.7', '0.1.8', '0.2.0', '0.2.2', '0.2.3', '1.0.0', '1.1.0', '1.1.1', '1.2.0', '1.2.1', '2.0.0', '2.0.1', '2.0.2', '2.0.3', '2.1.0', '2.1.1', '2.1.2'];
+const LEGACY_VERSIONS = ['0.1.0', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.1.7', '0.1.8', '0.2.0', '0.2.2', '0.2.3', '1.0.0', '1.1.0', '1.1.1', '1.2.0', '1.2.1', '2.0.0', '2.0.1', '2.0.2', '2.0.3', '2.1.0', '2.1.1', '2.1.2', '2.1.3', '2.2.0'];
 const { RUNTIME_VERSION } = require('./meta.cjs');
 const MARKER = `/* antigravity-openai-bridge:${RUNTIME_VERSION} */`;
 const runtimeVersion = source => /\/\* antigravity-openai-bridge:(\d+\.\d+\.\d+) \*\//.exec(source)?.[1] ?? null;
@@ -71,11 +72,16 @@ const RUNTIME_CORE_FILES = Object.freeze([
   'protocol.cjs', 'anthropic-protocol.cjs', 'transport.cjs', 'system-proxy.cjs', 'net-proxy.cjs', 'turn-guard.cjs',
   'system-prompt.cjs', 'router.cjs', 'relay.cjs', 'relay-manager.cjs',
   'compat-errors.cjs', 'data-dir.cjs', 'logger.cjs', 'ui-theme.cjs', 'embedded.cjs', 'diagnostics.cjs',
+  'orchestrator.cjs', 'hub-bundle-patcher.cjs', 'chat-stats.cjs',
+  'patches/model-menu-patch.cjs', 'patches/model-menu-runtime.js',
+  'patches/context-usage-patch.cjs', 'patches/context-usage-runtime.js',
   'presets.cjs', 'smart-setup.cjs', 'login-doctor.cjs', 'oauth-url.cjs',
   'asar.cjs', 'archive-fs.cjs', 'patterns.cjs', 'pattern-dumper.cjs', 'patterns.json', 'launcher-theme.cjs',
+  'ui/model-icons.cjs', 'native-models.cjs', 'antigravity-control.cjs',
 ]);
 const RUNTIME_UI_FILES = Object.freeze([
-  'index.html', 'style.css', 'renderer.js', 'i18n.js', 'ui-helpers.js', 'preload.cjs',
+  'index.html', 'style.css', 'renderer.js', 'i18n.js', 'ui-helpers.js', 'preload.cjs', 'custom-select.js',
+  'route-visualizer.js', 'route-visualizer.css', 'model-icons.cjs',
   'assets/icon.png', 'assets/icon.ico', 'assets/icon-256.png', 'assets/icon-64.png', 'assets/icon-32.png',
 ]);
 const BACKUP_PATTERN = /^openai-bridge-backup-([a-f0-9]{16})$/;
@@ -114,6 +120,7 @@ function lockRetryOptions(options) {
     baseDelayMs: Number.isFinite(source.baseDelayMs) && source.baseDelayMs >= 0 ? source.baseDelayMs : 25,
     maxDelayMs: Number.isFinite(source.maxDelayMs) && source.maxDelayMs >= 0 ? source.maxDelayMs : 400,
     sleep: typeof source.sleep === 'function' ? source.sleep : sleepSync,
+    archivePath: typeof source.archivePath === 'string' ? source.archivePath : '',
     onRetry: typeof source.onRetry === 'function' ? source.onRetry : undefined,
   };
 }
@@ -127,10 +134,20 @@ function retryLock(label, fn, options) {
     } catch (error) {
       if (!isLockError(error)) throw error;
       if (attempt + 1 >= retry.attempts) {
+        const lbl = String(label || '');
+        const fileMatch = /([A-Za-z0-9._-]+\.(?:asar|json|bak|tmp|js|cjs))/.exec(lbl);
+        const shortTarget = fileMatch ? fileMatch[1] : (path.basename(lbl) || 'file');
+        let holderSuffix = '';
+        if (/app\.asar$/i.test(lbl) && process.platform === 'win32') {
+          try {
+            const holders = retry.archivePath ? findLockingProcesses(path.resolve(retry.archivePath), {}) : [];
+            if (Array.isArray(holders) && holders.length) {
+              holderSuffix = ' Locked by: ' + holders.slice(0, 3).map(h => `${h.name || 'process'} (PID ${h.pid})`).join(', ') + '.';
+            }
+          } catch { /* Best effort holder lookup. */ }
+        }
         const wrapped = new Error(
-          `${label} is locked or access was denied (${error.code}). ` +
-          'Close Antigravity completely, including the tray icon, and retry. ' +
-          `Original error: ${error.message}`,
+          `File ${shortTarget} is locked (${error.code}). Close Antigravity completely and try again.${holderSuffix}`,
         );
         wrapped.code = error.code;
         wrapped.cause = error;
@@ -184,7 +201,29 @@ function copyFileExclusive(source, destination, label, retryOptions) {
 }
 
 function renameReplace(source, destination, label, retryOptions) {
-  retryLock(label, () => archiveFs.renameSync(source, destination), retryOptions);
+  const isAppAsar = /app\.asar$/i.test(String(destination || ''));
+  const effectiveRetry = retryOptions
+    ? { ...retryOptions, archivePath: retryOptions.archivePath || destination }
+    : (isAppAsar ? { attempts: 24, baseDelayMs: 150, maxDelayMs: 600, archivePath: destination } : undefined);
+  if (isAppAsar) clearReadOnlyAttribute(destination);
+  retryLock(label, () => {
+    if (isAppAsar) clearReadOnlyAttribute(destination);
+    archiveFs.renameSync(source, destination);
+  }, effectiveRetry);
+}
+
+// Synchronous bounded wait used right before replacing app.asar so a lingering
+// handle released a moment after process exit cannot trigger EPERM.
+function waitForAppAsarUnlockedSync(asarPath, maxWaitMs = 5000) {
+  if (!asarPath || !exists(asarPath)) return true;
+  const deadline = Date.now() + Math.max(0, maxWaitMs);
+  clearReadOnlyAttribute(asarPath);
+  while (!isAsarUnlocked(asarPath)) {
+    if (Date.now() >= deadline) return false;
+    sleepSync(150);
+    clearReadOnlyAttribute(asarPath);
+  }
+  return true;
 }
 
 function unlinkTemp(file, retryOptions) {
@@ -437,8 +476,11 @@ function inspectStatus(installDir, options = {}) {
   return inspect(installDir, { ...options, tolerant: true });
 }
 
-function isAntigravityRunning() {
+function isAntigravityRunning(installDir = '') {
   if (process.platform !== 'win32') throw new Error('Installation changes are supported on Windows only.');
+  if (typeof installDir === 'string' && installDir.trim()) {
+    return isAntigravityRunningForDir(installDir);
+  }
   const output = execFileSync('tasklist.exe', ['/FI', 'IMAGENAME eq Antigravity.exe', '/FO', 'CSV', '/NH'], {
     encoding: 'utf8', windowsHide: true, timeout: 10000,
   });
@@ -556,6 +598,7 @@ function prepare(installDir, {
   for (const name of RUNTIME_UI_FILES) {
     replacements[`dist/openai-bridge/ui/${name}`] = readBridgeFile(path.join(core, 'ui', name));
   }
+  replacements['dist/openai-bridge/core/ui/model-icons.cjs'] = readBridgeFile(path.join(core, 'ui', 'model-icons.cjs'));
   replacements['dist/openai-bridge/bootstrap.cjs'] = readBridgeFile(path.join(core, '..', 'runtime', 'bootstrap.cjs'));
   const stagedArchive = path.join(directory, 'app.asar');
   const summary = rewriteArchive(sourcePath, stagedArchive, replacements);
@@ -608,9 +651,10 @@ function apply(directory, {
   patterns: patternsDoc = null,
 } = {}) {
   const conflictError = () => new Error('Antigravity is running. Close it yourself when its active work is complete, then apply the prepared integration.');
-  if (runningCheck()) throw conflictError();
   const planPath = path.join(directory, 'plan.json');
   const plan = JSON.parse(archiveFs.readFileSync(planPath, 'utf8'));
+  const checkRunning = () => runningCheck === isAntigravityRunning ? isAntigravityRunning(plan.installDir) : runningCheck();
+  if (checkRunning()) throw conflictError();
   if (plan.schemaVersion !== 1 || plan.bridgeVersion !== RUNTIME_VERSION) throw new Error('Unsupported installation plan. Prepare again.');
   const staged = path.join(directory, 'app.asar');
   let activePatterns = patternsDoc ? patternsModule.validatePatternsDocument(patternsDoc) : null;
@@ -666,11 +710,32 @@ function apply(directory, {
     if (!exists(path.join(mirrorDir, 'app.asar'))) archiveFs.copyFileSync(backup, path.join(mirrorDir, 'app.asar'));
     archiveFs.writeFileSync(path.join(mirrorDir, 'receipt.json'), JSON.stringify(receipt, null, 2), { mode: 0o600 });
   } catch { /* Mirroring must not fail installation. */ }
+  // Durable sibling .bak snapshot of the clean original archive (never overwritten by re-patches).
+  try {
+    const bakPath = `${info.archivePath}.bak`;
+    if (!exists(bakPath)) {
+      const bakTmp = `${bakPath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+      try {
+        copyFileExclusive(backup, bakTmp, 'Writing sibling app.asar.bak backup', lockRetry);
+        if (sha256(bakTmp, lockRetry) !== plan.sourceSha256) throw new Error('The sibling .bak backup did not pass checksum verification.');
+        renameReplace(bakTmp, bakPath, 'Finalizing sibling app.asar.bak backup', lockRetry);
+      } finally { unlinkTemp(bakTmp, lockRetry); }
+    }
+    const bakMeta = {
+      version: plan.version,
+      sourceSha256: plan.sourceSha256,
+      installedSha256: plan.stagedSha256,
+      allowUntestedVersion: Boolean(plan.allowUntestedVersion),
+      writtenAt: new Date().toISOString(),
+    };
+    atomicWriteFile(`${bakPath}.json`, JSON.stringify(bakMeta, null, 2), lockRetry);
+  } catch { /* Sibling .bak is an extra safety net; receipt backup chain remains authoritative. */ }
   const temp = `${info.archivePath}.openai-bridge-${crypto.randomBytes(4).toString('hex')}.tmp`;
   try {
     copyFileExclusive(staged, temp, 'Staging the prepared application archive', lockRetry);
-    if (runningCheck()) throw new Error('Antigravity started during installation. No files were replaced.');
+    if (checkRunning()) throw new Error('Antigravity started during installation. No files were replaced.');
     if (sha256(info.archivePath, lockRetry) !== info.sha256) throw new Error('Antigravity changed during installation. Prepare again.');
+    waitForAppAsarUnlockedSync(info.archivePath, 6000);
     renameReplace(temp, info.archivePath, 'Replacing Antigravity app.asar', lockRetry);
   } finally {
     unlinkTemp(temp, lockRetry);
@@ -710,7 +775,8 @@ function restore(installDir, {
   stageRoot = path.join(dataDirs.runtimeDir(), 'staging'),
   tempMaxAgeMs = DEFAULT_TEMP_MAX_AGE_MS,
 } = {}) {
-  if (runningCheck()) throw new Error('Close Antigravity yourself before restoring the integration.');
+  const checkRunning = () => runningCheck === isAntigravityRunning ? isAntigravityRunning(installDir) : runningCheck();
+  if (checkRunning()) throw new Error('Close Antigravity yourself before restoring the integration.');
   const info = inspect(installDir, { lockRetry });
   if (!info.installed) throw new Error('This installation does not contain the bridge.');
   if (cleanupTemps) cleanupStaleTemps(info.root, { stageRoot, maxAgeMs: tempMaxAgeMs, lockRetry });
@@ -719,7 +785,7 @@ function restore(installDir, {
   const availableNames = backupId
     ? (BACKUP_PATTERN.test(String(backupId)) ? [String(backupId)] : [])
     : [...new Set(candidateRoots.flatMap(dir => { try { return archiveFs.readdirSync(dir).filter(name => BACKUP_PATTERN.test(name)); } catch { return []; } }))].sort().reverse();
-  if (!availableNames.length) throw new Error('No matching backup was found. No files were changed.');
+  if (backupId && !availableNames.length) throw new Error('No matching backup was found. No files were changed.');
   for (const name of availableNames) {
     let foundRoot = null;
     for (const root of candidateRoots) { if (exists(path.join(root, name, 'receipt.json'))) { foundRoot = root; break; } }
@@ -739,13 +805,35 @@ function restore(installDir, {
     const temp = `${info.archivePath}.restore-${crypto.randomBytes(4).toString('hex')}.tmp`;
     try {
       copyFileExclusive(backup, temp, 'Staging the original application archive', lockRetry);
-      if (runningCheck() || sha256(info.archivePath, lockRetry) !== info.sha256) throw new Error('Antigravity started or changed during restore.');
+      if (checkRunning() || sha256(info.archivePath, lockRetry) !== info.sha256) throw new Error('Antigravity started or changed during restore.');
+      waitForAppAsarUnlockedSync(info.archivePath, 6000);
       renameReplace(temp, info.archivePath, 'Restoring Antigravity app.asar', lockRetry);
     } finally {
       unlinkTemp(temp, lockRetry);
     }
     if (cleanupTemps) cleanupStaleTemps(info.root, { stageRoot, maxAgeMs: tempMaxAgeMs, lockRetry });
     return { restored: true, version: receipt.version, backupId: name, sha256: receipt.sourceSha256 };
+  }
+  // Fallback: sibling app.asar.bak written by AGAVA apply when the receipt chain is missing or pruned.
+  if (!backupId) {
+    const bakPath = `${info.archivePath}.bak`;
+    try {
+      const meta = JSON.parse(archiveFs.readFileSync(`${bakPath}.json`, 'utf8'));
+      if (meta && typeof meta === 'object' && exists(bakPath) &&
+          [meta.installedSha256, meta.previousInstalledSha256].includes(info.sha256)) {
+        const sourceSha = sha256(bakPath, lockRetry);
+        if (sourceSha === meta.sourceSha256 && isCleanOriginalArchive(bakPath, meta.version, { allowUntested: meta.allowUntestedVersion === true })) {
+          const temp = `${info.archivePath}.restore-${crypto.randomBytes(4).toString('hex')}.tmp`;
+          try {
+            copyFileExclusive(bakPath, temp, 'Staging sibling .bak application archive', lockRetry);
+            if (checkRunning() || sha256(info.archivePath, lockRetry) !== info.sha256) throw new Error('Antigravity started or changed during restore.');
+            waitForAppAsarUnlockedSync(info.archivePath, 6000);
+            renameReplace(temp, info.archivePath, 'Restoring Antigravity app.asar from .bak', lockRetry);
+          } finally { unlinkTemp(temp, lockRetry); }
+          return { restored: true, version: meta.version, backupId: 'app.asar.bak', sha256: sourceSha };
+        }
+      }
+    } catch { /* Fall through to the standard missing-backup error. */ }
   }
   throw new Error('No matching backup was found. No files were changed.');
 }
@@ -763,11 +851,12 @@ function reapply(installDir, {
   if (![STATES.NOT_INSTALLED, STATES.REPLACED, STATES.UPGRADABLE].includes(before.state)) {
     throw new Error(`The integration cannot be reapplied automatically because the application state is ${before.state}.`);
   }
-  if (runningCheck()) throw new Error('Antigravity is running. Close it before automatic integration reapply.');
+  const checkRunning = () => runningCheck === isAntigravityRunning ? isAntigravityRunning(installDir) : runningCheck();
+  if (checkRunning()) throw new Error('Antigravity is running. Close it before automatic integration reapply.');
   let plan;
   try {
     plan = prepare(installDir, { stageRoot, lockRetry, tempMaxAgeMs, allowUntestedVersion });
-    const receipt = apply(plan.directory, { runningCheck, lockRetry, stageRoot, tempMaxAgeMs, keepBackups, allowUntestedVersion });
+    const receipt = apply(plan.directory, { runningCheck: checkRunning, lockRetry, stageRoot, tempMaxAgeMs, keepBackups, allowUntestedVersion });
     return { reapplied: true, plan, receipt, inspection: inspect(installDir, { tolerant: true, lockRetry }) };
   } catch (error) {
     if (plan?.directory) {

@@ -114,14 +114,29 @@ test('Responses API uses function call items and disables server-side conversati
 
 test('thinkingLevels selector supports Max, 0/1/N levels, defaultThinkingSuffix, and overflow slot allocation without collisions', () => {
   const base = { id: 'sel', slot: 410, model: 'gateway/reasoner', label: 'Selector', contextWindow: 128000, maxOutputTokens: 8192, tokenParameter: 'auto' };
-  // 0 levels -> 1 slot, no submenu
+  // 0 levels + configured reasoningEffort 'max' -> Low / High / Max submenu (3 slots) so native effort picker shows Max + >
   const zero = { ...base, reasoningEffort: 'max', thinkingLevels: [] };
   const allocZero = allocateCatalogSlots({ models: {} }, [zero]);
   const catZero = mergeCatalog({ models: {}, groupedModels: {}, agentModelSorts: [{ groups: [{ modelIds: [] }] }] }, allocZero);
-  assert.equal(Object.keys(allocZero[0].thinkingSlots).length, 0);
-  assert.equal(catZero.groupedModels['bridge-sel'], undefined);
-  assert.deepEqual(catZero.agentModelSorts[0].groups[0].modelIds, ['bridge-sel']);
+  assert.equal(Object.keys(allocZero[0].thinkingSlots).length, 3);
+  assert.deepEqual(catZero.groupedModels['bridge-sel'], {
+    displayName: 'Selector',
+    supportedThinkingLevels: [
+      { thinkingSuffix: 'low', thinkingDisplayName: 'Low' },
+      { thinkingSuffix: 'high', thinkingDisplayName: 'High' },
+      { thinkingSuffix: 'max', thinkingDisplayName: 'Max' },
+    ],
+    defaultThinkingSuffix: 'max',
+  });
+  assert.deepEqual(catZero.agentModelSorts[0].groups[0].modelIds, ['bridge-sel-low', 'bridge-sel-high', 'bridge-sel-max']);
   assert.equal(toChatRequest({ contents: [{ role: 'user', parts: [{ text: 'Hi' }] }] }, zero, false).payload.reasoning_effort, 'max');
+  // 0 levels + empty reasoningEffort -> 1 slot, no submenu
+  const zeroNoEff = { ...base, reasoningEffort: '', thinkingLevels: [] };
+  const allocZeroNoEff = allocateCatalogSlots({ models: {} }, [zeroNoEff]);
+  const catZeroNoEff = mergeCatalog({ models: {}, groupedModels: {}, agentModelSorts: [{ groups: [{ modelIds: [] }] }] }, allocZeroNoEff);
+  assert.equal(Object.keys(allocZeroNoEff[0].thinkingSlots).length, 0);
+  assert.equal(catZeroNoEff.groupedModels['bridge-sel'], undefined);
+  assert.deepEqual(catZeroNoEff.agentModelSorts[0].groups[0].modelIds, ['bridge-sel']);
   // 1 level -> 1 slot, no submenu
   const one = { ...base, reasoningEffort: 'high', thinkingLevels: ['max'] };
   const allocOne = allocateCatalogSlots({ models: {} }, [one]);

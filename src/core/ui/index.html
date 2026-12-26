@@ -6,6 +6,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'">
   <title>AGAVA</title>
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="route-visualizer.css">
 </head>
 <body>
   <div id="overlay-backdrop" class="overlay-backdrop" hidden aria-hidden="true"></div>
@@ -18,7 +19,10 @@
       <button class="nav active" data-page="providers" aria-current="page"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M4 12h16"/><path d="M4 17h10"/></svg><span data-i18n="providers">API providers</span><span id="profile-count" class="count">0</span></button>
       <button class="nav" data-page="diagnostics"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 3 6 0M10 3v6l-6 10a1 1 0 0 0 1 2h14a1 1 0 0 0 1-2L14 9V3M8 15h8"/></svg><span data-i18n="diagnostics">Model checks</span></button>
       <button class="nav" data-page="bypass"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h7"/><path d="M15 12h5"/><circle cx="13" cy="12" r="2"/><path d="M4 6h16"/><path d="M4 18h16"/></svg><span data-i18n="bypass">Bypass</span></button>
+      <button class="nav" data-page="orchestrator"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg><span data-i18n="orchestratorNav">Orchestrator</span></button>
+      <button class="nav" data-page="route"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h5l3-7 4 14 2-7h2"/></svg><span data-i18n="routeNav">Маршрут</span></button>
       <button class="nav" data-page="system-prompt"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 6h14"/><path d="M5 12h14"/><path d="M5 18h8"/><circle cx="18" cy="18" r="2"/></svg><span data-i18n="systemPromptTab">System prompt</span></button>
+      <button class="nav" data-page="visual"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg><span data-i18n="visualTab">Visual</span></button>
       <button class="nav" data-page="status"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14a8 8 0 0 1 16 0"/><path d="M12 14l4-4"/><circle cx="12" cy="14" r="1.5"/><path d="M3 19h18"/></svg><span data-i18n="statusLogsTab">Status &amp; logs</span></button>
     </nav>
     <div class="sidebar-bottom">
@@ -87,6 +91,11 @@
         <div class="route-line spaced"><span class="small muted" data-i18n="logsFolderLabel">Logs folder</span><code id="status-logs-path">—</code><span class="small muted" data-i18n="logsSizeLabel">Size</span><code id="status-logs-size">—</code></div>
         <div class="button-row spaced"><button id="open-logs-folder" type="button" data-i18n="openLogsFolder">Open logs folder</button><button id="clear-logs" type="button" class="danger" data-i18n="clearLogs">Clear logs</button></div>
       </div>
+      <div class="panel" id="chat-metrics-panel">
+        <div class="section-heading"><div><h2 data-i18n="chatMetricsTitle">Chat metrics</h2><p class="small muted" data-i18n="chatMetricsHelp">Local JSON files with per-chat model, context and Google quota metrics. Files are automatically removed when chats are deleted.</p></div></div>
+        <div class="route-line spaced"><span class="small muted" data-i18n="chatMetricsFolderLabel">Folder</span><code id="status-chat-metrics-path">—</code><span class="small muted" data-i18n="chatMetricsFilesLabel">Files</span><code id="status-chat-metrics-count">0</code><span class="small muted" data-i18n="logsSizeLabel">Size</span><code id="status-chat-metrics-size">0 B</code></div>
+        <div class="button-row spaced"><button id="open-chat-metrics" type="button" data-i18n="openChatMetrics">Open chat metrics</button><button id="clear-chat-metrics" type="button" class="danger" data-i18n="clearChatMetrics">Clear chat metrics</button></div>
+      </div>
       <div class="panel" id="hotkey-panel">
         <div class="section-heading"><div><h2 data-i18n="hotkeyTitle">Hotkey</h2><p class="small muted" data-i18n="hotkeyHelp">Global shortcut is registered only while Antigravity or AGAVA is focused. Choose any F2–F11 key or switch to button-only mode.</p></div></div>
         <div class="form-grid">
@@ -132,6 +141,92 @@
         <div class="section-heading"><div><h2 data-i18n="loginTitle">OAuth and sign-in check</h2><p class="small muted" data-i18n="loginHelp">Reads only local diagnostic signals. No login is performed, no authentication state is deleted, and no account restrictions are changed.</p></div><div class="button-row"><button id="run-login-doctor" data-i18n="runLoginDoctor">Check local sign-in signals</button><button id="open-support" data-i18n="openSupport">Support</button></div></div>
         <div id="login-report" class="spaced" role="status" aria-live="polite"></div>
       </div>
+    </section>
+
+    <section id="orchestrator-page" aria-labelledby="orchestrator-title" hidden>
+      <header><div><h1 id="orchestrator-title" data-i18n="orchestratorNav">Orchestrator</h1><p data-i18n="orchestratorIntro">Combine a planner and an executor with per-role effort and model access.</p></div></header>
+      <div class="panel orch-pair-panel">
+        <div class="section-heading"><div><h2 data-i18n="orchPairTitle">Активная связка</h2><p class="small muted" data-i18n="orchPairHelp">Модели и уровень размышлений планировщика и исполнителя. Синхронизируется с меню моделей в чате.</p></div><button id="orchestrator-save" type="button" class="primary" data-i18n="orchSave">Сохранить связку</button></div>
+        <div class="orch-pair-rows">
+          <div class="orch-pair-row">
+            <span class="orch-pair-title" data-i18n="orchPairOrchLabel">Оркестратор (планировщик)</span>
+            <label class="orch-pair-field"><span data-i18n="orchPlannerLabel">Модель оркестратора</span><select id="orchestrator-model-id"></select></label>
+            <label class="orch-pair-field"><span data-i18n="orchPlannerEffortLabel">Уровень размышлений</span><select id="orchestrator-planner-effort"></select></label>
+          </div>
+          <div class="orch-pair-row">
+            <span class="orch-pair-title" data-i18n="orchPairExecLabel">Исполнитель (экзекутор)</span>
+            <label class="orch-pair-field"><span data-i18n="orchTargetLabel">Модель исполнителя</span><select id="orchestrator-target-model"></select></label>
+            <label class="orch-pair-field"><span data-i18n="orchEffortLabel">Уровень размышлений</span><select id="orchestrator-reasoning-effort"></select></label>
+          </div>
+          <div class="orch-context-row">
+            <div class="orch-context-item">
+              <label class="orch-pair-field" for="orchestrator-orch-context-limit"><span data-i18n="orchContextOrchLabel">Контекст Orchestrator</span><select id="orchestrator-orch-context-limit" aria-label="Контекст Orchestrator"><option value="0" data-i18n="orchContextAutoShort">Авто</option><option value="128000">128k</option><option value="256000">256k</option><option value="512000">512k</option><option value="1000000">1M</option></select></label>
+              <span id="orchestrator-orch-ctx-max" class="small muted">—</span>
+            </div>
+            <div class="orch-context-item">
+              <label class="orch-pair-field" for="orchestrator-exec-context-limit"><span data-i18n="orchContextExecLabel">Контекст Executor</span><select id="orchestrator-exec-context-limit" aria-label="Контекст Executor"><option value="0" data-i18n="orchContextAutoShort">Авто</option><option value="128000">128k</option><option value="256000">256k</option><option value="512000">512k</option><option value="1000000">1M</option></select></label>
+              <span id="orchestrator-exec-ctx-max" class="small muted">—</span>
+            </div>
+            <div class="orch-context-status"><span id="orchestrator-effective-context" class="orch-effective-ctx">—</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="section-heading"><div><h2 data-i18n="orchAccessTitle">Доступ моделей</h2><p class="small muted" data-i18n="orchAccessHelp">Какие модели показываются в меню чата и доступны для ролей планировщика и исполнителя.</p></div></div>
+        <div id="model-access-multiselect" class="ma-ms-list">
+          <div class="ma-ms" data-ms-role="menu" data-testid="model-access-selector-menu">
+            <button type="button" class="ma-ms-trigger" id="ma-trigger-menu" data-testid="model-access-trigger-menu" aria-expanded="false" aria-haspopup="listbox" aria-controls="ma-dropdown-menu">
+              <span class="ma-ms-title" data-i18n="maShowInMenu">Отображать в меню</span>
+              <span class="ma-ms-summary" id="ma-summary-menu" data-testid="model-access-summary-menu"></span>
+              <span class="ma-ms-count" id="ma-count-menu" data-testid="model-access-count-menu">0 / 0</span>
+              <span class="ma-ms-chevron" aria-hidden="true">⌄</span>
+            </button>
+            <div class="ma-ms-dropdown" id="ma-dropdown-menu" data-testid="model-access-dropdown-menu" role="listbox" aria-multiselectable="true" aria-labelledby="ma-trigger-menu" hidden></div>
+          </div>
+          <div class="ma-ms" data-ms-role="orchestrator" data-testid="model-access-selector-orchestrator">
+            <button type="button" class="ma-ms-trigger" id="ma-trigger-orchestrator" data-testid="model-access-trigger-orchestrator" aria-expanded="false" aria-haspopup="listbox" aria-controls="ma-dropdown-orchestrator">
+              <span class="ma-ms-title" data-i18n="maShowInOrchestrator">Отображать в Orchestrator</span>
+              <span class="ma-ms-summary" id="ma-summary-orchestrator" data-testid="model-access-summary-orchestrator"></span>
+              <span class="ma-ms-count" id="ma-count-orchestrator" data-testid="model-access-count-orchestrator">0 / 0</span>
+              <span class="ma-ms-chevron" aria-hidden="true">⌄</span>
+            </button>
+            <div class="ma-ms-dropdown" id="ma-dropdown-orchestrator" data-testid="model-access-dropdown-orchestrator" role="listbox" aria-multiselectable="true" aria-labelledby="ma-trigger-orchestrator" hidden></div>
+          </div>
+          <div class="ma-ms" data-ms-role="executor" data-testid="model-access-selector-executor">
+            <button type="button" class="ma-ms-trigger" id="ma-trigger-executor" data-testid="model-access-trigger-executor" aria-expanded="false" aria-haspopup="listbox" aria-controls="ma-dropdown-executor">
+              <span class="ma-ms-title" data-i18n="maShowInExecutor">Отображать в Executor</span>
+              <span class="ma-ms-summary" id="ma-summary-executor" data-testid="model-access-summary-executor"></span>
+              <span class="ma-ms-count" id="ma-count-executor" data-testid="model-access-count-executor">0 / 0</span>
+              <span class="ma-ms-chevron" aria-hidden="true">⌄</span>
+            </button>
+            <div class="ma-ms-dropdown" id="ma-dropdown-executor" data-testid="model-access-dropdown-executor" role="listbox" aria-multiselectable="true" aria-labelledby="ma-trigger-executor" hidden></div>
+          </div>
+        </div>
+      </div>
+      <details id="orchestrator-advanced" class="panel orch-advanced">
+        <summary data-i18n="orchAdvancedTitle">Расширенные настройки</summary>
+        <div class="orch-advanced-body">
+          <label class="wide spaced"><span data-i18n="orchSlotLabel">Слот исполнителя (model ID или слоты через запятую)</span><input id="orchestrator-executor-slot" type="text" spellcheck="false" placeholder="gemini-4-hydrogen-high, MODEL_PLACEHOLDER_M525"></label>
+          <label class="checkbox toggle-row wide spaced"><input id="orchestrator-strip-reasoning" type="checkbox"><span class="toggle-track" aria-hidden="true"></span><span data-i18n="orchStripReasoning">Убирать reasoning_content мыслей планировщика при передаче исполнителю</span></label>
+        </div>
+      </details>
+    </section>
+    <section id="visual-page" aria-labelledby="visual-title" hidden>
+      <header><div><h1 id="visual-title" data-i18n="visualTab">Visual</h1><p data-i18n="visualIntro">Visual appearance of the Model menu, Usage popover and Hub interface patches.</p></div></header>
+      <div class="panel">
+        <div class="section-heading"><div><h2 data-i18n="visualMenuTitle">Model menu &amp; Usage</h2><p class="small muted" data-i18n="visualMenuHelp">Control extra blocks in the native Antigravity model selector and quota popups without restart.</p></div></div>
+        <label class="checkbox toggle-row"><input id="ui-hide-upgrade-banner" type="checkbox"><span class="toggle-track" aria-hidden="true"></span><span><strong data-i18n="hideUpgradeBannerLabel">Hide AI Ultra/Pro block</strong><small data-i18n="hideUpgradeBannerHelp">Removes the Google AI Pro plan block and Upgrade to AI Ultra button from the Model menu.</small></span></label>
+        <label class="checkbox toggle-row spaced"><input id="ui-hide-claude-quota" type="checkbox"><span class="toggle-track" aria-hidden="true"></span><span><strong data-i18n="hideClaudeQuotaLabel">Hide Claude &amp; GPT limits</strong><small data-i18n="hideClaudeQuotaHelp">Hides the Claude and GPT models quota section from Usage and View Usage while keeping Gemini limits visible.</small></span></label>
+        <label class="checkbox toggle-row spaced"><input id="ui-show-chat-google-limits" type="checkbox" checked><span class="toggle-track" aria-hidden="true"></span><span><strong data-i18n="showChatGoogleLimitsLabel">Show Google limits in chat</strong><small data-i18n="showChatGoogleLimitsHelp">Shows Google 5h and weekly quota spend per chat in Usage and View Usage. Turn off to hide the Google limits block completely.</small></span></label>
+      </div>
+      <div class="panel">
+        <div class="section-heading"><div><h2 data-i18n="visualHubTitle">Hub interface</h2><p class="small muted" data-i18n="visualHubHelp">Custom model menu, Orchestrator footer and context usage extensions inside Antigravity.</p></div></div>
+        <label class="checkbox toggle-row"><input id="orchestrator-hub-patch-enabled" type="checkbox" checked><span class="toggle-track" aria-hidden="true"></span><span><strong data-i18n="orchHubPatchLabel">Hub menu &amp; context patch (main.js)</strong><small data-i18n="orchHubPatchHelp">Enabled by default. Turning it off serves the stock Antigravity main.js without modifying app.asar.</small></span></label>
+      </div>
+    </section>
+    <section id="route-page" aria-labelledby="route-title" hidden>
+      <header><div><h1 id="route-title" data-i18n="routeNav">Маршрут</h1><p data-i18n="routeIntro">Живая схема маршрутизации: куда реально уходят запросы планировщика, исполнителя и одиночного чата.</p></div></header>
+      <div id="route-visualizer-host" class="rv-host"></div>
     </section>
     <section id="integration-page" aria-labelledby="integration-title" hidden>
       <header><div><h1 id="integration-title" data-i18n="integrationTitle">Connect to Antigravity</h1><p data-i18n="integrationIntro">Prepare separately. Install only after you close Antigravity.</p></div></header>
@@ -180,6 +275,7 @@
         <div class="form-grid">
           <label><span data-i18n="providerName">Provider name</span><input id="provider-name" required maxlength="100" data-i18n-placeholder="namePlaceholder" placeholder="My API account"></label>
           <label><span data-i18n="apiMode">API mode</span><select id="api-mode"><option value="chat" data-i18n="chatMode">Chat Completions · compatible APIs</option><option value="responses" data-i18n="responsesMode">Responses · OpenAI</option><option value="anthropic" data-i18n="anthropicMode">Anthropic Messages · Claude (/v1/messages)</option></select></label>
+          <label><span data-i18n="profileIconLabel">Provider icon</span><select id="profile-icon" class="icon-select"></select></label>
           <small class="wide muted" data-i18n="apiModeHelp">Chat uses /chat/completions, Responses uses /responses, and Anthropic uses /v1/messages (x-api-key + anthropic-version: 2023-06-01).</small>
           <label class="wide"><span data-i18n="baseUrl">Upstream Base URL</span><input id="base-url" required type="url" placeholder="https://api.openai.com/v1"><small data-i18n="baseUrlHelp">Include the API prefix, such as /v1. Completion paths are added automatically. Keep the original provider URL even when relay is enabled.</small></label>
           <label class="wide"><span data-i18n="apiKey">API key</span><input id="api-key" type="password" autocomplete="new-password"><small id="key-help"></small></label>
@@ -241,6 +337,7 @@
       <div class="form-grid">
         <label><span data-i18n="modelId">Model ID</span><input class="model-id" required maxlength="300" list="discovered-models" placeholder="organization/model"></label>
         <label><span data-i18n="displayName">Display name</span><input class="model-label" maxlength="120" data-i18n-placeholder="displayNamePlaceholder" placeholder="Name in Antigravity"></label>
+        <label><span data-i18n="modelIconLabel">Model icon</span><select class="model-icon icon-select"></select></label>
         <label class="checkbox"><input class="model-enabled" type="checkbox"><span data-i18n="enableModel">Enable model</span></label>
         <label><span data-i18n="parameterMode">Parameter handling</span><select class="parameter-mode"><option value="auto" data-i18n="parametersAuto">Auto · safe optional parameters</option><option value="manual" data-i18n="parametersManual">Manual · explicit values</option></select></label>
       </div>
@@ -251,8 +348,18 @@
       </div>
       <p class="model-note small muted" data-i18n="modelSuggestion">Suggested starting budgets only. Verify limits and image/reasoning support with your provider.</p>
       <details class="model-details"><summary data-i18n="modelOptions">Model parameters & token budgets</summary><div class="form-grid advanced">
-        <label><span data-i18n="contextWindow">Context window (tokens)</span><input class="context-window" type="number" min="4096" max="4000000" step="1" required><small data-i18n="contextWindowHelp">Used for the context meter; must exceed the output budget.</small></label>
-        <label><span data-i18n="maxOutput">Maximum output tokens</span><input class="output-tokens" type="number" min="256" max="2000000" step="1" required></label>
+        <div class="context-window-field">
+          <label><span data-i18n="contextWindow">Context window (tokens)</span><input class="context-window" type="number" min="4096" max="10000000" step="1" required><small data-i18n="contextWindowHelp">Used for the context meter; output may use at most half. Up to 10,000,000 tokens.</small></label>
+          <div class="context-window-presets" role="group" data-i18n-aria="contextPresetsAria" aria-label="Context window presets">
+            <button type="button" class="context-preset-btn" data-context-preset="128000" aria-pressed="false">128k</button>
+            <button type="button" class="context-preset-btn" data-context-preset="256000" aria-pressed="false">256k</button>
+            <button type="button" class="context-preset-btn" data-context-preset="500000" aria-pressed="false">500k</button>
+            <button type="button" class="context-preset-btn" data-context-preset="1000000" aria-pressed="false">1M</button>
+            <button type="button" class="context-preset-btn context-preset-max" data-context-preset="max" hidden data-i18n="contextPresetMax">Model max</button>
+          </div>
+          <small class="detected-context-hint muted" hidden></small>
+        </div>
+        <label><span data-i18n="maxOutput">Maximum output tokens</span><input class="output-tokens" type="number" min="256" max="5000000" step="1" required></label>
         <label class="temperature-field" hidden><span data-i18n="temperature">Temperature (optional)</span><input class="temperature" type="number" min="0" max="2" step="any" placeholder="0–2"><small data-i18n="blankDefault">Blank means omit; the provider decides.</small></label>
         <label class="top-p-field" hidden><span data-i18n="topP">Top P (optional)</span><input class="top-p" type="number" min="0" max="1" step="any" placeholder="0–1"><small data-i18n="blankDefault">Blank means omit; the provider decides.</small></label>
         <label><span data-i18n="reasoning">Reasoning effort</span><select class="reasoning-effort"><option value="" data-i18n="providerDefault">Provider default</option><option>none</option><option>minimal</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select><small data-i18n="reasoningHelp">Non-default levels require provider/model support. An unknown gateway model ID is not a capability guarantee.</small></label>
@@ -266,7 +373,13 @@
             <label class="thinking-level-chip"><input type="checkbox" class="thinking-level" value="xhigh"><span>Extra High</span></label>
             <label class="thinking-level-chip"><input type="checkbox" class="thinking-level" value="max"><span>Max</span></label>
           </div>
-          <small class="muted" data-i18n="thinkingLevelsHelp">Select 2+ levels to show the native Thinking effort submenu. With 0–1 level, the model uses 1 slot and the default reasoning effort.</small>
+          <small class="muted" data-i18n="thinkingLevelsHelp">Select 2+ levels to show the native Thinking effort submenu. With 0 levels and a configured default reasoning effort, Low / High / configured effort are shown; otherwise (or with 1 level) the model uses 1 slot.</small>
+        </div>
+        <div class="thinking-levels-group wide">
+          <span class="field-label" data-i18n="modelVisibilityAndRolesLabel">Видимость и роли модели в Orchestrator</span>
+          <label class="checkbox wide"><input class="model-enabled-in-selector" type="checkbox"><span data-i18n="modelEnabledInSelector">Показывать в обычном селекторе моделей чата</span></label>
+          <label class="checkbox wide"><input class="model-allow-orchestrator" type="checkbox"><span data-i18n="modelAllowOrchestrator">Разрешить как Orchestrator (планировщик)</span></label>
+          <label class="checkbox wide"><input class="model-allow-executor" type="checkbox"><span data-i18n="modelAllowExecutor">Разрешить как Executor (исполнитель)</span></label>
         </div>
         <label class="checkbox wide"><input class="supports-images" type="checkbox"><span data-i18n="supportsImages">Allow image input (verify provider support)</span></label>
         <label class="checkbox wide"><input class="advanced-parameters" type="checkbox"><span data-i18n="advancedParameters">Advanced model parameters</span></label>
@@ -277,6 +390,9 @@
   </template>
   <script src="ui-helpers.js"></script>
   <script src="i18n.js"></script>
+  <script src="model-icons.cjs"></script>
+  <script src="custom-select.js"></script>
+  <script src="route-visualizer.js"></script>
   <script src="renderer.js"></script>
 </body>
 </html>

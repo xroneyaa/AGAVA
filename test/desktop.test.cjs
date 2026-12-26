@@ -25,7 +25,7 @@ function mock(overrides = {}) {
     initial: track('initial', () => ({ profiles, providerPresets: [{ id: 'sample', name: 'Sample', nameRu: 'Образец',
       description: '<script>bad</script>', descriptionRu: 'Рекомендация', baseUrl: 'https://preset.invalid/v1', apiMode: 'chat',
       models: [{ ...H.GENERIC_MODEL, model: 'new-model' }] }], customPresets: [], language: 'ru', secureStorage: true,
-      version: '2.1.3', supportedVersion: '2.41.1', installDir: 'C:\\Fixture' })),
+      version: '3.0.0', supportedVersion: '2.41.1', installDir: 'C:\\Fixture' })),
     setLanguage: track('setLanguage'), setTheme: track('setTheme', value => value),
     save: track('save', input => { profiles = [{ ...profiles[0], ...input, revision: 'r2' }]; return profiles; }),
     remove: track('remove', () => []), duplicate: track('duplicate', () => profiles),
@@ -140,7 +140,7 @@ test('model search/status use effective enabled state and parameter validation p
 test('initialization and focus never write profiles or run provider/relay diagnostics', async () => {
   const api = mock(); const ui = await load(api.bridge, { uiDir: 'src/core/ui' });
   assert.equal(ui.document.documentElement.lang, 'ru');
-  assert.equal(ui.document.title, 'AGAVA · 2.1.3');
+  assert.equal(ui.document.title, 'AGAVA · 3.0.0');
   assert.deepEqual(api.calls.map(call => call[0]), ['initial']);
   assert.equal(ui.find('.card-title h2').textContent, fixture().name);
   assert.equal(ui.find('.card-title h2').children.length, 0);
@@ -192,7 +192,7 @@ test('invalid JSON and sampling fail locally without losing fields', async () =>
 test('compaction controls are absent; legacy settings, advanced toggle, and thinking levels survive draft operations', async () => {
   const profile = fixture();
   Object.assign(profile.models[0], { earlyCompaction: true, compactionPercent: 85, supportsThinking: true, temperature: 0.7, topP: 0.9 });
-  const api = mock({ initial: () => ({ profiles: [profile], providerPresets: [], customPresets: [], language: 'ru', version: '2.1.3' }) });
+  const api = mock({ initial: () => ({ profiles: [profile], providerPresets: [], customPresets: [], language: 'ru', version: '3.0.0' }) });
   const ui = await load(api.bridge, { uiDir: 'src/core/ui' }); await edit(ui);
   assert.equal(ui.document.querySelector('.early-compaction'), null);
   assert.equal(ui.document.querySelector('.compaction-percent'), null);
@@ -261,7 +261,7 @@ test('discovery is explicit, uses saved profile, accepts object IDs, adds only s
   assert.equal(ui.find('#base-url').value, 'https://unsaved.invalid/v1'); assert.equal(ui.document.querySelectorAll('.model-form').length, 1);
   await ui.input('#discovered-model-select', 'new-listed', 'change'); await ui.click('#add-discovered');
   assert.equal(ui.document.querySelectorAll('.model-form').length, 2);
-  const row = ui.document.querySelectorAll('.model-form')[1]; assert.equal(row.querySelector('.context-window').value, '32768');
+  const row = ui.document.querySelectorAll('.model-form')[1]; assert.equal(row.querySelector('.context-window').value, '999999'); assert.equal(row.dataset.detectedContextWindow, '999999');
   assert.equal(row.querySelector('.model-id').value, 'new-listed'); assert.equal(row.dataset.id, '');
 });
 

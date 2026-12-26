@@ -289,7 +289,7 @@ test('preload exposes only fixed patterns channels without google model dump cha
 });
 
 test('new IPC handlers retain sender/frame guard, reject arbitrary options and remove google model dump handlers', async () => {
-  const source = fs.readFileSync(path.join(__dirname, '../src/desktop/main.cjs'), 'utf8');
+  const source = fs.readFileSync(path.join(__dirname, '../src/desktop/main.cjs'), 'utf8').replace(/\r\n/g, '\n');
   assert.match(source, /event\.sender !== window\.webContents \|\| event\.senderFrame !== window\.webContents\.mainFrame/);
   assert.match(source, /key === 'dumps' \? dumpsDir\(\)/);
   assert.doesNotMatch(source, /bridge:models-status|bridge:models-dump/);
@@ -403,7 +403,7 @@ test('patterns renderer keeps the last dump on update failure, resets source, an
 });
 
 test('sender and main-frame guard reject untrusted patterns IPC before calling the service', async () => {
-  const source = fs.readFileSync(path.join(__dirname, '../src/desktop/main.cjs'), 'utf8');
+  const source = fs.readFileSync(path.join(__dirname, '../src/desktop/main.cjs'), 'utf8').replace(/\r\n/g, '\n');
   const handlers = {}; const webContents = { mainFrame: {} }; let called = 0;
   const begin = source.indexOf('function handle(channel, fn)'); const end = source.indexOf('\nasync function confirm', begin);
   const context = { window: { webContents }, ipcMain: { removeHandler() {}, handle(channel, fn) { handlers[channel] = fn; } } };

@@ -20,6 +20,8 @@ let router;
 let environment = {};
 let embedded = null;
 let runtimeLogger = null;
+let hubPatcherHandle = null;
+let hubPatcherModule = null;
 
 function safeLogger() {
   try { if (!runtimeLogger) runtimeLogger = defaultLogger(); return runtimeLogger; } catch { return null; }
@@ -89,8 +91,68 @@ async function start(options = {}) {
     embedded.buildRuntimeContext({ installDir: discoverInstall(), relayManager });
   } catch { embedded = null; }
   const triggerToken = embedded && typeof embedded.createLoopbackTriggerToken === 'function' ? embedded.createLoopbackTriggerToken() : null;
+  const saveOrchestratorConfig = patch => {
+    const saved = store.saveOrchestrator({ ...store.readOrchestrator(), ...(patch || {}) });
+    if (patch && Object.prototype.hasOwnProperty.call(patch, 'hubPatchEnabled')) {
+      try { hubPatcherHandle?.invalidateCache?.(); } catch { /* ignore */ }
+    }
+    return saved;
+  };
+  let routerModule = null;
+  try { routerModule = require('./core/router.cjs'); } catch { routerModule = null; }
+  const getPatchStatus = () => {
+    try { return hubPatcherModule && typeof hubPatcherModule.getPatchStatus === 'function' ? hubPatcherModule.getPatchStatus() : null; }
+    catch { return null; }
+  };
+  const getLanguage = () => {
+    try { return embedded && typeof embedded.getLanguage === 'function' ? embedded.getLanguage() : 'en'; }
+    catch { return 'en'; }
+  };
   router = await startRouter({ loadModels, relayManager,
     bypassConfig: readBypass,
+    orchestratorConfig: () => {
+      try { return store.readOrchestrator(); } catch { return null; }
+    },
+    saveOrchestratorConfig,
+    saveModelSettings: (profileId, nextModels) => {
+      const profile = store.list().find(p => p.id === profileId);
+      if (!profile) throw new Error('Model profile not found.');
+      const updated = store.save({
+        id: profile.id,
+        revision: profile.revision,
+        name: profile.name,
+        baseUrl: profile.baseUrl,
+        apiMode: profile.apiMode,
+        enabled: profile.enabled,
+        icon: profile.icon,
+        timeoutMs: profile.timeoutMs,
+        spoofOpenCode: profile.spoofOpenCode,
+        relay: profile.relay,
+        systemPromptEnabled: profile.systemPromptEnabled,
+        systemPromptMode: profile.systemPromptMode,
+        systemPromptPreset: profile.systemPromptPreset,
+        systemPromptText: profile.systemPromptText,
+        preserveIdeBase: profile.preserveIdeBase,
+        captureSystemPrompt: profile.captureSystemPrompt,
+        models: nextModels,
+      });
+      try {
+        if (embedded && typeof embedded.sendRuntimeEvent === 'function') embedded.sendRuntimeEvent({ type: 'profiles-changed', profiles: updated });
+        if (embedded && typeof embedded.updatePillState === 'function') embedded.updatePillState();
+      } catch { /* ignore */ }
+      return updated;
+    },
+    saveUiSettings: (patch) => {
+      const cur = store.readGlobalSettings();
+      return store.saveGlobalSettings({ ...cur, ...(patch || {}) });
+    },
+    getPatchStatus,
+    getLanguage,
+    onOrchestratorSaved: (_saved, patch) => {
+      if (patch && Object.prototype.hasOwnProperty.call(patch, 'hubPatchEnabled')) {
+        try { hubPatcherHandle?.invalidateCache?.(); } catch { /* ignore */ }
+      }
+    },
     onUpstreamError: err => {
       try { if (embedded && typeof embedded.setLastUpstreamError === 'function') embedded.setLastUpstreamError(err); } catch { /* ignore */ }
     },
@@ -111,6 +173,11 @@ async function start(options = {}) {
   environment = { CLOUD_CODE_URL: router.cloudUrl };
   process.env.CLOUD_CODE_URL = router.cloudUrl;
   try {
+    if (store.readOrchestrator().injectFetchConfigRoles !== false && router.aicodeUrl) {
+      environment.AICODE_ENDPOINT_URL = router.aicodeUrl;
+    }
+  } catch { /* Optional FetchConfig role injection. */ }
+  try {
     const dir = runtimeDir();
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     atomicWrite(path.join(dir, 'runtime.json'), JSON.stringify({
@@ -124,8 +191,57 @@ async function start(options = {}) {
       embedded.attachHost({ relayManager, installDir: discoverInstall(), triggerUrl: router.uiTriggerUrl, triggerToken: router.uiTriggerToken });
     } catch { /* UI host attachment is optional; routing continues. */ }
   }
+  try {
+    hubPatcherModule = require('./core/hub-bundle-patcher.cjs');
+    if (hubPatcherModule && typeof hubPatcherModule.installHubBundlePatcher === 'function') {
+      const routerPort = (() => { try { return Number(new URL(router.cloudUrl).port); } catch { return 0; } })();
+      const activeToken = router.uiTriggerToken || triggerToken || null;
+      const getTriggerToken = () => activeToken;
+      const getRouterTarget = () => ({ port: routerPort, token: activeToken, url: routerPort && activeToken ? `http://127.0.0.1:${routerPort}/agava-hub/${activeToken}` : null });
+      const getActiveHubPort = () => {
+        try {
+          const authBootstrap = require('../authBootstrap.js');
+          if (authBootstrap && typeof authBootstrap.getActiveLsPort === 'function') {
+            return Number(authBootstrap.getActiveLsPort()) || 0;
+          }
+        } catch { /* Outside Antigravity runtime. */ }
+        return 0;
+      };
+      const isPatchEnabled = () => {
+        try { return store.readOrchestrator().hubPatchEnabled !== false; }
+        catch { return true; }
+      };
+      hubPatcherHandle = hubPatcherModule.installHubBundlePatcher({
+        electron: require('electron'),
+        cacheDir: path.join(runtimeDir(), 'hub-bundle-cache'),
+        routerUrl: routerPort ? `http://127.0.0.1:${routerPort}` : undefined,
+        routerPort,
+        getTriggerToken,
+        getRouterTarget,
+        getActiveHubPort,
+        isPatchEnabled,
+        log: msg => { try { logEvent('hub_bundle_patch', { detail: String(msg || '').slice(0, 300) }); } catch { /* ignore */ } },
+      });
+      if (typeof routerModule?.setPatchStatusProvider === 'function') {
+        try { routerModule.setPatchStatusProvider(() => hubPatcherModule?.getPatchStatus?.() || hubPatcherHandle?.getPatchStatus?.() || null); } catch { /* ignore */ }
+      }
+      if (!hubPatcherHandle || hubPatcherHandle.installed === false) {
+        const reason = String(hubPatcherHandle?.reason || 'unknown').slice(0, 200);
+        try { console.error(`[AGAVA] Hub bundle patcher not installed: ${reason}`); } catch { /* ignore */ }
+        logEvent('hub_bundle_patch_not_installed', { reason });
+      }
+    }
+  } catch (error) {
+    try { console.error('[AGAVA] Hub bundle patcher install failed:', String(error?.stack || error?.message || error)); } catch { /* ignore */ }
+    try {
+      const l = safeLogger();
+      if (l && typeof l.error === 'function') l.error('hub_bundle_patch_install_failed', { module: 'bootstrap', error: String(error?.message || error) });
+      else logEvent('hub_bundle_patch_install_failed', { error: String(error?.message || error) });
+    } catch { /* ignore */ }
+  }
   if (app && typeof app.once === 'function') {
     app.once('will-quit', () => {
+      try { if (hubPatcherHandle && typeof hubPatcherHandle.dispose === 'function') hubPatcherHandle.dispose(); } catch { /* ignore */ }
       try { if (embedded && typeof embedded.detachHost === 'function') embedded.detachHost(); } catch { /* ignore */ }
       void router.close();
       void relayManager.close();

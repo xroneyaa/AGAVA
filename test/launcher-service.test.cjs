@@ -180,8 +180,35 @@ test('stopAntigravity kills only Antigravity processes, waits for exit/unlock, a
       pollMs: 0,
       timeoutMs: 0,
     }),
-    /Timed out waiting for Antigravity processes to close/
+    /Could not close Antigravity processes in time/
   );
+});
+
+test('stopAntigravity scopes graceful shutdown and force PID fallback strictly to installDir', async () => {
+  const gracefulCalls = [];
+  const killedPids = [];
+  let poll = 0;
+  const ok = await stopAntigravity({
+    platform: 'win32',
+    installDir: 'C:\\Temp\\agava-sandbox\\app',
+    findPidsImpl: () => {
+      poll++;
+      if (poll <= 2) return [{ pid: 4100, name: 'Antigravity.exe', executablePath: 'C:\\Temp\\agava-sandbox\\app\\Antigravity.exe' }];
+      if (poll === 3) return [{ pid: 4100, name: 'Antigravity.exe', executablePath: 'C:\\Temp\\agava-sandbox\\app\\Antigravity.exe' }];
+      return [];
+    },
+    gracefulCloseImpl: pids => { gracefulCalls.push([...pids]); },
+    killPidImpl: pid => { killedPids.push(pid); return { status: 0 }; },
+    isUnlockedImpl: () => true,
+    waitImpl: async () => {},
+    gracefulMs: 0,
+    pollMs: 5,
+    timeoutMs: 2000,
+  });
+  assert.equal(ok.stopped, true);
+  assert.deepEqual(gracefulCalls, [[4100]]);
+  assert.deepEqual(killedPids, [4100]);
+  assert.deepEqual(ok.killed, ['4100']);
 });
 
 test('launcher keeps patch/re-patch/restore active while Antigravity is running and shows caution modal', async () => {
@@ -190,7 +217,7 @@ test('launcher keeps patch/re-patch/restore active while Antigravity is running 
   let running = true;
   const backup = { id: 'openai-bridge-backup-0123456789abcdef', valid: true, version: '2.41.1', sourceSha256: '0123456789abcdef0123' };
   const bridge = {
-    initial: track('initial', () => ({ installDir: 'C:\\Antigravity', version: '2.1.3', supportedVersion: '2.39.0 / 2.41.1', language: 'ru', dataDirectory: 'C:\\Data', logsDirectory: 'C:\\Data\\logs' })),
+    initial: track('initial', () => ({ installDir: 'C:\\Antigravity', version: '3.0.0', supportedVersion: '2.39.0 / 2.41.1', language: 'ru', dataDirectory: 'C:\\Data', logsDirectory: 'C:\\Data\\logs' })),
     inspect: track('inspect', () => ({ version: '2.41.1', supported: true, verifiedVersion: true, untestedVersion: false, installed: true, canUpgrade: true, canRepatch: true, running, backupChain: [backup] })),
     prepare: track('prepare', () => ({ version: '2.41.1', directory: 'stage', files: ['dist/languageServer.js'], sourceSha256: 'abc', stagedSha256: 'def' })),
     apply: track('apply', () => { running = false; return { canceled: false }; }),

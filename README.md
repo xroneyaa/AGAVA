@@ -1,6 +1,6 @@
 # AGAVA
 
-Antigravity Gateway for API Virtualization & Access · **2.1.0** · Windows x64 · [GitHub](https://github.com/xroneyaa/AGAVA)
+Antigravity Gateway for API Virtualization & Access · **3.0.0** · Windows x64 · [GitHub](https://github.com/xroneyaa/AGAVA)
 
 [English](#english) · [Русский](#русский)
 
@@ -12,6 +12,9 @@ AGAVA connects custom OpenAI-compatible, Anthropic Messages, and local models to
 
 ### Features
 
+- **Orchestrator & Executor pairing**: Native Plan & Execute pairings (`Stock + Custom`, `Custom + Custom`, `Custom + Stock`) synced with the Antigravity model picker (`Stock` → `Custom API` → `Orchestrator`), click-only tabs, adaptive flyout height with uniform 6px side-panel gaps (`Orchestrator`, stock/custom/nested `Thinking effort`, left settings flyout), effort chips (`L/M/H/XH/Max`), per-role context chips, `buildEffortIndex` fix, rigid CSS Grid model access matrix, manual **Hub menu & context patch (`main.js`)** toggle, and a theme-aware **Route** tab.
+- **Extended Context Window & Usage popup**: Splits the native `Context Window` into **Orchestrator** and **Executor** bars during Orchestrator sessions and tracks per-model token usage per chat with unclipped popups (`maxHeight` bounded only by viewport height). **Persistent per-chat stats** (`chat-stats/<chatId>.json`) survive restarts and show real Google 5h/weekly quota % spent — including honest values above `100%` across window resets — while ignoring Custom API traffic and deleting files automatically when chats are removed. Protected by an independent Error Boundary fail-safe.
+- **10M context window & checkpointer sync**: `MAX_CONTEXT_WINDOW` raised to `10,000,000` with `/v1/models` `detectedContextWindow` auto-detection, theme-matched presets, and per-role `CASCADE_USE_EXPERIMENT_CHECKPOINTER` limit sync.
 - **Native Thinking effort (`Max` included)**: Set a default reasoning effort and pick which levels (`Low`, `Medium`, `High`, `Extra High`, `Max`) appear in Antigravity's native submenu (2+ selected levels emit the submenu; 0–1 selected level uses 1 slot with the default effort). Maps to `reasoning_effort` (Chat Completions), `reasoning.effort` (Responses), and adaptive thinking + `output_config.effort` (Anthropic, with `Extra High`/`Max` → `max`). Placeholder slot allocation reserves slots in two passes with overflow up to `MODEL_PLACEHOLDER_M1650`.
 - **Quick model settings in the Antigravity picker**: A compact 14px native settings gear icon sits to the left of each custom AGAVA model in the Antigravity picker (aligned inside the left logo slot, including grouped `Thinking effort` rows). Clicking it opens a theme-matched Shadow DOM popover to adjust `Context window`, `Max output tokens`, `Allow images`, and `Advanced model parameters` (toggling optional `Temperature` and `Top P` without clearing saved values). Changes apply live without restarting the IDE.
 - **Detailed error diagnostics**: **Model checks** displays the full sanitized provider error (HTTP status, `error.code`/`error.type`, and up to ~1500 chars of `error.message` or stripped text/HTML, with API keys and tokens redacted). During chat retries, AGAVA also renders the latest fresh upstream error directly above the real `Model unavailable, retrying in ...` status row (ignoring messages, `Queued Messages`, and code blocks), with a closed border and vertical scroll for long errors, clearing automatically on success or when the retry row disappears.
@@ -39,11 +42,12 @@ Default root: `%LOCALAPPDATA%\AGAVA` (override with `AGAVA_DATA_DIR`).
 - `backups/` — mirrored verified `app.asar` backups and receipts
 - `logs/` — compact `session-*.jsonl` logs and optional `debug-traffic-*.jsonl`
 - `dumps/` — pattern scan reports and pattern drafts
+- `chat-stats/` — per-chat persisted model token usage and Google 5h/weekly quota spend (`<chatId>.json`)
 - `runtime/` — `runtime.json` and staging directory
 
 ### Installation & Usage
 
-1. Run `AGAVA-2.1.0-windows-x64.exe` (thin service launcher).
+1. Run `AGAVA-3.0.0-windows-x64.exe` (thin service launcher).
 2. Select the Antigravity folder (auto-detected under `%LOCALAPPDATA%\Programs\Antigravity`), click **Check status**, then **Prepare patch**.
 3. Close Antigravity completely and click **Apply patch**.
 4. Launch Antigravity and open AGAVA via the sidebar button or `F8`.
@@ -76,6 +80,9 @@ AGAVA подключает собственные OpenAI-совместимые,
 
 ### Возможности
 
+- **Связка Orchestrator + Executor**: Нативные пары Plan & Execute (сток + кастом, кастом + кастом, кастом + сток) с синхронизацией в пикере моделей Antigravity (`Стоковые` → `Свои API` → `Orchestrator`), кликабельными вкладками, адаптивной высотой подменю и единым зазором 6px у всех боковых панелей (`Orchestrator`, стоковый/кастомный/вложенный `Thinking effort`, левая панель настроек), чипами effort (`L/M/H/XH/Max`), чипами контекста, фиксом `buildEffortIndex`, жёсткой CSS Grid-матрицей доступа, ручным тумблером **«Патч меню Hub (`main.js`)»** и вкладкой **«Маршрут»** в теме IDE.
+- **Расширение попапа `Context Window` / `Usage`**: Раздельные шкалы **Orchestrator** и **Executor** в режиме оркестратора и учёт токенов по моделям внутри текущего чата в попапах без искусственного обрезания по высоте. **Персистентная статистика чатов** (`chat-stats/<chatId>.json`) переживает перезапуск IDE и показывает реальный расход 5ч/недельной квоты Google, включая честные значения выше `100%` с учётом сбросов окон, не учитывает трафик Custom API и автоматически удаляет файлы при удалении чатов. Независимый Error Boundary fail-safe.
+- **Контекст до 10M и синхронизация чекпоинтера**: `MAX_CONTEXT_WINDOW` поднят до `10 000 000`, автодетект `detectedContextWindow` из `/v1/models`, пресеты в цветах темы и синхронизация `CASCADE_USE_EXPERIMENT_CHECKPOINTER`.
 - **Нативный `Thinking effort` (с поддержкой `Max`)**: Задайте уровень рассуждений по умолчанию и отметьте уровни (`Low`, `Medium`, `High`, `Extra High`, `Max`), которые должны отображаться в штатном подменю Antigravity (2+ выбранных уровня создают подменю; 0–1 уровень занимает 1 слот и работает с дефолтным уровнем). Мапится в `reasoning_effort` (Chat Completions), `reasoning.effort` (Responses) и adaptive thinking + `output_config.effort` (Anthropic, `Extra High`/`Max` → `max`). Двухпроходное распределение placeholder-слотов с переполнением до `MODEL_PLACEHOLDER_M1650`.
 - **Мини-кнопка настроек модели прямо в пикере Antigravity**: Компактная нативная 14px иконка шестерёнки слева от названия каждой кастомной модели AGAVA (ровно в слоте логотипа, включая сгруппированные строки с `Thinking effort`). Клик открывает Shadow DOM-поповер в теме IDE для быстрой правки `Окна контекста`, `Максимума токенов ответа`, `Разрешить изображения` и чекбокса `Дополнительные параметры моделей` (управляющего видимостью опциональных `Температуры` и `Top P` без потери значений). Изменения применяются на лету без перезапуска IDE.
 - **Подробная диагностика ошибок**: В **Проверке моделей** выводится полный очищенный текст ответа провайдера (HTTP-статус, `error.code`/`error.type` и до ~1500 символов `error.message` или очищенного текста/HTML с маскировкой ключей и токенов). Во время ретраев в чате Antigravity последняя свежая ошибка апстрима показывается компактным блоком прямо над реальной строкой статуса `Model unavailable, retrying in ...` (игнорируя сообщения, `Queued Messages` и блоки кода), с закрытой рамкой и вертикальной прокруткой для длинных ошибок, автоматически скрываясь при успехе или исчезновении ретрая.
@@ -103,11 +110,12 @@ AGAVA подключает собственные OpenAI-совместимые,
 - `backups/` — зеркало проверенных бэкапов `app.asar` и квитанций
 - `logs/` — компактные логи `session-*.jsonl` и опциональные `debug-traffic-*.jsonl`
 - `dumps/` — отчёты и черновики паттернов
+- `chat-stats/` — сохранённая по чатам статистика токенов моделей и расхода 5ч/недельной квоты Google (`<chatId>.json`)
 - `runtime/` — `runtime.json` и каталог временной сборки
 
 ### Установка и использование
 
-1. Запустите `AGAVA-2.1.0-windows-x64.exe` (сервисный лаунчер).
+1. Запустите `AGAVA-3.0.0-windows-x64.exe` (сервисный лаунчер).
 2. Выберите папку Antigravity (определяется автоматически в `%LOCALAPPDATA%\Programs\Antigravity`), нажмите **Проверить состояние**, затем **Подготовить патч**.
 3. Полностью закройте Antigravity и нажмите **Установить патч…**.
 4. Запустите Antigravity и откройте AGAVA кнопкой в боковой панели или клавишей `F8`.
