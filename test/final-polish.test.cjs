@@ -402,10 +402,11 @@ test('model-menu runtime renders unified native rows (provider suffix, real effo
   }
   const renderedCustomRow = deepRender(customRow);
   const rowTexts = findAllByType(renderedCustomRow, 'span').map(s => s.children.filter(c => typeof c === 'string').join('')).filter(Boolean);
-  assert.ok(rowTexts.some(t => t.includes('kimi-k3.2-flash(cheapvibecode)')), 'Provider suffix (cheapvibecode) must be preserved');
+  assert.ok(rowTexts.some(t => t.includes('kimi-k3.2-flash')), 'Clean model name must be rendered when showProviderInModelNames=false');
+  assert.equal(rowTexts.some(t => t.includes('(cheapvibecode)')), false, 'Provider suffix hidden by default (showProviderInModelNames=false)');
   assert.ok(rowTexts.includes('Max'), 'Real configured effort Max must appear next to name');
   const mainLabelSpan = findAllByTestId(renderedCustomRow, 'agava-custom-model-select')[0];
-  assert.equal(mainLabelSpan.props['data-model-label'], 'kimi-k3.2-flash(cheapvibecode)', 'Main trigger label has no Low suffix');
+  assert.equal(mainLabelSpan.props['data-model-label'], 'kimi-k3.2-flash', 'Main trigger label is clean without Low or provider suffix');
   const iconBtns = findAllByTestId(renderedCustomRow, 'agava-model-icon-settings-btn');
   assert.equal(findAllByTestId(renderedCustomRow, 'agava-custom-effort-list').length, 1, 'Custom model uses native D.RM submenu list');
   assert.equal(findAllByTestId(renderedCustomRow, 'model-selector-effort-header')[0].props['data-has-info-icon'], '1', 'Uses native D.MBd Thinking effort header with (i) info icon');
@@ -1016,8 +1017,8 @@ test('v3.0.0 uniform 6px gaps, adaptive Orchestrator height, unclipped Usage pop
   assert.ok(menuRtSrc.includes('var SUBPANEL_GAP_PX = 6;'), 'SUBPANEL_GAP_PX = 6 constant defined');
   assert.ok(menuRtSrc.includes('offset: SUBPANEL_RM_OFFSET'), 'SUBPANEL_RM_OFFSET applied to D.RM flyouts');
   assert.ok(menuRtSrc.includes('offset: ORCH_SUBPANEL_RM_OFFSET'), 'ORCH_SUBPANEL_RM_OFFSET applied to nested role effort');
-  assert.ok(menuRtSrc.includes("maxHeight: 'min(280px, calc(100dvh - 220px))'"), 'Orchestrator scroll list maxHeight ceiling preserved');
-  assert.ok(menuRtSrc.includes("height: 'auto', minHeight: 0"), 'Orchestrator scroll list uses auto height and minHeight 0');
+  assert.ok(menuRtSrc.includes("maxHeight: 'min(440px, calc(100dvh - 200px))'"), 'Orchestrator scroll list maxHeight ceiling raised to 440px');
+  assert.ok(menuRtSrc.includes('computeRoleListHeightPx'), 'Orchestrator scroll list uses fixed shared height across tabs');
   assert.equal(menuRtSrc.includes('flex-1 overflow-y-auto'), false, 'No flex-1 stretching on Orchestrator scroll list');
 
   const ctxBundle = [

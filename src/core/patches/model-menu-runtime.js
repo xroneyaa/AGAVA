@@ -366,6 +366,45 @@
         });
       }
     }
+    var stockNative = Array.isArray(stateCache.nativeCatalogModels) ? stateCache.nativeCatalogModels : [];
+    for (var sni = 0; sni < stockNative.length; sni++) {
+      var snm = stockNative[sni];
+      if (!snm || !snm.id) continue;
+      if (!nativeRoleAllowed({ modelId: snm.id }, 'allowAsOrchestrator', stateCache) && !nativeRoleAllowed({ modelId: snm.id }, 'allowAsExecutor', stateCache)) continue;
+      var snBase = stripNativeEffort(snm.id) || snm.id;
+      var snLevels = Array.isArray(snm.thinkingLevels) && snm.thinkingLevels.length ? snm.thinkingLevels : ['low', 'medium', 'high'];
+      for (var sl = 0; sl < snLevels.length; sl++) {
+        var snEff = normalizeEffort(snLevels[sl]);
+        var snSfx = snEff === 'xhigh' ? 'extra-high' : snEff;
+        var snMid = snSfx ? (snBase + '-' + snSfx) : snBase;
+        var snExists = false;
+        for (var so = 0; so < out.length; so++) {
+          var existingOpt = out[so];
+          if (!existingOpt || existingOpt.disabled) continue;
+          if (existingOpt.modelId === snMid) { snExists = true; break; }
+          if (snMid === snBase && stripNativeEffort(existingOpt.modelId) === snBase) { snExists = true; break; }
+        }
+        if (snExists) continue;
+        var snLabelBase = snm.label || formatModelDisplayName(snBase) || snBase;
+        var snEffLbl = thinkingLabelForEffort(snEff);
+        var snVar = snm.variants && snm.variants[snEff];
+        var snSlotMatch = snVar && typeof snVar.enumSlot === 'string' ? /M(\d+)$/.exec(snVar.enumSlot) : null;
+        var snSlotNum = snSlotMatch ? Number(snSlotMatch[1]) : 0;
+        out.push({
+          label: snEffLbl ? (snLabelBase + ' (' + snEffLbl + ')') : snLabelBase,
+          value: snSlotNum ? enumValueForSlot(snSlotNum) : (0 - (sni * 10 + sl + 1)),
+          modelId: snMid,
+          model: (snVar && snVar.upstreamId) || snMid,
+          modelAlias: undefined,
+          disabled: false,
+          supportedMimeTypes: new Map(),
+          supportsImages: snm.supportsImages !== false,
+          contextWindow: Number(snm.contextWindow || snm.checkpointLimit || snm.maxTokens) || 0,
+          maxTokens: Number(snm.contextWindow || snm.checkpointLimit || snm.maxTokens) || 0,
+          _agavaSyntheticStock: true
+        });
+      }
+    }
     for (var m = 0; m < out.length; m++) {
       var item = out[m];
       if (!item) continue;
@@ -547,13 +586,35 @@
     return res;
   }
 
+  var STOCK_NATIVE_ALIASES = {
+    'gemini-4-helium': 'gemini-helium',
+    'gemini-helium': 'gemini-4-helium',
+    'gemini-4-neon': 'gemini-neon',
+    'gemini-neon': 'gemini-4-neon',
+    'gemini-4-carbon': 'gemini-carbon',
+    'gemini-carbon': 'gemini-4-carbon',
+    'gemini-4-hydrogen': 'gemini-hydrogen',
+    'gemini-hydrogen': 'gemini-4-hydrogen',
+    'gemini-4-argon': 'gemini-argon',
+    'gemini-argon': 'gemini-4-argon'
+  };
+
+  function nativeModelEntry(nativeMap, modelId) {
+    if (!nativeMap || typeof nativeMap !== 'object' || !modelId) return null;
+    if (nativeMap[modelId]) return nativeMap[modelId];
+    var baseId = stripNativeEffort(modelId) || modelId;
+    if (nativeMap[baseId]) return nativeMap[baseId];
+    var alias = STOCK_NATIVE_ALIASES[baseId];
+    if (alias && nativeMap[alias]) return nativeMap[alias];
+    return null;
+  }
+
   function nativeRoleAllowed(opt, allowKey, state) {
     if (!opt || typeof opt.modelId !== 'string' || !opt.modelId) return false;
     var orch = (state && state.orchestrator) || {};
     var nativeMap = orch.nativeModels || {};
     if (!nativeMap || typeof nativeMap !== 'object') return true;
-    var baseId = stripNativeEffort(opt.modelId);
-    var entry = nativeMap[opt.modelId] || nativeMap[baseId];
+    var entry = nativeModelEntry(nativeMap, opt.modelId);
     if (entry && entry[allowKey] === false) return false;
     return true;
   }
@@ -619,12 +680,12 @@
         var slug = customSlugOf(cm);
         var baseNoEffort = raw.replace(CUSTOM_EFFORT_SUFFIX_RE, '');
         if (raw === cm.id || raw === slug || bare === String(cm.id || '') || baseNoEffort === slug) {
-          return cm.label || cm.displayName || raw;
+          return customDisplayLabelWithProvider(cm, cm.label || cm.displayName || raw, stateCache);
         }
         if (Array.isArray(cm.variants)) {
           for (var v = 0; v < cm.variants.length; v++) {
             if (cm.variants[v] && cm.variants[v].modelId === raw) {
-              return cm.label || cm.displayName || cm.variants[v].label || raw;
+              return customDisplayLabelWithProvider(cm, cm.label || cm.displayName || cm.variants[v].label || raw, stateCache);
             }
           }
         }
@@ -668,6 +729,7 @@ function stripBaseLabel(label) {
     if (/kimi|moonshot/i.test(s)) return 'kimi';
     if (/qwen|qwq|tongyi/i.test(s)) return 'qwen';
     if (/claude|anthropic/i.test(s)) return 'claude';
+    if (/gemini.*web|google[\s_-]*web|gemini-web-/i.test(s)) return 'gemini-web';
     if (/gemini|google/i.test(s)) return 'gemini';
     if (/grok|x-ai|xai/i.test(s)) return 'grok';
     if (/glm|chatglm|zhipu|z\.ai/i.test(s)) return 'glm';
@@ -682,6 +744,7 @@ function stripBaseLabel(label) {
     gpt: '#10a37f',
     claude: '#d97757',
     gemini: '#60a5fa',
+    'gemini-web': '#60a5fa',
     grok: '#e4e4e7',
     glm: '#60a5fa',
     'default': 'var(--foreground, #e4e4e7)'
@@ -848,9 +911,7 @@ function stripBaseLabel(label) {
   function isStockVisibleInMenu(opt, state) {
     if (!opt || typeof opt.modelId !== 'string') return true;
     var orch = (state && state.orchestrator) || {};
-    var map = orch.nativeModels || {};
-    var base = stripNativeEffort(opt.modelId) || opt.modelId;
-    var entry = map[opt.modelId] || map[base];
+    var entry = nativeModelEntry(orch.nativeModels || {}, opt.modelId);
     return !(entry && entry.enabledInSelector === false);
   }
 
@@ -930,6 +991,11 @@ function stripBaseLabel(label) {
     if (v >= 1000000) return (Math.round(v / 100000) / 10) + 'M';
     if (v >= 1000) return Math.round(v / 1000) + 'k';
     return String(v);
+  }
+
+  function cmFromOption(opt) {
+    var m = matchCustomModel(opt, (stateCache && stateCache.customModels) || []);
+    return m ? m.cm : null;
   }
 
   function canonicalIdForOption(opt, cm) {
@@ -1042,10 +1108,98 @@ function stripBaseLabel(label) {
       });
   }
 
+  var pendingCustomPick = null;
+  var lastCustomRefreshAt = 0;
+
+  function findRealCustomOption(cm, targetOpt, effName) {
+    var ctxOpts = [];
+    safeCall(function () {
+      var c = D.BX && D.BX();
+      if (c && Array.isArray(c.modelOptions)) ctxOpts = c.modelOptions;
+    });
+    var realPool = [];
+    var baseSrc = lastRawModelOptions.length ? lastRawModelOptions : ctxOpts;
+    for (var i = 0; i < baseSrc.length; i++) {
+      var po = baseSrc[i];
+      if (po && !po.disabled && po._agavaSynthetic !== true && realPool.indexOf(po) === -1) realPool.push(po);
+    }
+    for (var q = 0; q < ctxOpts.length; q++) {
+      var qo = ctxOpts[q];
+      if (qo && !qo.disabled && qo._agavaSynthetic !== true && realPool.indexOf(qo) === -1) realPool.push(qo);
+    }
+    if (!cm) return null;
+    var targetReal = targetOpt && targetOpt._agavaSynthetic !== true ? targetOpt : null;
+    if (targetReal) {
+      for (var a = 0; a < realPool.length; a++) if (realPool[a] === targetReal) return realPool[a];
+      for (var a2 = 0; a2 < realPool.length; a2++) {
+        var ra = realPool[a2];
+        if ((targetReal.modelId && ra.modelId === targetReal.modelId) ||
+            (targetReal.value !== undefined && ra.value === targetReal.value && ra.label === targetReal.label)) return ra;
+      }
+    }
+    var cmOpts = [];
+    try { cmOpts = enrichModelOptions(realPool); } catch (_) { cmOpts = realPool; }
+    var best = null;
+    try { best = findBestOptionForCustom(cm, cmOpts, stateCache, effName); } catch (_) { best = null; }
+    if (best && best._agavaSynthetic !== true) return best;
+    return null;
+  }
+
+  function requestPendingCustomPick(ctx, targetOpt, cm, effName) {
+    if (!ctx || typeof ctx.setSelectedModel !== 'function') return false;
+    var realNow = findRealCustomOption(cm, targetOpt, effName);
+    if (realNow) {
+      pendingCustomPick = null;
+      safeCall(function () { ctx.setSelectedModel(realNow); syncHubMode(realNow); });
+      return true;
+    }
+    pendingCustomPick = { cm: cm || null, targetOpt: targetOpt || null, effName: effName || '', ctx: ctx };
+    var now = Date.now();
+    if (now - lastCustomRefreshAt >= 4000) {
+      lastCustomRefreshAt = now;
+      var refreshFn = ctx.refreshModels || (ctx.catalog && ctx.catalog.refreshModels);
+      if (typeof refreshFn === 'function') {
+        safeCall(function () { refreshFn.call(ctx); });
+      }
+    }
+    return false;
+  }
+
+  function flushPendingCustomPick(opts) {
+    if (!pendingCustomPick) return;
+    var list = Array.isArray(opts) ? opts : lastRawModelOptions;
+    var realPool = [];
+    for (var i = 0; i < list.length; i++) {
+      var o = list[i];
+      if (o && !o.disabled && o._agavaSynthetic !== true) realPool.push(o);
+    }
+    var pp = pendingCustomPick;
+    var found = findRealCustomOption(pp.cm, pp.targetOpt, pp.effName);
+    if (!found) {
+      // Direct match in freshly delivered options pool
+      if (pp.targetOpt) {
+        for (var j = 0; j < realPool.length; j++) {
+          var r = realPool[j];
+          if ((pp.targetOpt.modelId && r.modelId === pp.targetOpt.modelId) ||
+              (pp.targetOpt.value !== undefined && r.value === pp.targetOpt.value && r.label === pp.targetOpt.label)) { found = r; break; }
+        }
+      }
+    }
+    if (found) {
+      pendingCustomPick = null;
+      var pickCtx = pp.ctx || safeCall(function () { return D.BX && D.BX(); }, null) || {};
+      if (typeof pickCtx.setSelectedModel === 'function') {
+        safeCall(function () { pickCtx.setSelectedModel(found); syncHubMode(found); });
+      }
+    }
+  }
+
   function prepareModelOptions(opts, selectedModel) {
     lastRawModelOptions = Array.isArray(opts) ? opts.slice() : [];
     safeCall(function () { syncHubMode(selectedModel); });
-    return enrichModelOptions(opts);
+    var enriched = enrichModelOptions(opts);
+    safeCall(function () { flushPendingCustomPick(enriched); });
+    return enriched;
   }
 
   function prepareModelSorts(sorts) {
@@ -1111,6 +1265,14 @@ function stripBaseLabel(label) {
   function handlePickRole(role, opt, cm, effort, ctx, settingsStore) {
     ensureStarted();
     if (!opt) return;
+    if ((cm || (opt && opt._agavaSynthetic)) && opt._agavaSynthetic === true) {
+      var resolvedReal = findRealCustomOption(cm, opt, effort);
+      if (!resolvedReal) {
+        requestPendingCustomPick(ctx || {}, opt, cm || (cmFromOption(opt)), effort);
+      } else {
+        opt = resolvedReal;
+      }
+    }
     if (userPickedRoleEffort) userPickedRoleEffort[role === 'executor' ? 'executor' : 'orchestrator'] = true;
     var modelOptions = enrichModelOptions((ctx && Array.isArray(ctx.modelOptions) && ctx.modelOptions.length ? ctx.modelOptions : lastRawModelOptions) || []);
     var b = ctx && ctx.setSelectedModel;
@@ -1282,6 +1444,7 @@ function stripBaseLabel(label) {
 
     var stock = stockOrder.map(function (k) { return toStockItem(stockMap.get(k)); });
     var custom = [];
+    var web = [];
     for (var c = 0; c < customModels.length; c++) {
       var cm = customModels[c];
       if (!cm || cm.enabled === false || !cm[allowKey]) continue;
@@ -1320,18 +1483,20 @@ function stripBaseLabel(label) {
       });
       var defCEff = pickDefaultEffortKey(byEff, cm.reasoningEffort);
       var defOpt = byEff.get(defCEff) || firstOpt;
-      custom.push({
-        key: 'custom-' + (customSlugOf(cm) || cm.id || c),
+      var grpItem = {
+        key: (cm.source === 'gemini-web' ? 'web-' : 'custom-') + (customSlugOf(cm) || cm.id || c),
         cm: cm,
         baseId: customSlugOf(cm),
         label: cm.label || cm.displayName || stripBaseLabel(firstOpt.label),
         variants: cVariants,
         defaultEffort: defCEff,
         defaultOpt: defOpt
-      });
+      };
+      if (cm.source === 'gemini-web') web.push(grpItem);
+      else custom.push(grpItem);
     }
 
-    return { stock: stock, custom: custom };
+    return { stock: stock, custom: custom, web: web };
   }
 
   function optionIsActiveVariant(opt, role, state, modelOptions, ctx, settingsStore) {
@@ -1352,16 +1517,71 @@ function stripBaseLabel(label) {
   var NATIVE_ROW_BASE = 'agy-overlay-item group w-full pl-1.5 pr-2 py-1 text-left text-sm cursor-pointer select-none outline-none no-focus-ring transition-colors flex items-center rounded-md gap-1.5 bg-transparent border-0';
   var NATIVE_EFFORT_TEXT = 'shrink-0 opacity-70 text-sm font-normal';
 
-  function customDisplayLabelWithProvider(cm, fallbackLabel) {
-    var rawLbl = String((cm && (cm.label || cm.displayName)) || fallbackLabel || '').trim();
-    var clean = stripBaseLabel(rawLbl) || rawLbl;
-    if (!clean) return '';
-    if (clean.indexOf('(') !== -1) return clean;
+  function shouldShowProviderInModelNames(st) {
+    var s = st === undefined ? stateCache : st;
+    if (!s || typeof s !== 'object') return false;
+    return s.showProviderInModelNames === true || Boolean(s.uiSettings && s.uiSettings.showProviderInModelNames === true);
+  }
+
+  function escapeReLiteral(str) {
+    return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function stripTrailingProviderSuffix(label, cm) {
+    var raw = stripBaseLabel(String(label || '')).trim();
+    if (!raw || (cm && cm.source === 'gemini-web')) return raw;
     var prof = cm && cm.profileName ? String(cm.profileName).trim() : '';
-    if (prof && clean.toLowerCase().indexOf(prof.toLowerCase()) === -1) {
-      return clean + ' (' + prof + ')';
+    if (prof) {
+      var reProf = new RegExp('\\s*\\(\\s*' + escapeReLiteral(prof) + '\\s*\\)\\s*$', 'i');
+      if (reProf.test(raw)) return raw.replace(reProf, '').trim();
+      var compactProf = prof.replace(/\s+/g, '');
+      if (compactProf && compactProf.toLowerCase() !== prof.toLowerCase()) {
+        var reCompact = new RegExp('\\s*\\(\\s*' + escapeReLiteral(compactProf) + '\\s*\\)\\s*$', 'i');
+        if (reCompact.test(raw)) return raw.replace(reCompact, '').trim();
+      }
     }
-    return clean;
+    return raw;
+  }
+
+  function hasCleanNameCollision(cm, cleanBase, st) {
+    var s = st === undefined ? stateCache : st;
+    var list = (s && Array.isArray(s.customModels)) ? s.customModels : [];
+    if (!cleanBase || list.length < 2) return false;
+    var targetKey = cleanBase.toLowerCase();
+    var myProv = String((cm && (cm.profileId || cm.profileName)) || '').toLowerCase();
+    for (var i = 0; i < list.length; i++) {
+      var other = list[i];
+      if (!other || other.enabled === false || other.source === 'gemini-web') continue;
+      if (other.id === cm.id) continue;
+      var otherBase = stripTrailingProviderSuffix(other.label || other.displayName || '', other).toLowerCase();
+      var otherProv = String(other.profileId || other.profileName || '').toLowerCase();
+      if (otherBase === targetKey && otherProv !== myProv) return true;
+    }
+    return false;
+  }
+
+  function formatCustomDisplayParts(cm, fallbackLabel, st) {
+    var s = st === undefined ? stateCache : st;
+    var rawLbl = String((cm && (cm.label || cm.displayName)) || fallbackLabel || '').trim();
+    var base = stripTrailingProviderSuffix(rawLbl, cm) || rawLbl;
+    if (!base) return { name: '', badge: '', fullText: '' };
+    if (cm && cm.source === 'gemini-web') {
+      return { name: base, badge: '', fullText: base };
+    }
+    var prof = cm && cm.profileName ? String(cm.profileName).trim() : '';
+    var showProv = shouldShowProviderInModelNames(s);
+    if (showProv && prof) {
+      var withProv = base + ' (' + prof + ')';
+      return { name: withProv, badge: '', fullText: withProv };
+    }
+    if (prof && hasCleanNameCollision(cm, base, s)) {
+      return { name: base, badge: prof, fullText: base + ' (' + prof + ')' };
+    }
+    return { name: base, badge: '', fullText: base };
+  }
+
+  function customDisplayLabelWithProvider(cm, fallbackLabel, st) {
+    return formatCustomDisplayParts(cm, fallbackLabel, st).fullText;
   }
 
   function pickPreferredCustomVariant(effVariants, cm, selectedModel) {
@@ -1473,14 +1693,32 @@ function AgavaRoleModelItem(props) {
 
     var curEff = (activeVariant && activeVariant.effort) || pickVariant.effort || (item.cm ? normalizeEffort(item.cm.reasoningEffort) : '') || '';
     var currentEffortText = (curEff && curEff !== 'none') ? effortLabelText(curEff) : '';
-    var displayName = item.cm ? customDisplayLabelWithProvider(item.cm, item.label) : item.label;
+    var nameParts = item.cm ? formatCustomDisplayParts(item.cm, item.label, stateCache) : { name: item.label, badge: '', fullText: item.label };
+    var displayName = nameParts.fullText;
 
-    var iconWrap = ReactLib.createElement('span', { 'data-icon': '', className: 'inline-flex shrink-0 w-4 h-4 items-center justify-center' }, iconNode);
+    var iconWrap = ReactLib.createElement('span', { 'data-icon': '', className: 'inline-flex shrink-0 w-4 h-4 items-center justify-center', style: { flex: '0 0 auto', flexShrink: 0 } }, iconNode);
     var nameSpan = ReactLib.createElement('span', {
-      className: 'min-w-0 overflow-x-clip text-ellipsis whitespace-nowrap text-sm text-left'
-    }, displayName);
+      className: 'min-w-0 text-ellipsis whitespace-nowrap text-sm text-left',
+      style: { flex: '1 1 0%', minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', fontWeight: 400, fontSize: '14px', lineHeight: '20px' }
+    }, nameParts.name);
+    var collisionBadge = nameParts.badge
+      ? ReactLib.createElement('span', {
+          'data-testid': 'agava-provider-collision-badge',
+          className: 'text-xs opacity-70 whitespace-nowrap',
+          style: { flex: '0 0 auto', flexShrink: 0, maxWidth: '38%', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', fontSize: '10.5px', opacity: 0.65, padding: '0 4px', borderRadius: '4px', backgroundColor: 'rgba(255,255,255,0.06)' }
+        }, nameParts.badge)
+      : null;
+    var leftGroup = ReactLib.createElement('span', {
+      key: 'agava-role-left',
+      style: { display: 'flex', alignItems: 'center', gap: '6px', flex: '1 1 0%', minWidth: 0, overflow: 'hidden' }
+    }, iconWrap, nameSpan, collisionBadge);
+
     var effortSpan = currentEffortText
-      ? ReactLib.createElement('span', { className: NATIVE_EFFORT_TEXT + ' ml-auto' }, currentEffortText)
+      ? ReactLib.createElement('span', {
+          'data-testid': 'agava-role-effort-label',
+          className: NATIVE_EFFORT_TEXT,
+          style: { flex: '0 0 auto', flexShrink: 0, whiteSpace: 'nowrap' }
+        }, currentEffortText)
       : null;
     var activeCheckEl = (rowSelected && hasMultipleEfforts)
       ? ReactLib.createElement('svg', {
@@ -1489,9 +1727,34 @@ function AgavaRoleModelItem(props) {
           width: '13', height: '13', viewBox: '0 0 16 16', fill: 'none',
           stroke: THEME_ACCENT, strokeWidth: '2', strokeLinecap: 'round', strokeLinejoin: 'round',
           className: 'shrink-0',
-          style: { flexShrink: 0, color: THEME_ACCENT }
+          style: { flex: '0 0 auto', flexShrink: 0, color: THEME_ACCENT }
         }, ReactLib.createElement('path', { d: 'M3 8.5l3.2 3.2L13 4.8' }))
       : null;
+    var rightGroup = (effortSpan || activeCheckEl)
+      ? ReactLib.createElement('span', {
+          key: 'agava-role-right',
+          style: { display: 'inline-flex', alignItems: 'center', gap: '4px', flex: '0 0 auto', flexShrink: 0, whiteSpace: 'nowrap', marginLeft: '4px' }
+        }, effortSpan, activeCheckEl)
+      : null;
+
+    var keepNonBoldHover = function (e) {
+      if (e && e.currentTarget && e.currentTarget.style) e.currentTarget.style.fontWeight = '400';
+    };
+    var rowBaseStyle = {
+      display: 'flex',
+      alignItems: 'center',
+      gap: '6px',
+      width: '100%',
+      maxWidth: '100%',
+      minHeight: '28px',
+      height: '28px',
+      padding: '4px 8px 4px 6px',
+      fontSize: '14px',
+      lineHeight: '20px',
+      fontWeight: 400,
+      boxSizing: 'border-box',
+      overflow: 'hidden'
+    };
 
     if (hasMultipleEfforts) {
       var trigger = ReactLib.createElement(D.$M, {
@@ -1501,9 +1764,10 @@ function AgavaRoleModelItem(props) {
         'data-model-label': displayName,
         'data-selected': rowSelected ? 'true' : 'false',
         className: rowSelected ? 'text-foreground' : '',
-        style: rowSelected ? { backgroundColor: THEME_ACCENT_BG } : undefined,
+        style: rowSelected ? Object.assign({}, rowBaseStyle, { backgroundColor: THEME_ACCENT_BG }) : rowBaseStyle,
+        onMouseEnter: keepNonBoldHover,
         onDesktopClick: function () { if (pickVariant.opt) onPick(role, pickVariant.opt, item.cm, curEff || pickVariant.effort); }
-      }, iconWrap, nameSpan, effortSpan, activeCheckEl);
+      }, leftGroup, rightGroup);
 
       var submenuItems = variants.map(function (v, idx) {
         if (!v || !v.opt) return null;
@@ -1514,6 +1778,7 @@ function AgavaRoleModelItem(props) {
           closeOnClick: false,
           'data-testid': 'agava-role-effort-btn',
           'data-effort': v.effort,
+          style: { fontWeight: 400, fontSize: '12px' },
           onClick: function (e) {
             stopMenuClose(e);
             onPick(role, v.opt, item.cm, v.effort);
@@ -1549,12 +1814,14 @@ function AgavaRoleModelItem(props) {
       'data-testid': 'agava-role-model-item',
       'data-agava-role-item': '1',
       'data-model-label': displayName,
-      className: 'gap-1.5',
+      className: 'gap-1.5 font-normal',
+      style: rowBaseStyle,
+      onMouseEnter: keepNonBoldHover,
       onClick: function (e) {
         stopMenuClose(e);
         if (pickVariant.opt) onPick(role, pickVariant.opt, item.cm, curEff || pickVariant.effort);
       }
-    }, iconWrap, nameSpan, effortSpan);
+    }, leftGroup, rightGroup);
   }
 
   function applyNativeRolePrefs(settingsStore, patch, modelOptions) {
@@ -1583,7 +1850,6 @@ function AgavaRoleModelItem(props) {
   function resolveRoleOptionValue(modelId, effort, modelOptions) {
     var srcOpts = Array.isArray(modelOptions) && modelOptions.length ? modelOptions : lastRawModelOptions;
     var modelOptionsResolved = enrichModelOptions(Array.isArray(srcOpts) ? srcOpts : []);
-    var customModels = (stateCache && Array.isArray(stateCache.customModels)) ? stateCache.customModels : [];
     var customModels = (stateCache && Array.isArray(stateCache.customModels)) ? stateCache.customModels : [];
     var cleanId = String(modelId || '').replace(/^models\//, '');
     if (!cleanId) return null;
@@ -1666,6 +1932,123 @@ function AgavaRoleModelItem(props) {
     }
   }
 
+  var DEFAULT_MAIN_MENU_GEOM = { width: 280, padLeft: 4, padRight: 4, borderLeft: 1, borderRight: 1, rowWidth: 270, found: false };
+
+  function measureMainModelMenuGeometry(anchorEl) {
+    var fallback = Object.assign({}, DEFAULT_MAIN_MENU_GEOM);
+    var doc = typeof document !== 'undefined' ? document : null;
+    if (!doc) return fallback;
+    var insideOrchSub = function (el) {
+      if (!el || typeof el.closest !== 'function') return false;
+      return Boolean(el.closest('[data-testid="agava-orchestrator-submenu"]'));
+    };
+    var findMainContainer = function () {
+      var candidate = null;
+      var orchTrig = null;
+      if (anchorEl && !insideOrchSub(anchorEl)) {
+        orchTrig = anchorEl;
+      } else if (typeof doc.querySelector === 'function') {
+        orchTrig = doc.querySelector('[data-testid="model-selector-orchestrator"]');
+      }
+      var panelFromTrig = safeCall(function () {
+        if (!orchTrig || typeof orchTrig.closest !== 'function') return null;
+        return orchTrig.closest('.agy-overlay, [role="menu"]') || orchTrig.closest('[data-testid="model-selector-panel"]');
+      }, null);
+      if (panelFromTrig && !insideOrchSub(panelFromTrig)) candidate = panelFromTrig;
+      if (!candidate && typeof doc.querySelector === 'function') {
+        var msp = doc.querySelector('[data-testid="model-selector-panel"]');
+        if (msp && !insideOrchSub(msp)) {
+          candidate = safeCall(function () { return msp.closest('.agy-overlay, [role="menu"]') || msp; }, msp);
+        }
+      }
+      if (!candidate && typeof doc.querySelectorAll === 'function') {
+        var overlays = doc.querySelectorAll('.agy-overlay, [role="menu"]');
+        for (var i = 0; i < overlays.length; i++) {
+          var ov = overlays[i];
+          if (!ov || insideOrchSub(ov)) continue;
+          if (ov.querySelector && (ov.querySelector('[data-testid="model-selector-panel"]') || ov.querySelector('[data-testid="model-selector-orchestrator"]') || ov.querySelector('[data-testid="model-selector-effort-group-row"]') || ov.querySelector('[data-testid="agava-custom-model-row"]'))) {
+            candidate = ov;
+            break;
+          }
+        }
+      }
+      return candidate;
+    };
+    var mainEl = findMainContainer();
+    if (!mainEl || typeof mainEl.getBoundingClientRect !== 'function') return fallback;
+    var rect = mainEl.getBoundingClientRect();
+    if (!rect || !Number.isFinite(rect.width) || rect.width < 160 || rect.width > 600) return fallback;
+    var cs = (typeof getComputedStyle === 'function') ? safeCall(function () { return getComputedStyle(mainEl); }, null) : null;
+    var padLeft = cs ? (parseFloat(cs.paddingLeft) || 0) : 4;
+    var padRight = cs ? (parseFloat(cs.paddingRight) || 0) : 4;
+    var borderLeft = cs ? (parseFloat(cs.borderLeftWidth) || 0) : 0;
+    var borderRight = cs ? (parseFloat(cs.borderRightWidth) || 0) : 0;
+    var rowWidth = 0;
+    safeCall(function () {
+      if (!mainEl.querySelector) return;
+      var sampleRow = mainEl.querySelector('[data-testid="model-selector-effort-group-row"], [data-testid="agava-custom-model-row"], [data-testid="model-selector-orchestrator"]');
+      if (sampleRow && !insideOrchSub(sampleRow) && typeof sampleRow.getBoundingClientRect === 'function') {
+        var rr = sampleRow.getBoundingClientRect();
+        if (rr && rr.width >= 140 && rr.width <= rect.width + 0.5) rowWidth = rr.width;
+      }
+    });
+    if (!rowWidth) rowWidth = Math.max(140, rect.width - borderLeft - borderRight - padLeft - padRight);
+    return {
+      width: Math.round(rect.width * 10) / 10,
+      padLeft: Math.round(padLeft * 10) / 10,
+      padRight: Math.round(padRight * 10) / 10,
+      borderLeft: Math.round(borderLeft * 10) / 10,
+      borderRight: Math.round(borderRight * 10) / 10,
+      rowWidth: Math.round(rowWidth * 10) / 10,
+      found: true,
+      el: mainEl
+    };
+  }
+
+  function renderUnifiedSectionHeading(ReactLib, key, testId, text) {
+    return ReactLib.createElement('div', {
+      key: key,
+      'data-testid': testId,
+      className: 'text-[11px] font-medium text-muted-foreground select-none shrink-0',
+      style: {
+        height: '20px',
+        lineHeight: '16px',
+        padding: '2px 8px',
+        margin: 0,
+        boxSizing: 'border-box',
+        display: 'flex',
+        alignItems: 'center',
+        flexShrink: 0
+      }
+    }, text);
+  }
+
+  function applyExactPanelGeometry(panelEl, geom) {
+    if (!panelEl || !geom || !geom.width) return;
+    safeCall(function () {
+      var w = geom.width;
+      panelEl.style.width = w + 'px';
+      panelEl.style.minWidth = w + 'px';
+      panelEl.style.maxWidth = 'min(' + w + 'px, calc(100vw - 16px))';
+      panelEl.style.boxSizing = 'border-box';
+      var padL = geom.padLeft;
+      var padR = geom.padRight;
+      if (typeof getComputedStyle === 'function' && geom.rowWidth > 0) {
+        var pcs = getComputedStyle(panelEl);
+        var pBorderX = (parseFloat(pcs.borderLeftWidth) || 0) + (parseFloat(pcs.borderRightWidth) || 0);
+        var targetInner = geom.rowWidth;
+        var currentInner = w - pBorderX - padL - padR;
+        if (Math.abs(currentInner - targetInner) > 0.5) {
+          var symPad = Math.max(0, (w - pBorderX - targetInner) / 2);
+          padL = Math.round(symPad * 10) / 10;
+          padR = Math.round(symPad * 10) / 10;
+        }
+      }
+      panelEl.style.paddingLeft = padL + 'px';
+      panelEl.style.paddingRight = padR + 'px';
+    });
+  }
+
   function AgavaOrchestratorMenuItem(props) {
     var ReactLib = D.I;
     var ctx = safeCall(function () { return D.BX(); }, null) || {};
@@ -1675,6 +2058,44 @@ function AgavaRoleModelItem(props) {
     var activeTabState = ReactLib.useState('orchestrator');
     var activeTab = activeTabState[0];
     var setActiveTab = activeTabState[1];
+
+    var triggerRef = typeof ReactLib.useRef === 'function' ? ReactLib.useRef(null) : { current: null };
+    var panelRef = typeof ReactLib.useRef === 'function' ? ReactLib.useRef(null) : { current: null };
+    var menuGeomState = ReactLib.useState(function () { return measureMainModelMenuGeometry(null); });
+    var measuredGeom = menuGeomState[0];
+    var setMeasuredGeom = menuGeomState[1];
+    var liveGeom = measureMainModelMenuGeometry(triggerRef.current);
+    var menuGeom = liveGeom.found ? liveGeom : (measuredGeom && measuredGeom.found ? measuredGeom : DEFAULT_MAIN_MENU_GEOM);
+    var syncPanelGeometry = function () {
+      var g = measureMainModelMenuGeometry(triggerRef.current);
+      if (g.found && panelRef.current) applyExactPanelGeometry(panelRef.current, g);
+      if (g.found && (!measuredGeom || !measuredGeom.found || Math.abs(g.width - measuredGeom.width) > 0.5 || Math.abs(g.rowWidth - measuredGeom.rowWidth) > 0.5)) {
+        safeCall(function () { setMeasuredGeom(g); });
+      }
+    };
+    if (typeof ReactLib.useEffect === 'function') {
+      ReactLib.useEffect(function () {
+        var g = measureMainModelMenuGeometry(triggerRef.current);
+        if (g.found && panelRef.current) applyExactPanelGeometry(panelRef.current, g);
+        if (g.found && (!measuredGeom || !measuredGeom.found || Math.abs(g.width - measuredGeom.width) > 0.5 || Math.abs(g.rowWidth - measuredGeom.rowWidth) > 0.5)) {
+          safeCall(function () { setMeasuredGeom(g); });
+        }
+        var obs = null;
+        if (g.found && g.el && typeof ResizeObserver === 'function') {
+          safeCall(function () {
+            obs = new ResizeObserver(function () {
+              var next = measureMainModelMenuGeometry(triggerRef.current);
+              if (next.found && panelRef.current) applyExactPanelGeometry(panelRef.current, next);
+              if (next.found) safeCall(function () { setMeasuredGeom(next); });
+            });
+            obs.observe(g.el);
+          });
+        }
+        return function () {
+          if (obs && typeof obs.disconnect === 'function') safeCall(function () { obs.disconnect(); });
+        };
+      }, []);
+    }
 
     var settingsStore = safeCall(function () { return ReactLib.useContext(D.Pl); }, null);
     var orchState = (stateCache && stateCache.orchestrator) || {};
@@ -1691,9 +2112,12 @@ function AgavaRoleModelItem(props) {
 
     var pairText = (orchLabel || '') + ' / ' + (execLabel || tr('Auto', 'Авто'));
     var triggerRow = ReactLib.createElement(D.$M, {
+      ref: triggerRef,
       selected: Boolean(isOrchModeActive),
       'data-testid': 'model-selector-orchestrator',
       'data-model-label': 'Orchestrator',
+      onPointerEnter: syncPanelGeometry,
+      onFocus: syncPanelGeometry,
       onDesktopClick: function () { activateOrchestratorMode(ctx, settingsStore, true); }
     },
       iconEl,
@@ -1707,7 +2131,29 @@ function AgavaRoleModelItem(props) {
     );
 
     var role = activeTab === 'executor' ? 'executor' : 'orchestrator';
-    var lists = buildRoleModelGroups(role, modelOptions, stateCache || { customModels: [], orchestrator: {} }, groupedModels);
+    var stateForGroups = stateCache || { customModels: [], orchestrator: {} };
+    var orchLists = buildRoleModelGroups('orchestrator', modelOptions, stateForGroups, groupedModels);
+    var execLists = buildRoleModelGroups('executor', modelOptions, stateForGroups, groupedModels);
+    var lists = role === 'executor' ? execLists : orchLists;
+
+    function computeRoleListHeightPx(grps) {
+      // Calibrated to compact 3.0.0 geometry: heading=20px (pt-0.5/pb-0.5, 11px), row=28px (py-1, 14px/20px),
+      // divider margin-box=7px (my-1 + 1px line with 1px flex gap), plus 3px subpixel/border headroom.
+      var sections = [grps && grps.stock, grps && grps.custom, grps && grps.web];
+      var childCount = 0;
+      var h = 0;
+      for (var si = 0; si < sections.length; si++) {
+        var sec = Array.isArray(sections[si]) ? sections[si] : [];
+        if (sec.length === 0) continue;
+        if (childCount > 0) { h += 7; childCount += 1; }
+        h += 20; childCount += 1;
+        h += sec.length * 28; childCount += sec.length;
+      }
+      if (childCount === 0) { h += 26; childCount = 1; }
+      if (childCount > 1) h += (childCount - 1) * 1;
+      return h + 3;
+    }
+    var fixedListHeightPx = Math.max(computeRoleListHeightPx(orchLists), computeRoleListHeightPx(execLists));
 
     function makeHeaderButton(tabId, title, subtitle, testId) {
       var isActive = activeTab === tabId;
@@ -1722,8 +2168,8 @@ function AgavaRoleModelItem(props) {
           ? 'flex flex-col items-start justify-center text-left px-2 py-1.5 rounded-lg bg-secondary text-foreground border border-border cursor-pointer min-w-0'
           : 'flex flex-col items-start justify-center text-left px-2 py-1.5 rounded-lg bg-transparent text-muted-foreground hover:bg-secondary border border-transparent cursor-pointer min-w-0',
         style: isActive
-          ? { backgroundColor: THEME_ACCENT_BG, color: 'var(--foreground, #f4f4f6)', borderColor: THEME_ACCENT_BORDER, flexShrink: 0 }
-          : { backgroundColor: 'transparent', flexShrink: 0 },
+          ? { backgroundColor: THEME_ACCENT_BG, color: 'var(--foreground, #f4f4f6)', borderColor: THEME_ACCENT_BORDER, flexShrink: 0, padding: '4px 6px', gap: '0px', lineHeight: '14px', height: '38px', minWidth: 0, overflow: 'hidden', boxSizing: 'border-box' }
+          : { backgroundColor: 'transparent', flexShrink: 0, padding: '4px 6px', gap: '0px', lineHeight: '14px', height: '38px', minWidth: 0, overflow: 'hidden', boxSizing: 'border-box' },
         onPointerDown: stopMenuClose,
         onSelect: stopMenuClose,
         onClick: function (e) {
@@ -1738,10 +2184,7 @@ function AgavaRoleModelItem(props) {
 
     var listNodes = [];
     if (lists.stock.length > 0) {
-      listNodes.push(ReactLib.createElement('div', {
-        key: 'agava-stock-heading',
-        className: 'px-2 pt-0.5 pb-0.5 text-[11px] font-medium text-muted-foreground select-none shrink-0'
-      }, tr('Stock', 'Стоковые')));
+      listNodes.push(renderUnifiedSectionHeading(ReactLib, 'agava-stock-heading', 'agava-orch-stock-heading', tr('Stock', 'Стоковые')));
       for (var i = 0; i < lists.stock.length; i++) {
         var it = lists.stock[i];
         listNodes.push(ReactLib.createElement(AgavaRoleModelItem, {
@@ -1760,12 +2203,9 @@ function AgavaRoleModelItem(props) {
 
     if (lists.custom.length > 0) {
       if (lists.stock.length > 0) {
-        listNodes.push(ReactLib.createElement(D.WM, { key: 'agava-custom-sep', className: 'shrink-0 my-1' }));
+        listNodes.push(ReactLib.createElement(D.WM, { key: 'agava-custom-sep', className: 'shrink-0 my-1', style: { margin: '3px 0', height: '1px', borderWidth: 0, boxSizing: 'border-box' } }));
       }
-      listNodes.push(ReactLib.createElement('div', {
-        key: 'agava-custom-heading',
-        className: 'px-2 pt-0.5 pb-0.5 text-[11px] font-medium text-muted-foreground select-none shrink-0'
-      }, tr('Custom API', 'Свои API')));
+      listNodes.push(renderUnifiedSectionHeading(ReactLib, 'agava-custom-heading', 'agava-orch-custom-heading', tr('Custom API', 'Свои API')));
       for (var c = 0; c < lists.custom.length; c++) {
         var cit = lists.custom[c];
         listNodes.push(ReactLib.createElement(AgavaRoleModelItem, {
@@ -1782,18 +2222,51 @@ function AgavaRoleModelItem(props) {
       }
     }
 
-    if (lists.stock.length === 0 && lists.custom.length === 0) {
+    if (lists.web.length > 0) {
+      if (lists.stock.length > 0 || lists.custom.length > 0) {
+        listNodes.push(ReactLib.createElement(D.WM, { key: 'agava-web-sep', className: 'shrink-0 my-1', style: { margin: '3px 0', height: '1px', borderWidth: 0, boxSizing: 'border-box' } }));
+      }
+      listNodes.push(renderUnifiedSectionHeading(ReactLib, 'agava-web-heading', 'agava-orch-web-heading', tr('Google Web', 'Google Web')));
+      for (var w = 0; w < lists.web.length; w++) {
+        var wit = lists.web[w];
+        listNodes.push(ReactLib.createElement(AgavaRoleModelItem, {
+          key: 'web-item-' + wit.key,
+          item: wit,
+          role: role,
+          modelOptions: modelOptions,
+          ctx: ctx,
+          settingsStore: settingsStore,
+          onPick: function (r, o, cm, eff) {
+            handlePickRole(r, o, cm, eff, ctx, settingsStore);
+          }
+        }));
+      }
+    }
+
+    if (lists.stock.length === 0 && lists.custom.length === 0 && lists.web.length === 0) {
       listNodes.push(ReactLib.createElement('div', {
         key: 'agava-role-empty',
-        className: 'px-2 py-2 text-xs text-muted-foreground'
+        className: 'px-2 text-xs text-muted-foreground',
+        style: { height: '26px', lineHeight: '26px' }
       }, tr('No models available for this role', 'Нет доступных моделей для этой роли')));
     }
 
     var scrollList = ReactLib.createElement('div', {
       key: 'agava-role-scroll-list',
       'data-testid': 'agava-role-scroll-list',
-      className: 'overflow-y-auto overflow-x-hidden min-h-0 flex flex-col gap-0.5',
-      style: { height: 'auto', minHeight: 0, maxHeight: 'min(280px, calc(100dvh - 220px))', overflowX: 'hidden', overflowY: 'auto', flex: '0 1 auto' }
+      className: 'overflow-y-auto overflow-x-hidden min-h-0 flex flex-col',
+      style: {
+        height: 'min(' + fixedListHeightPx + 'px, 440px, calc(100dvh - 200px))',
+        minHeight: 0,
+        maxHeight: 'min(440px, calc(100dvh - 200px))',
+        width: '100%',
+        maxWidth: '100%',
+        boxSizing: 'border-box',
+        overflowX: 'hidden',
+        overflowY: 'auto',
+        gap: '1px',
+        flex: '0 1 auto'
+      }
     }, listNodes);
 
     function buildContextBar(ctxRole, rowKey) {
@@ -1828,12 +2301,12 @@ function AgavaRoleModelItem(props) {
             ? tr('Exceeds model limit (' + formatCtxShort(ctxMaxWin) + ')', 'Превышает лимит модели (' + formatCtxShort(ctxMaxWin) + ')')
             : tr('Context limit: ' + preset.label, 'Лимит контекста: ' + preset.label),
           'aria-pressed': activeChip ? 'true' : 'false',
-          className: 'px-1.5 py-0.5 rounded-md text-[10px] font-medium bg-secondary text-muted-foreground border border-border cursor-pointer leading-tight shrink-0',
+          className: 'px-1 py-0.5 rounded-md text-[10px] font-medium bg-secondary text-muted-foreground border border-border cursor-pointer leading-tight shrink-0',
           style: activeChip
-            ? { backgroundColor: THEME_ACCENT_BG_CHIP, color: 'var(--foreground, #f4f4f6)', borderColor: THEME_ACCENT_BORDER }
+            ? { backgroundColor: THEME_ACCENT_BG_CHIP, color: 'var(--foreground, #f4f4f6)', borderColor: THEME_ACCENT_BORDER, padding: '1px 4px', fontSize: '10px', lineHeight: '13px', boxSizing: 'border-box' }
             : (disabledChip
-              ? { opacity: 0.35, cursor: 'not-allowed', backgroundColor: 'transparent', borderColor: 'transparent' }
-              : { backgroundColor: 'rgba(255, 255, 255, 0.05)', color: 'var(--muted-foreground, #a1a1aa)', borderColor: 'rgba(255, 255, 255, 0.08)' }),
+              ? { opacity: 0.35, cursor: 'not-allowed', backgroundColor: 'transparent', borderColor: 'transparent', padding: '1px 4px', fontSize: '10px', lineHeight: '13px', boxSizing: 'border-box' }
+              : { backgroundColor: 'rgba(255, 255, 255, 0.05)', color: 'var(--muted-foreground, #a1a1aa)', borderColor: 'rgba(255, 255, 255, 0.08)', padding: '1px 4px', fontSize: '10px', lineHeight: '13px', boxSizing: 'border-box' }),
           onPointerDown: stopMenuClose,
           onSelect: stopMenuClose,
           onClick: function (e) {
@@ -1846,10 +2319,11 @@ function AgavaRoleModelItem(props) {
         key: rowKey,
         'data-testid': rowKey,
         'data-context-role': ctxRole,
-        className: 'flex flex-wrap items-center gap-1 px-1 py-0.5 shrink-0'
+        className: 'flex flex-wrap items-center gap-0.5 px-0.5 py-0.5 shrink-0',
+        style: { gap: '3px', padding: '2px 2px', maxWidth: '100%', boxSizing: 'border-box', overflow: 'hidden' }
       },
-        ReactLib.createElement('span', { className: 'text-[11px] text-muted-foreground shrink-0 whitespace-nowrap font-medium', style: { minWidth: '48px', marginRight: '2px' } }, tr('Window (', 'Окно (') + (ctxRole === 'orchestrator' ? 'O' : 'E') + ')'),
-        ReactLib.createElement('div', { className: 'flex flex-wrap items-center gap-1 min-w-0 flex-1' }, ctxChipNodes)
+        ReactLib.createElement('span', { className: 'text-[10.5px] text-muted-foreground shrink-0 whitespace-nowrap font-medium', style: { minWidth: '42px', marginRight: '2px', fontSize: '10.5px' } }, tr('Window (', 'Окно (') + (ctxRole === 'orchestrator' ? 'O' : 'E') + ')'),
+        ReactLib.createElement('div', { className: 'flex flex-wrap items-center min-w-0 flex-1', style: { gap: '3px', minWidth: 0, maxWidth: '100%' } }, ctxChipNodes)
       );
     }
 
@@ -1874,7 +2348,15 @@ function AgavaRoleModelItem(props) {
       contextBars
     ];
 
+    var panelW = menuGeom.width;
     var flyoutPanel = ReactLib.createElement(D.RM, {
+      ref: function (node) {
+        panelRef.current = node;
+        if (node) {
+          var g = measureMainModelMenuGeometry(triggerRef.current || node.parentElement);
+          if (g.found) applyExactPanelGeometry(node, g);
+        }
+      },
       side: 'right',
       align: 'start',
       alignOffset: -4,
@@ -1883,17 +2365,22 @@ function AgavaRoleModelItem(props) {
       sticky: 'always',
       collisionBoundary: 'viewport',
       style: {
-        width: '336px',
-        maxWidth: 'min(22rem, calc(100vw - 16px))',
+        width: panelW + 'px',
+        minWidth: panelW + 'px',
+        maxWidth: 'min(' + panelW + 'px, calc(100vw - 16px))',
         height: 'auto',
         minHeight: 0,
-        maxHeight: 'min(440px, var(--available-height, calc(100dvh - 24px)), calc(100dvh - 24px))',
+        maxHeight: 'min(640px, var(--available-height, calc(100dvh - 16px)), calc(100dvh - 16px))',
         overflow: 'hidden',
-        padding: '6px',
+        boxSizing: 'border-box',
+        paddingTop: '4px',
+        paddingBottom: '4px',
+        paddingLeft: menuGeom.padLeft + 'px',
+        paddingRight: menuGeom.padRight + 'px',
         backgroundColor: 'var(--card, #141418)',
         color: 'var(--foreground, #f4f4f6)'
       },
-      className: 'w-80 flex flex-col overflow-hidden rounded-xl',
+      className: 'flex flex-col overflow-hidden rounded-xl',
       'data-testid': 'agava-orchestrator-submenu',
       onSelect: stopMenuClose,
       onClick: function (e) { if (e && e.stopPropagation) e.stopPropagation(); }
@@ -1917,6 +2404,8 @@ function AgavaRoleModelItem(props) {
       out.push({ effort: eff, label: formatRoleEffortShort(eff) || EFFORT_DISPLAY[eff] || eff, opt: vOpt });
     }
     if (out.length >= 2) return out;
+    // Google Web models carry exact discovered efforts — if empty, never synthesize fake levels.
+    if (cm && cm.source === 'gemini-web') return [];
 
     // Fallback for running routers that still publish a single variant for a model whose
     // configured reasoningEffort (e.g. "max") implies selectable Low / High / Max levels.
@@ -2700,19 +3189,30 @@ function AgavaCustomModelMenuItem(props) {
     function pickCustom(targetOpt, effName) {
       if (effName) setLocalEffort(effName);
       var realOpt = resolveRealOption(targetOpt, effName);
-      if (realOpt) {
+      if (realOpt && realOpt._agavaSynthetic !== true) {
+        pendingCustomPick = null;
         safeCall(function () { syncHubMode(realOpt); });
+        if (typeof ctx.setSelectedModel === 'function') {
+          safeCall(function () { ctx.setSelectedModel(realOpt); });
+        }
+        return;
       }
-      if (typeof ctx.setSelectedModel === 'function' && realOpt) {
-        safeCall(function () { ctx.setSelectedModel(realOpt); });
-      }
+      requestPendingCustomPick(ctx, targetOpt, cm, effName);
     }
 
+    var isWebModel = cm.source === 'gemini-web';
     var iconId = resolveIconId(cm.icon, cm.model || cm.label, cm.label, cm.provider || cm.profileName);
-    var innerIcon = iconHovered ? renderGearSvg(14) : renderModelIcon(iconId, { size: 14, className: 'shrink-0' });
+    var innerIcon = (!isWebModel && iconHovered) ? renderGearSvg(14) : renderModelIcon(iconId, { size: 14, className: 'shrink-0' });
 
     var settingsTip = tr('Model settings', 'Настройки модели');
-    var iconBtn = ReactLib.createElement('button', {
+    var iconBtn = isWebModel
+      ? ReactLib.createElement('span', {
+          'data-icon': '',
+          'data-testid': 'agava-web-model-icon',
+          className: 'inline-flex shrink-0 items-center justify-center w-4 h-4',
+          style: { width: '14px', height: '14px', flex: '0 0 auto', pointerEvents: 'none' }
+        }, innerIcon)
+      : (ReactLib.createElement('button', {
       ref: iconRef,
       type: 'button',
       'data-testid': 'agava-model-icon-settings-btn',
@@ -2747,16 +3247,26 @@ function AgavaCustomModelMenuItem(props) {
           setLocalSettings({ cm: cm, pos: flyPos });
         }
       }
-    }, innerIcon);
+    }, innerIcon));
 
-    var labelText = customDisplayLabelWithProvider(cm, (effOpt && effOpt.label) || opt.label || cm.label);
+
+    var labelParts = formatCustomDisplayParts(cm, (effOpt && effOpt.label) || opt.label || cm.label, stateCache);
+    var labelText = labelParts.fullText;
     var nameSpan = ReactLib.createElement('span', {
       'data-testid': 'agava-custom-model-select',
       'data-model-label': labelText,
-      className: 'min-w-0 overflow-x-clip text-ellipsis whitespace-nowrap text-sm text-left'
-    }, labelText);
+      className: 'min-w-0 overflow-x-clip text-ellipsis whitespace-nowrap text-sm text-left',
+      style: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }
+    }, labelParts.name);
+    var collisionBadge = labelParts.badge
+      ? ReactLib.createElement('span', {
+          'data-testid': 'agava-provider-collision-badge',
+          className: 'text-xs opacity-70 whitespace-nowrap shrink-0',
+          style: { flex: '0 0 auto', fontSize: '10.5px', opacity: 0.65, padding: '0 4px', borderRadius: '4px', backgroundColor: 'rgba(255,255,255,0.06)' }
+        }, labelParts.badge)
+      : null;
     var effortSpan = currentEffortText
-      ? ReactLib.createElement('span', { className: NATIVE_EFFORT_TEXT }, currentEffortText)
+      ? ReactLib.createElement('span', { className: NATIVE_EFFORT_TEXT, style: { flex: '0 0 auto', flexShrink: 0, whiteSpace: 'nowrap', marginLeft: '6px' } }, currentEffortText)
       : null;
 
     var rowNode = null;
@@ -2767,7 +3277,7 @@ function AgavaCustomModelMenuItem(props) {
         'data-model-label': labelText,
         'data-model-base': labelText,
         onDesktopClick: function () { pickCustom(effOpt, curEff); }
-      }, iconBtn, nameSpan, effortSpan);
+      }, iconBtn, nameSpan, collisionBadge, effortSpan);
 
       var items = effVariants.map(function (v) {
         var isAct = normalizeEffort(v.effort) === normalizeEffort(curEff) && (isSelected || Boolean(localEffort));
@@ -2804,10 +3314,10 @@ function AgavaCustomModelMenuItem(props) {
         icon: iconBtn,
         className: 'gap-1.5',
         onClick: function () { pickCustom(effOpt, curEff); }
-      }, nameSpan, effortSpan);
+      }, nameSpan, collisionBadge, effortSpan);
     }
 
-    if (localSettings && localSettings.cm) {
+    if (!isWebModel && localSettings && localSettings.cm) {
       return ReactLib.createElement(ReactLib.Fragment, null,
         rowNode,
         ReactLib.createElement(AgavaModelSettingsFlyout, {
@@ -2890,21 +3400,22 @@ function AgavaCustomModelMenuItem(props) {
     var openSettings = settingsState[0];
     var setOpenSettings = settingsState[1];
 
+    // Build stock report from UNFILTERED ctx.modelOptions / lastRawModelOptions (NOT prepareModelSorts-filtered q!)
+    // so hiding a stock model from "In menu" never removes it from the router's nativeCatalogModels.
     var rawStockForReport = [];
     var seenStockReportIds = new Set();
-    for (var rg = 0; rg < q.length; rg++) {
-      var rGroup = q[rg];
-      if (!rGroup || !Array.isArray(rGroup.options)) continue;
-      for (var ro = 0; ro < rGroup.options.length; ro++) {
-        var rOpt = rGroup.options[ro];
-        if (!rOpt || rOpt.disabled || !rOpt.modelId) continue;
-        if (isOrchestratorRow(rOpt) || isCustomOption(rOpt, stateCache)) continue;
-        if (typeof rOpt.modelId === 'string' && rOpt.modelId.indexOf('bridge-') === 0) continue;
-        var rBase = stripNativeEffort(rOpt.modelId) || rOpt.modelId;
-        if (seenStockReportIds.has(rBase)) continue;
-        seenStockReportIds.add(rBase);
-        rawStockForReport.push({ id: rBase, label: stripBaseLabel(rOpt.label) || formatModelDisplayName(rBase) || rBase });
-      }
+    var unfilteredSource = (Array.isArray(ctx.modelOptions) && ctx.modelOptions.length)
+      ? ctx.modelOptions
+      : (Array.isArray(lastRawModelOptions) ? lastRawModelOptions : []);
+    for (var ro = 0; ro < unfilteredSource.length; ro++) {
+      var rOpt = unfilteredSource[ro];
+      if (!rOpt || rOpt.disabled || !rOpt.modelId || rOpt._agavaSynthetic || rOpt._agavaSyntheticStock) continue;
+      if (isOrchestratorRow(rOpt) || isCustomOption(rOpt, stateCache)) continue;
+      if (typeof rOpt.modelId === 'string' && rOpt.modelId.indexOf('bridge-') === 0) continue;
+      var rBase = stripNativeEffort(rOpt.modelId) || rOpt.modelId;
+      if (seenStockReportIds.has(rBase)) continue;
+      seenStockReportIds.add(rBase);
+      rawStockForReport.push({ id: rBase, label: stripBaseLabel(rOpt.label) || formatModelDisplayName(rBase) || rBase });
     }
     if (typeof ReactLib.useEffect === 'function') {
       var reportKey = rawStockForReport.map(function (it) { return it.id; }).join('|');
@@ -2937,8 +3448,9 @@ function AgavaCustomModelMenuItem(props) {
       }
     }
 
-    // 2. Custom API section via native RBd -> native QBd (effort group submenu works via buildEffortIndex)
+    // 2. Custom API + Google Web sections (kept separate so Google Web renders under its own Google Web heading)
     var customSelectorOpts = [];
+    var webSelectorOpts = [];
     var seenCustomSlugs = new Set();
     for (var c = 0; c < customModels.length; c++) {
       var cm = customModels[c];
@@ -2955,30 +3467,77 @@ function AgavaCustomModelMenuItem(props) {
         }
       }
       if (!cOpt) cOpt = findBestOptionForCustom(cm, modelOptions, stateCache);
-      if (cOpt && !cOpt.disabled) customSelectorOpts.push({ opt: cOpt, cm: cm });
+      if (cm.source === 'gemini-web') {
+        if (!cOpt || cOpt.disabled) cOpt = enrichModelOptions([]).find(function (o) { return matchCustomModel(o, [cm]); }) || { modelId: customSlugOf(cm), label: cm.label, _agavaSynthetic: true };
+        if (cOpt && !cOpt.disabled) webSelectorOpts.push({ opt: cOpt, cm: cm });
+      } else if (cOpt && !cOpt.disabled) {
+        customSelectorOpts.push({ opt: cOpt, cm: cm });
+      }
+    }
+
+    if (typeof ReactLib.useEffect === 'function') {
+      var realKey = modelOptions.filter(function (o) { return o && !o._agavaSynthetic; }).map(function (o) { return String(o.modelId || o.value || ''); }).join('|');
+      ReactLib.useEffect(function () {
+        if (pendingCustomPick) flushPendingCustomPick(modelOptions);
+      }, [realKey]);
     }
 
     if (customSelectorOpts.length > 0) {
-      nodes.push(ReactLib.createElement(D.WM, { key: 'agava-custom-divider', className: 'my-1.5 !mx-0 shrink-0' }));
       nodes.push(ReactLib.createElement('div', {
-        key: 'agava-custom-label',
-        className: 'px-2 pt-0.5 pb-1 text-xs text-muted-foreground select-none'
-      }, tr('Custom API', 'Свои API')));
-      nodes.push(ReactLib.createElement('div', { key: 'agava-custom-list', className: 'flex flex-col gap-px' },
-        customSelectorOpts.map(function (entry, idx) {
-          return ReactLib.createElement(AgavaCustomModelMenuItem, {
-            key: 'agava-custom-row-' + (customSlugOf(entry.cm) || idx),
-            opt: entry.opt,
-            cm: entry.cm,
-            modelOptions: modelOptions,
-            selectedModel: selectedModel,
-            onOpenSettings: function (cmArg, posArg) {
-              setOpenSettings(function (prev) {
-                return prev && prev.cm && prev.cm.id === cmArg.id ? null : { cm: cmArg, pos: posArg };
-              });
-            }
-          });
-        })
+        key: 'agava-custom-api-section',
+        'data-testid': 'agava-custom-api-section',
+        className: 'flex flex-col',
+        style: { display: 'flex', flexDirection: 'column', flexShrink: 0, gap: '0px' }
+      },
+        ReactLib.createElement(D.WM, { key: 'agava-custom-divider', className: 'my-1.5 !mx-0 shrink-0' }),
+        renderUnifiedSectionHeading(ReactLib, 'agava-custom-label', 'agava-custom-section-heading', tr('Custom API', 'Свои API')),
+        ReactLib.createElement('div', {
+          key: 'agava-custom-list',
+          className: 'flex flex-col',
+          style: { display: 'flex', flexDirection: 'column', gap: '1px', marginTop: '2px' }
+        },
+          customSelectorOpts.map(function (entry, idx) {
+            return ReactLib.createElement(AgavaCustomModelMenuItem, {
+              key: 'agava-custom-row-' + (customSlugOf(entry.cm) || idx),
+              opt: entry.opt,
+              cm: entry.cm,
+              modelOptions: modelOptions,
+              selectedModel: selectedModel,
+              onOpenSettings: function (cmArg, posArg) {
+                setOpenSettings(function (prev) {
+                  return prev && prev.cm && prev.cm.id === cmArg.id ? null : { cm: cmArg, pos: posArg };
+                });
+              }
+            });
+          })
+        )
+      ));
+    }
+
+    if (webSelectorOpts.length > 0) {
+      nodes.push(ReactLib.createElement('div', {
+        key: 'agava-google-web-section',
+        'data-testid': 'agava-google-web-section',
+        className: 'flex flex-col',
+        style: { display: 'flex', flexDirection: 'column', flexShrink: 0, gap: '0px' }
+      },
+        ReactLib.createElement(D.WM, { key: 'agava-web-divider', className: 'my-1.5 !mx-0 shrink-0' }),
+        renderUnifiedSectionHeading(ReactLib, 'agava-web-label', 'agava-web-section-heading', tr('Google Web', 'Google Web')),
+        ReactLib.createElement('div', {
+          key: 'agava-web-list',
+          className: 'flex flex-col',
+          style: { display: 'flex', flexDirection: 'column', gap: '1px', marginTop: '2px' }
+        },
+          webSelectorOpts.map(function (entry, idx) {
+            return ReactLib.createElement(AgavaCustomModelMenuItem, {
+              key: 'agava-web-row-' + (customSlugOf(entry.cm) || idx),
+              opt: entry.opt,
+              cm: entry.cm,
+              modelOptions: modelOptions,
+              selectedModel: selectedModel
+            });
+          })
+        )
       ));
     }
 
@@ -3002,6 +3561,51 @@ function AgavaCustomModelMenuItem(props) {
     }
 
     return ReactLib.createElement('div', { 'data-agava-native-menu-root': '1', className: 'contents' }, nodes);
+  }
+
+  function resolveTriggerDisplay(info) {
+    ensureStarted();
+    if (!info || typeof info !== 'object') return info;
+    var st = stateCache;
+    if (!st) return info;
+    if (info.isOrchestrator && st.orchestrator) {
+      var orch = st.orchestrator;
+      var orchId = String(orch.orchestratorModelId || 'gemini-4-neon').replace(/^models\//, '');
+      var orchEff = normalizeEffort(orch.orchestratorEffort || '');
+      var cms = Array.isArray(st.customModels) ? st.customModels : [];
+      var matchedCm = null;
+      for (var i = 0; i < cms.length; i++) {
+        var cm = cms[i];
+        if (!cm) continue;
+        var slug = customSlugOf(cm);
+        if (orchId === cm.id || orchId === slug || (slug && orchId.indexOf(slug + '-') === 0)) {
+          matchedCm = cm;
+          break;
+        }
+      }
+      if (matchedCm) {
+        var cmName = customDisplayLabelWithProvider(matchedCm, matchedCm.label, st);
+        var effText = orchEff ? effortLabelText(orchEff) : '';
+        var pLbl = effText ? (cmName + ' ' + effText) : cmName;
+        return Object.assign({}, info, { label: 'Orchestrator', plannerLabel: pLbl });
+      }
+      if (orch.orchestratorModelId) {
+        var stockLbl = resolveRawModelLabel(orchId, lastRawModelOptions, cms);
+        var niceName = formatModelDisplayName(stockLbl || orchId) || stockLbl || orchId;
+        var sEffText = orchEff ? effortLabelText(orchEff) : '';
+        var stockPlanner = sEffText ? (niceName + ' ' + sEffText) : niceName;
+        return Object.assign({}, info, { label: 'Orchestrator', plannerLabel: stockPlanner });
+      }
+      return info;
+    }
+    if (info.selectedModel) {
+      var mHit = matchCustomModel(info.selectedModel, st.customModels);
+      if (mHit && mHit.cm) {
+        var directName = customDisplayLabelWithProvider(mHit.cm, info.label, st);
+        return Object.assign({}, info, { label: directName });
+      }
+    }
+    return info;
   }
 
   var AgavaHub = {
@@ -3062,6 +3666,9 @@ function AgavaCustomModelMenuItem(props) {
     subscribe: subscribe,
     getSnapshot: getSnapshot,
     formatModelDisplayName: formatModelDisplayName,
+    formatCustomDisplayName: customDisplayLabelWithProvider,
+    formatCustomDisplayParts: formatCustomDisplayParts,
+    resolveTriggerDisplay: resolveTriggerDisplay,
     isOrchestratorRow: isOrchestratorRow,
     resolveModelLabel: resolveModelLabel,
     stripNativeEffort: stripNativeEffort,

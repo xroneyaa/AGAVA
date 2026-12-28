@@ -36,6 +36,128 @@
     <div id="notice" role="status" aria-live="polite" hidden></div>
     <section id="providers-page" aria-labelledby="providers-title">
       <header><div><h1 id="providers-title" data-i18n="providersTitle">Your APIs. One model picker.</h1><p data-i18n="providersIntro">Manage hosted and local models alongside your Google models.</p></div><button id="add-profile" class="primary" data-i18n="addProvider">Add provider</button></header>
+      <div class="panel gweb-panel" id="google-web-panel" data-testid="google-web-section">
+        <div class="section-heading">
+          <div>
+            <h2 data-i18n="gwebTitle">Google Web</h2>
+            <p class="small muted" data-i18n="gwebHint">Requires any Chromium-based browser (Chrome, Edge, Brave, Vivaldi, Opera, Yandex Browser, Chromium, etc. — Firefox is not supported because Chrome DevTools Protocol is used) and a one-time Google sign-in.</p>
+          </div>
+          <label class="provider-toggle" title="Google Web"><input id="gweb-enabled" class="provider-toggle-input" type="checkbox" data-i18n-aria="gwebToggleAria"><span class="toggle-track" aria-hidden="true"></span></label>
+        </div>
+        <div id="gweb-body" class="gweb-body">
+          <div class="gweb-browser-row">
+            <label class="grow"><span data-i18n="gwebBrowserPathLabel">Chromium browser executable (.exe)</span><input id="gweb-chrome-path" type="text" spellcheck="false" data-i18n-placeholder="gwebBrowserPathPlaceholder" placeholder="Auto-detect installed Chromium browser"></label>
+            <button id="gweb-scan" type="button" class="align-end" data-i18n="gwebScanBrowsers">Scan browsers</button>
+            <button id="gweb-browse" type="button" class="align-end" data-i18n="gwebBrowse">Browse…</button>
+            <label class="gweb-port-field"><span data-i18n="gwebCdpPort">CDP Port</span><input id="gweb-cdp-port" type="number" min="1024" max="65535" value="9333"></label>
+          </div>
+          <div id="gweb-detected-list" class="gweb-pills" hidden></div>
+          <div id="gweb-browser-warning" class="warning-strip" hidden role="alert"></div>
+          <div class="gweb-safety-box" id="gweb-safety-box">
+            <div id="gweb-safety-banner" class="gweb-safety-banner" role="alert" hidden>
+              <div id="gweb-safety-banner-text" class="gweb-safety-banner-text"></div>
+              <div class="button-row gweb-safety-banner-actions">
+                <button id="gweb-safety-open-browser" type="button" class="small" data-i18n="gwebSafetyOpenBrowser">Open browser to check</button>
+                <button id="gweb-safety-reset-breaker" type="button" class="small primary" data-i18n="gwebSafetyResume">Resume / Reset pause</button>
+              </div>
+            </div>
+            <div id="gweb-safety-profiles" class="gweb-safety-profiles-box">
+              <div class="small muted gweb-safety-section-title" data-i18n="gwebSafetyProfileTitle">Anti-bot pacing profile</div>
+              <div class="gweb-pills gweb-safety-pills" role="group" aria-label="Safety profile">
+                <button type="button" class="gweb-pill-btn" data-safety-profile="fast" aria-pressed="false" data-i18n="gwebSafetyProfileFast">Fast</button>
+                <button type="button" class="gweb-pill-btn" data-safety-profile="balanced" aria-pressed="true" data-i18n="gwebSafetyProfileBalanced">Balanced</button>
+                <button type="button" class="gweb-pill-btn" data-safety-profile="conservative" aria-pressed="false" data-i18n="gwebSafetyProfileConservative">Conservative</button>
+                <button type="button" class="gweb-pill-btn" data-safety-profile="custom" aria-pressed="false" data-i18n="gwebSafetyProfileCustom">Custom</button>
+              </div>
+              <p class="small muted gweb-safety-disclaimer" data-i18n="gwebSafetyDisclaimer">Pacing reduces anti-bot triggers, but cannot guarantee 100% protection against Google's anti-abuse systems. Avoid using your main personal Google account.</p>
+            </div>
+            <div id="gweb-safety-counters" class="gweb-safety-counters">
+              <span id="gweb-safety-counters-text" class="small">15m: 0/15 · 1h: 0/45 · 24h: 0/150</span>
+              <span id="gweb-safety-soft-backoff" class="gweb-soft-backoff small" hidden data-i18n="gwebSafetySoftBackoff">Soft backoff active</span>
+              <button id="gweb-safety-reset-counters" type="button" class="small gweb-safety-reset-counters-btn" data-i18n="gwebSafetyResetCounters">Reset counters</button>
+            </div>
+            <details id="gweb-safety-drawer" class="gweb-safety-drawer">
+              <summary data-i18n="gwebSafetyCustomTitle">Custom pacing parameters</summary>
+              <div class="gweb-safety-drawer-body">
+                <div class="gweb-safety-field-group">
+                  <span class="small gweb-safety-label" data-i18n="gwebSafetyCooldownRange">Inter-request cooldown (sec, min–max)</span>
+                  <div class="gweb-safety-pair">
+                    <input id="gweb-safety-cd-min" type="number" min="0" max="3600" step="0.5" value="2.5" aria-label="Cooldown min (s)">
+                    <input id="gweb-safety-cd-max" type="number" min="0" max="3600" step="0.5" value="6" aria-label="Cooldown max (s)">
+                  </div>
+                </div>
+                <div class="gweb-safety-field-group">
+                  <span class="small gweb-safety-label" data-i18n="gwebSafetyBurstRange">Burst cooldown range (sec, min–max)</span>
+                  <div class="gweb-safety-pair">
+                    <input id="gweb-safety-burst-min" type="number" min="0" max="3600" step="0.5" value="5" aria-label="Burst cooldown min (s)">
+                    <input id="gweb-safety-burst-max" type="number" min="0" max="3600" step="0.5" value="10" aria-label="Burst cooldown max (s)">
+                  </div>
+                </div>
+                <div class="gweb-safety-field-group">
+                  <span class="small gweb-safety-label" data-i18n="gwebSafetyPreSendRange">Pre-send pause (ms, min–max)</span>
+                  <div class="gweb-safety-pair">
+                    <input id="gweb-safety-presend-min" type="number" min="0" max="60000" step="50" value="800" aria-label="Pre-send min (ms)">
+                    <input id="gweb-safety-presend-max" type="number" min="0" max="60000" step="50" value="2200" aria-label="Pre-send max (ms)">
+                  </div>
+                </div>
+                <div class="gweb-safety-field-group gweb-safety-toggle-group">
+                  <label class="checkbox gweb-safety-check"><input id="gweb-safety-reading" type="checkbox"><span data-i18n="gwebSafetyReadingToggle">Reading delay</span></label>
+                  <div class="gweb-safety-pair">
+                    <input id="gweb-safety-reading-min" type="number" min="0" max="600" step="0.5" value="3" aria-label="Reading delay min (s)">
+                    <input id="gweb-safety-reading-max" type="number" min="0" max="600" step="0.5" value="12" aria-label="Reading delay max (s)">
+                  </div>
+                </div>
+                <div class="gweb-safety-field-group gweb-safety-toggle-group gweb-safety-mb">
+                  <label class="checkbox gweb-safety-check"><input id="gweb-safety-microbreak" type="checkbox"><span data-i18n="gwebSafetyMicroBreakToggle">Micro-breaks (every N msgs · duration sec)</span></label>
+                  <div class="gweb-safety-mb-inputs">
+                    <div class="gweb-safety-pair">
+                      <input id="gweb-safety-mb-every-min" type="number" min="1" max="1000" step="1" value="8" aria-label="Micro-break every min messages">
+                      <input id="gweb-safety-mb-every-max" type="number" min="1" max="1000" step="1" value="12" aria-label="Micro-break every max messages">
+                    </div>
+                    <div class="gweb-safety-pair">
+                      <input id="gweb-safety-mb-min" type="number" min="0" max="3600" step="1" value="30" aria-label="Micro-break duration min (s)">
+                      <input id="gweb-safety-mb-max" type="number" min="0" max="3600" step="1" value="75" aria-label="Micro-break duration max (s)">
+                    </div>
+                  </div>
+                </div>
+                <div class="gweb-safety-field-group gweb-safety-toggle-group">
+                  <label class="checkbox gweb-safety-check"><input id="gweb-safety-caps" type="checkbox"><span data-i18n="gwebSafetyCapsToggle">Sliding-window caps (15m / 1h / 24h)</span></label>
+                  <div class="gweb-safety-caps-inputs">
+                    <input id="gweb-safety-cap-15m" type="number" min="0" max="100000" step="1" value="15" aria-label="Max sends per 15 minutes">
+                    <input id="gweb-safety-cap-1h" type="number" min="0" max="100000" step="1" value="45" aria-label="Max sends per hour">
+                    <input id="gweb-safety-cap-24h" type="number" min="0" max="1000000" step="1" value="150" aria-label="Max sends per 24 hours">
+                  </div>
+                </div>
+                <div class="gweb-safety-field-group gweb-safety-toggle-group">
+                  <label class="checkbox gweb-safety-check"><input id="gweb-safety-short-typing" type="checkbox"><span data-i18n="gwebSafetyShortTypingToggle">Human typing for short prompts (chars threshold)</span></label>
+                  <input id="gweb-safety-short-chars" type="number" min="0" max="100000" step="10" value="220" aria-label="Short prompt threshold characters">
+                </div>
+                <div class="gweb-safety-field-group">
+                  <label class="checkbox gweb-safety-check"><input id="gweb-safety-breaker" type="checkbox" checked><span data-i18n="gwebSafetyBreakerToggle">Pause on anti-bot / captcha / rate-limit signals (circuit breaker)</span></label>
+                </div>
+              </div>
+            </details>
+          </div>
+          <div class="route-line gweb-status-row">
+            <span class="small muted" data-i18n="gwebStatusLabel">Status</span>
+            <code id="gweb-status-bar" data-testid="gweb-status-bar">—</code>
+            <span id="gweb-quota-badge" class="small muted" hidden></span>
+          </div>
+          <div class="button-row gweb-actions">
+            <button id="gweb-show" type="button" class="primary small" data-i18n="gwebShowBrowser">Sign in / Show browser</button>
+            <button id="gweb-hide" type="button" class="small" data-i18n="gwebHideBrowser">Hide</button>
+            <button id="gweb-stop" type="button" class="small danger" data-i18n="gwebStopBrowser">Stop</button>
+            <button id="gweb-check" type="button" class="small" data-i18n="gwebCheckStatus">Check status</button>
+            <button id="gweb-sync-models" type="button" class="small" data-i18n="gwebSyncModels">Sync models</button>
+          </div>
+          <div class="gweb-models-section">
+            <div class="gweb-models-head"><span class="small muted" data-i18n="gwebModelsTitle">Available models (from Gemini Web)</span><span id="gweb-models-synced" class="small muted"></span></div>
+            <div id="gweb-sync-error" class="small error-text gweb-sync-error" data-testid="gweb-sync-error" role="alert" hidden></div>
+            <div id="gweb-models-list" class="gweb-models-list" data-testid="gweb-models-list"></div>
+          </div>
+        </div>
+      </div>
+      <div class="gweb-divider" role="separator"></div>
       <div class="toolbar">
         <label class="search"><span data-i18n="search">Search providers and models</span><input id="profile-search" type="search" data-i18n-placeholder="searchPlaceholder" placeholder="Name, model ID, or base URL"></label>
         <div class="button-row"><button id="import-profiles" data-i18n="import">Import…</button><button id="export-profiles" data-i18n="export">Export…</button></div>
@@ -218,6 +340,8 @@
         <label class="checkbox toggle-row"><input id="ui-hide-upgrade-banner" type="checkbox"><span class="toggle-track" aria-hidden="true"></span><span><strong data-i18n="hideUpgradeBannerLabel">Hide AI Ultra/Pro block</strong><small data-i18n="hideUpgradeBannerHelp">Removes the Google AI Pro plan block and Upgrade to AI Ultra button from the Model menu.</small></span></label>
         <label class="checkbox toggle-row spaced"><input id="ui-hide-claude-quota" type="checkbox"><span class="toggle-track" aria-hidden="true"></span><span><strong data-i18n="hideClaudeQuotaLabel">Hide Claude &amp; GPT limits</strong><small data-i18n="hideClaudeQuotaHelp">Hides the Claude and GPT models quota section from Usage and View Usage while keeping Gemini limits visible.</small></span></label>
         <label class="checkbox toggle-row spaced"><input id="ui-show-chat-google-limits" type="checkbox" checked><span class="toggle-track" aria-hidden="true"></span><span><strong data-i18n="showChatGoogleLimitsLabel">Show Google limits in chat</strong><small data-i18n="showChatGoogleLimitsHelp">Shows Google 5h and weekly quota spend per chat in Usage and View Usage. Turn off to hide the Google limits block completely.</small></span></label>
+        <label class="checkbox toggle-row spaced"><input id="ui-show-gemini-web-usage" type="checkbox" checked><span class="toggle-track" aria-hidden="true"></span><span><strong data-i18n="showGeminiWebUsageLabel">Show Google Web limits in Usage</strong><small data-i18n="showGeminiWebUsageHelp">Shows cached Google Web limits under Gemini Models in Usage. Updates only manually via the ↻ button (no background polling).</small></span></label>
+        <label class="checkbox toggle-row spaced"><input id="ui-show-provider-in-model-names" type="checkbox"><span class="toggle-track" aria-hidden="true"></span><span><strong data-i18n="showProviderInModelNamesLabel">Show provider in model names</strong><small data-i18n="showProviderInModelNamesHelp">Append provider name in parentheses to custom models in chat menus.</small></span></label>
       </div>
       <div class="panel">
         <div class="section-heading"><div><h2 data-i18n="visualHubTitle">Hub interface</h2><p class="small muted" data-i18n="visualHubHelp">Custom model menu, Orchestrator footer and context usage extensions inside Antigravity.</p></div></div>

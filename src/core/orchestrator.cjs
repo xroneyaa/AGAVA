@@ -253,6 +253,29 @@ const DEFAULT_EXECUTOR_PLACEHOLDERS = Object.freeze([
   'MODEL_PLACEHOLDER_M525', 'MODEL_PLACEHOLDER_M526', 'MODEL_PLACEHOLDER_M527', 'MODEL_PLACEHOLDER_M528',
 ]);
 
+const DEFAULT_PLANNER_FALLBACK_SLOTS = Object.freeze([
+  'gemini-4-neon', 'gemini-neon',
+  'MODEL_PLACEHOLDER_M531', 'MODEL_PLACEHOLDER_M532', 'MODEL_PLACEHOLDER_M533', 'MODEL_PLACEHOLDER_M534',
+]);
+
+function isDefaultPlannerFallbackSlot(requestedId, nativeModelSlots) {
+  if (!requestedId) return false;
+  const clean = String(requestedId).trim().replace(/^models\//, '');
+  if (!clean) return false;
+  const base = baseThinkingModelId(clean).toLowerCase();
+  if (base === 'gemini-4-neon' || base === 'gemini-neon') return true;
+  if (DEFAULT_PLANNER_FALLBACK_SLOTS.includes(clean)) return true;
+  if (nativeModelSlots && typeof nativeModelSlots.entries === 'function') {
+    for (const [key, slot] of nativeModelSlots.entries()) {
+      if (slot === clean) {
+        const keyBase = baseThinkingModelId(String(key).replace(/^models\//, '')).toLowerCase();
+        if (keyBase === 'gemini-4-neon' || keyBase === 'gemini-neon') return true;
+      }
+    }
+  }
+  return false;
+}
+
 function matchesModelReference(model, reference) {
   if (!model || typeof reference !== 'string' || !reference.trim()) return false;
   const ref = reference.trim().replace(/^models\//, '');
@@ -499,6 +522,8 @@ module.exports = {
   parseExecutorSlots,
   slotMatchesRequest,
   isOrchestratorModeSlot,
+  DEFAULT_PLANNER_FALLBACK_SLOTS,
+  isDefaultPlannerFallbackSlot,
   matchesModelReference,
   modelHasRoleFlag,
   validateOrchestratorSettings,

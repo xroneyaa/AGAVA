@@ -156,9 +156,14 @@
   function isCustomEntry(entry) {
     if (!entry || typeof entry !== 'object') return false;
     if (entry.targetType === 'custom-api') return true;
-    if (entry.targetType === 'native-google') return false;
+    if (entry.targetType === 'gemini-web' || entry.targetType === 'native-google') return false;
     const provider = String(entry.provider || '');
     return provider === 'Custom API';
+  }
+
+  function isGeminiWebEntry(entry) {
+    if (!entry || typeof entry !== 'object') return false;
+    return entry.targetType === 'gemini-web' || entry.provider === 'Google Web' || entry.providerName === 'Google Web';
   }
 
   function isRawWireId(value) {
@@ -422,20 +427,22 @@
           || cleanProviderName(lastEntry?.providerName, isCustomEntry(lastEntry) ? t('customApi') : t('nativeGoogle'));
         if (!lastEntry) {
           const cfgRaw = String(snapshot?.configuredOrchestrator || '');
-          providerText = providers.orchestrator || (cfgRaw.startsWith('bridge-') ? t('customApi') : t('nativeGoogle'));
+          providerText = providers.orchestrator || (cfgRaw.startsWith('gemini-web-') ? 'Google Web' : (cfgRaw.startsWith('bridge-') ? t('customApi') : t('nativeGoogle')));
         }
       } else if (roleKey === 'executor') {
         const fallbackName = cleanModelName(snapshot?.configuredExecutor, '') || t('notSelected');
         const baseName = cleanModelName(labels.executor, '') || cleanModelName(lastEntry?.displayName || lastEntry?.resolvedModel, fallbackName);
         effortText = efforts.executor || lastEntry?.effort || '';
         modelText = baseName ? `${baseName}${effortText ? ` · ${effortText}` : ''}` : t('notSelected');
-        const isCustom = lastEntry ? isCustomEntry(lastEntry) : String(snapshot?.configuredExecutor || '').startsWith('bridge-');
-        providerText = providers.executor || cleanProviderName(lastEntry?.providerName, isCustom ? t('customApi') : t('nativeGoogle'));
+        const cfgExecRaw = String(snapshot?.configuredExecutor || '');
+        const isCustom = lastEntry ? isCustomEntry(lastEntry) : cfgExecRaw.startsWith('bridge-');
+        const isWebExec = lastEntry ? isGeminiWebEntry(lastEntry) : cfgExecRaw.startsWith('gemini-web-');
+        providerText = providers.executor || cleanProviderName(lastEntry?.providerName, isWebExec ? 'Google Web' : (isCustom ? t('customApi') : t('nativeGoogle')));
       } else {
         if (lastEntry) {
-          const baseName = cleanModelName(lastEntry.displayName || lastEntry.resolvedModel, isCustomEntry(lastEntry) ? t('customApi') : t('nativeGoogle'));
+          const baseName = cleanModelName(lastEntry.displayName || lastEntry.resolvedModel, isGeminiWebEntry(lastEntry) ? 'Google Web' : (isCustomEntry(lastEntry) ? t('customApi') : t('nativeGoogle')));
           modelText = `${baseName}${lastEntry.effort ? ` · ${lastEntry.effort}` : ''}`;
-          providerText = cleanProviderName(lastEntry.providerName, isCustomEntry(lastEntry) ? t('customApi') : t('nativeGoogle'));
+          providerText = cleanProviderName(lastEntry.providerName, isGeminiWebEntry(lastEntry) ? 'Google Web' : (isCustomEntry(lastEntry) ? t('customApi') : t('nativeGoogle')));
         } else {
           modelText = t('notUsed');
           providerText = t('dash');
@@ -503,12 +510,13 @@
 
       const timeEl = make('span', 'rv-time', formatClock(entry?.ts));
       const roleEl = make('span', roleClass ? `rv-hop-role ${roleClass}` : 'rv-hop-role', `[${shortRole}]`);
-      const custom = isCustomEntry(entry);
-      const displayBase = cleanModelName(entry?.displayName || entry?.resolvedModel, custom ? translate(lang, 'customApi') : translate(lang, 'nativeGoogle'));
+      const custom = isCustomEntry(entry) || isGeminiWebEntry(entry);
+      const webTag = isGeminiWebEntry(entry);
+      const displayBase = cleanModelName(entry?.displayName || entry?.resolvedModel, webTag ? 'Google Web' : (custom ? translate(lang, 'customApi') : translate(lang, 'nativeGoogle')));
       const modelText = `${displayBase}${entry?.effort ? ` · ${entry.effort}` : ''}`;
       const modelEl = make('span', 'rv-model', modelText);
       const arrowEl = make('span', 'rv-arrow', '→');
-      const providerText = cleanProviderName(entry?.providerName, custom ? translate(lang, 'customApi') : translate(lang, 'nativeGoogle'));
+      const providerText = cleanProviderName(entry?.providerName, webTag ? 'Google Web' : (custom ? translate(lang, 'customApi') : translate(lang, 'nativeGoogle')));
       const targetEl = make('span', custom ? 'rv-target target-custom' : 'rv-target target-native', providerText);
       const latencyEl = make('span', 'rv-latency', formatDuration(entry, lang));
       const dotEl = make('span', mod ? `rv-dot ${mod}` : 'rv-dot', '●');

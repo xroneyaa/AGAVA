@@ -187,6 +187,14 @@ app.whenReady().then(async () => {
     const result = await dialog.showOpenDialog(window, { title: locale('Папка установки Antigravity', 'Select the Antigravity installation folder'), properties: ['openDirectory'] });
     return result.canceled ? null : result.filePaths[0];
   });
+  handle('bridge:pick-browser', async () => {
+    const result = await dialog.showOpenDialog(window, {
+      title: locale('Выберите Chromium-браузер (.exe)', 'Select Chromium browser (.exe)'),
+      properties: ['openFile'],
+      filters: [{ name: locale('Исполняемые файлы (*.exe)', 'Executable files (*.exe)'), extensions: ['exe'] }],
+    });
+    return result.canceled || !result.filePaths?.[0] ? null : result.filePaths[0];
+  });
   handle('bridge:inspect', directory => {
     let activePatterns = null;
     try { activePatterns = launcherPatterns?.resolveForPatch?.().patterns || null; } catch { activePatterns = null; }

@@ -1,6 +1,6 @@
 # AGAVA
 
-Antigravity Gateway for API Virtualization & Access · **3.0.0** · Windows x64 · [GitHub](https://github.com/xroneyaa/AGAVA)
+Antigravity Gateway for API Virtualization & Access · **3.1.0** · Windows x64 · [GitHub](https://github.com/xroneyaa/AGAVA)
 
 [English](#english) · [Русский](#русский)
 
@@ -12,8 +12,9 @@ AGAVA connects custom OpenAI-compatible, Anthropic Messages, and local models to
 
 ### Features
 
-- **Orchestrator & Executor pairing**: Native Plan & Execute pairings (`Stock + Custom`, `Custom + Custom`, `Custom + Stock`) synced with the Antigravity model picker (`Stock` → `Custom API` → `Orchestrator`), click-only tabs, adaptive flyout height with uniform 6px side-panel gaps (`Orchestrator`, stock/custom/nested `Thinking effort`, left settings flyout), effort chips (`L/M/H/XH/Max`), per-role context chips, `buildEffortIndex` fix, rigid CSS Grid model access matrix, manual **Hub menu & context patch (`main.js`)** toggle, and a theme-aware **Route** tab.
-- **Extended Context Window & Usage popup**: Splits the native `Context Window` into **Orchestrator** and **Executor** bars during Orchestrator sessions and tracks per-model token usage per chat with unclipped popups (`maxHeight` bounded only by viewport height). **Persistent per-chat stats** (`chat-stats/<chatId>.json`) survive restarts and show real Google 5h/weekly quota % spent — including honest values above `100%` across window resets — while ignoring Custom API traffic and deleting files automatically when chats are removed. Protected by an independent Error Boundary fail-safe.
+- **Orchestrator & Executor pairing**: Native Plan & Execute pairings (`Stock + Custom`, `Custom + Custom`, `Custom + Stock`, and `Google Web`) synced with the Antigravity model picker (`Stock` → `Custom API` → `Google Web` → `Orchestrator`), click-only tabs, exact 1-to-1 width sync with the main `Model` menu, unified section heading spacing, stable height across tab switches, independent `In menu` / `Orchestrator` / `Executor` filtering, external `[PLAN]` routing with bottom chat trigger display, clean model names toggle (`Show provider in model names` in **Visual**, default off), manual **Hub menu & context patch (`main.js`)** toggle, and a theme-aware **Route** tab.
+- **Built-in `Google Web` provider (Chromium CDP)**: Connects `gemini.google.com` directly to Antigravity using built-in Node.js `fetch`, `WebSocket`, and `child_process` with any installed Chromium-based browser (Chrome, Edge, Brave, Vivaldi, Opera / Opera GX, Yandex Browser, Chromium, Thorium, Arc; Firefox is not supported). Features dynamic model & `Thinking level` discovery (`discoverModels()`), subscription-locked model detection, separate `(conversationId, roleKey)` threads, `<agava_tool_call>` adapter, thinking-aware watchdog, and **Safety Suite** (`Balanced`, `Conservative`, `Fast`, `Custom`, 15m/1h/24h sliding caps, persistent `PAUSED_SAFETY` breaker). Reduces anti-bot risk but cannot guarantee 100% protection — avoid using your primary Google account.
+- **Extended Context Window & Usage popup**: Splits the native `Context Window` into **Orchestrator** and **Executor** bars during Orchestrator sessions and tracks per-model token usage per chat with unclipped popups (`maxHeight` bounded only by viewport height). Includes a **`Google Web`** limits block right under `Gemini Models` in native `Usage` (matching progress rings, manual-only `↻` refresh with zero background polling, persistent `gemini-web-usage.json` cache, and `Show Google Web limits in Usage` toggle in **Visual**). **Persistent per-chat stats** (`chat-stats/<chatId>.json`) survive restarts and show real Google 5h/weekly quota % spent — including honest values above `100%` across window resets — while ignoring Custom API traffic and deleting files automatically when chats are removed. Protected by an independent Error Boundary fail-safe.
 - **10M context window & checkpointer sync**: `MAX_CONTEXT_WINDOW` raised to `10,000,000` with `/v1/models` `detectedContextWindow` auto-detection, theme-matched presets, and per-role `CASCADE_USE_EXPERIMENT_CHECKPOINTER` limit sync.
 - **Native Thinking effort (`Max` included)**: Set a default reasoning effort and pick which levels (`Low`, `Medium`, `High`, `Extra High`, `Max`) appear in Antigravity's native submenu (2+ selected levels emit the submenu; 0–1 selected level uses 1 slot with the default effort). Maps to `reasoning_effort` (Chat Completions), `reasoning.effort` (Responses), and adaptive thinking + `output_config.effort` (Anthropic, with `Extra High`/`Max` → `max`). Placeholder slot allocation reserves slots in two passes with overflow up to `MODEL_PLACEHOLDER_M1650`.
 - **Quick model settings in the Antigravity picker**: A compact 14px native settings gear icon sits to the left of each custom AGAVA model in the Antigravity picker (aligned inside the left logo slot, including grouped `Thinking effort` rows). Clicking it opens a theme-matched Shadow DOM popover to adjust `Context window`, `Max output tokens`, `Allow images`, and `Advanced model parameters` (toggling optional `Temperature` and `Top P` without clearing saved values). Changes apply live without restarting the IDE.
@@ -43,11 +44,16 @@ Default root: `%LOCALAPPDATA%\AGAVA` (override with `AGAVA_DATA_DIR`).
 - `logs/` — compact `session-*.jsonl` logs and optional `debug-traffic-*.jsonl`
 - `dumps/` — pattern scan reports and pattern drafts
 - `chat-stats/` — per-chat persisted model token usage and Google 5h/weekly quota spend (`<chatId>.json`)
+- `gemini-web-models.json` — cached discovered `Google Web` models and `Thinking level` options
+- `gemini-web-chats.json` — persisted `(conversationId, roleKey)` → `/app/<chatId>` thread mappings
+- `gemini-web-safety.json` — sliding-window rate counters and `PAUSED_SAFETY` breaker state
+- `gemini-web-usage.json` — cached `Google Web` quota readout and last manual check timestamp
+- `gemini-web-profile/` — isolated Chromium user profile for `Google Web`
 - `runtime/` — `runtime.json` and staging directory
 
 ### Installation & Usage
 
-1. Run `AGAVA-3.0.0-windows-x64.exe` (thin service launcher).
+1. Run `AGAVA-3.1.0-windows-x64.exe` (thin service launcher).
 2. Select the Antigravity folder (auto-detected under `%LOCALAPPDATA%\Programs\Antigravity`), click **Check status**, then **Prepare patch**.
 3. Close Antigravity completely and click **Apply patch**.
 4. Launch Antigravity and open AGAVA via the sidebar button or `F8`.
@@ -80,8 +86,9 @@ AGAVA подключает собственные OpenAI-совместимые,
 
 ### Возможности
 
-- **Связка Orchestrator + Executor**: Нативные пары Plan & Execute (сток + кастом, кастом + кастом, кастом + сток) с синхронизацией в пикере моделей Antigravity (`Стоковые` → `Свои API` → `Orchestrator`), кликабельными вкладками, адаптивной высотой подменю и единым зазором 6px у всех боковых панелей (`Orchestrator`, стоковый/кастомный/вложенный `Thinking effort`, левая панель настроек), чипами effort (`L/M/H/XH/Max`), чипами контекста, фиксом `buildEffortIndex`, жёсткой CSS Grid-матрицей доступа, ручным тумблером **«Патч меню Hub (`main.js`)»** и вкладкой **«Маршрут»** в теме IDE.
-- **Расширение попапа `Context Window` / `Usage`**: Раздельные шкалы **Orchestrator** и **Executor** в режиме оркестратора и учёт токенов по моделям внутри текущего чата в попапах без искусственного обрезания по высоте. **Персистентная статистика чатов** (`chat-stats/<chatId>.json`) переживает перезапуск IDE и показывает реальный расход 5ч/недельной квоты Google, включая честные значения выше `100%` с учётом сбросов окон, не учитывает трафик Custom API и автоматически удаляет файлы при удалении чатов. Независимый Error Boundary fail-safe.
+- **Связка Orchestrator + Executor**: Нативные пары Plan & Execute (сток + кастом, кастом + кастом, кастом + сток, а также `Google Web`) с синхронизацией в пикере моделей Antigravity (`Стоковые` → `Свои API` → `Google Web` → `Orchestrator`), кликабельными вкладками, точной синхронизацией ширины 1-в-1 с главным меню `Model`, едиными отступами заголовков секций, стабильной высотой при переключении вкладок, независимой фильтрацией `In menu` / `Orchestrator` / `Executor`, роутингом внешнего `[PLAN]` с отображением в нижней кнопке чата, тумблером чистых названий моделей (`Показывать провайдера в названиях моделей` в **Визуал**, по умолчанию выключен), ручным тумблером **«Патч меню Hub (`main.js`)»** и вкладкой **«Маршрут»** в теме IDE.
+- **Встроенный провайдер `Google Web` (Chromium CDP)**: Подключает `gemini.google.com` напрямую в Antigravity через встроенные `fetch`, `WebSocket` и `child_process` Node.js с любым установленным Chromium-браузером (Chrome, Edge, Brave, Vivaldi, Opera / Opera GX, Яндекс Браузер, Chromium, Thorium, Arc; Firefox не поддерживается). Поддерживает динамический дамп моделей и уровней `Thinking level` (`discoverModels()`), определение залоченных на тарифе моделей, раздельные треды `(conversationId, roleKey)`, адаптер `<agava_tool_call>`, watchdog с учётом размышлений и **`Safety Suite`** (`Balanced`, `Conservative`, `Fast`, `Custom`, скользящие лимиты 15м/1ч/24ч, персистентный стоп-кран `PAUSED_SAFETY`). Снижает риск антибот-защиты, но не даёт 100% гарантии — не используйте основной Google-аккаунт.
+- **Расширение попапа `Context Window` / `Usage`**: Раздельные шкалы **Orchestrator** и **Executor** в режиме оркестратора и учёт токенов по моделям внутри текущего чата в попапах без искусственного обрезания по высоте. Включает блок лимитов **`Google Web`** сразу под `Gemini Models` в нативном `Usage` (в едином стиле с SVG-кружками прогресса, только ручное обновление `↻` без фонового опроса, персистентный кэш `gemini-web-usage.json` и тумблер `Показывать лимиты Google Web в Usage` во вкладке **Визуал**). **Персистентная статистика чатов** (`chat-stats/<chatId>.json`) переживает перезапуск IDE и показывает реальный расход 5ч/недельной квоты Google, включая честные значения выше `100%` с учётом сбросов окон, не учитывает трафик Custom API и автоматически удаляет файлы при удалении чатов. Независимый Error Boundary fail-safe.
 - **Контекст до 10M и синхронизация чекпоинтера**: `MAX_CONTEXT_WINDOW` поднят до `10 000 000`, автодетект `detectedContextWindow` из `/v1/models`, пресеты в цветах темы и синхронизация `CASCADE_USE_EXPERIMENT_CHECKPOINTER`.
 - **Нативный `Thinking effort` (с поддержкой `Max`)**: Задайте уровень рассуждений по умолчанию и отметьте уровни (`Low`, `Medium`, `High`, `Extra High`, `Max`), которые должны отображаться в штатном подменю Antigravity (2+ выбранных уровня создают подменю; 0–1 уровень занимает 1 слот и работает с дефолтным уровнем). Мапится в `reasoning_effort` (Chat Completions), `reasoning.effort` (Responses) и adaptive thinking + `output_config.effort` (Anthropic, `Extra High`/`Max` → `max`). Двухпроходное распределение placeholder-слотов с переполнением до `MODEL_PLACEHOLDER_M1650`.
 - **Мини-кнопка настроек модели прямо в пикере Antigravity**: Компактная нативная 14px иконка шестерёнки слева от названия каждой кастомной модели AGAVA (ровно в слоте логотипа, включая сгруппированные строки с `Thinking effort`). Клик открывает Shadow DOM-поповер в теме IDE для быстрой правки `Окна контекста`, `Максимума токенов ответа`, `Разрешить изображения` и чекбокса `Дополнительные параметры моделей` (управляющего видимостью опциональных `Температуры` и `Top P` без потери значений). Изменения применяются на лету без перезапуска IDE.
@@ -111,11 +118,16 @@ AGAVA подключает собственные OpenAI-совместимые,
 - `logs/` — компактные логи `session-*.jsonl` и опциональные `debug-traffic-*.jsonl`
 - `dumps/` — отчёты и черновики паттернов
 - `chat-stats/` — сохранённая по чатам статистика токенов моделей и расхода 5ч/недельной квоты Google (`<chatId>.json`)
+- `gemini-web-models.json` — кэш найденных моделей `Google Web` и уровней `Thinking level`
+- `gemini-web-chats.json` — привязки тредов `(conversationId, roleKey)` → `/app/<chatId>`
+- `gemini-web-safety.json` — скользящие счётчики запросов и состояние стоп-крана `PAUSED_SAFETY`
+- `gemini-web-usage.json` — кэш лимитов `Google Web` и время последней ручной проверки
+- `gemini-web-profile/` — изолированный профиль Chromium для `Google Web`
 - `runtime/` — `runtime.json` и каталог временной сборки
 
 ### Установка и использование
 
-1. Запустите `AGAVA-3.0.0-windows-x64.exe` (сервисный лаунчер).
+1. Запустите `AGAVA-3.1.0-windows-x64.exe` (сервисный лаунчер).
 2. Выберите папку Antigravity (определяется автоматически в `%LOCALAPPDATA%\Programs\Antigravity`), нажмите **Проверить состояние**, затем **Подготовить патч**.
 3. Полностью закройте Antigravity и нажмите **Установить патч…**.
 4. Запустите Antigravity и откройте AGAVA кнопкой в боковой панели или клавишей `F8`.

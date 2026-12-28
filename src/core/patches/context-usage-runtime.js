@@ -168,10 +168,12 @@
         }
       }
       if (enumHit) {
+        var isWebCm = cm.source === 'gemini-web';
         return {
-          key: 'custom:' + (cm.slug || cm.id || cm.label),
-          label: cm.label || cm.displayName || tr('Custom model', 'Кастомная модель'),
+          key: (isWebCm ? 'gemini-web:' : 'custom:') + (cm.slug || cm.id || cm.label),
+          label: formatCustomLabelWithHub(cm, cm.label || cm.displayName || tr('Custom model', 'Кастомная модель')),
           isGemini: false,
+          source: isWebCm ? 'gemini-web' : 'custom',
           maxTokens: Number(cm.contextWindow) || 0,
           isCustom: true,
         };
@@ -264,11 +266,20 @@
     return normalizeModelMatchName(label || 'unknown');
   }
 
+  function formatCustomLabelWithHub(cm, fallbackLabel) {
+    var hub = getHub();
+    if (hub && typeof hub.formatCustomDisplayName === 'function') {
+      var viaHub = safeCall(function () { return hub.formatCustomDisplayName(cm, fallbackLabel, getHubState()); }, '');
+      if (viaHub) return viaHub;
+    }
+    return String((cm && (cm.label || cm.displayName)) || fallbackLabel || '').trim();
+  }
+
   function isCustomModelRec(m) {
     if (!m) return false;
-    if (m.isCustom === true || m.source === 'custom') return true;
+    if (m.isCustom === true || m.source === 'custom' || m.source === 'gemini-web') return true;
     var k = String(m.key || '');
-    return k.indexOf('custom:') === 0 || k.indexOf('bridge-') === 0;
+    return k.indexOf('custom:') === 0 || k.indexOf('bridge-') === 0 || k.indexOf('gemini-web:') === 0;
   }
 
   function ensureModelRecord(byKey, order, info, role) {
@@ -726,18 +737,46 @@
     var hub = getHub();
 
     var resolveRoleName = function (role, ctxObj) {
-      if (ctxObj && ctxObj.label) return ctxObj.label;
       var ref = role === 'orchestrator' ? (orch.orchestratorModelId || 'gemini-4-neon') : (orch.executorModelId || '');
+      var cms = (hubState && Array.isArray(hubState.customModels)) ? hubState.customModels : EMPTY_ARR;
+      if (ref) {
+        var cleanRef = String(ref).replace(/^models\//, '');
+        for (var ci = 0; ci < cms.length; ci++) {
+          var cm = cms[ci];
+          if (!cm) continue;
+          var slug = cm.slug || (cm.id ? 'bridge-' + cm.id : '');
+          if (cleanRef === cm.id || cleanRef === slug || (slug && cleanRef.indexOf(slug + '-') === 0)) {
+            return formatCustomLabelWithHub(cm, (ctxObj && ctxObj.label) || cm.label);
+          }
+        }
+      }
+      if (ctxObj && ctxObj.label) return ctxObj.label;
       if (hub && typeof hub.resolveModelLabel === 'function' && ref) {
-        return hub.resolveModelLabel(ref, props.modelOptions, hubState && hubState.customModels);
+        return hub.resolveModelLabel(ref, props.modelOptions, cms);
       }
       return ref ? formatDisplayName(ref) : tr('Auto', 'Авто');
     };
 
+    var findRoleCustomMax = function (role) {
+      var ref = role === 'orchestrator' ? (orch.orchestratorModelId || '') : (orch.executorModelId || '');
+      if (!ref) return 0;
+      var cleanRef = String(ref).replace(/^models\//, '');
+      var cms = (hubState && Array.isArray(hubState.customModels)) ? hubState.customModels : EMPTY_ARR;
+      for (var ci = 0; ci < cms.length; ci++) {
+        var cm = cms[ci];
+        if (!cm) continue;
+        var slug = cm.slug || (cm.id ? 'bridge-' + cm.id : '');
+        if (cleanRef === cm.id || cleanRef === slug || (slug && cleanRef.indexOf(slug + '-') === 0)) {
+          return Number(cm.contextWindow) || 0;
+        }
+      }
+      return 0;
+    };
+
     var manO = Number(orch.orchestratorContextLimit || orch.contextWindowLimit) || 0;
     var manE = Number(orch.executorContextLimit || orch.contextWindowLimit) || 0;
-    var rawO = (analysis.orchestratorContext && analysis.orchestratorContext.maxTokens) || (hubState && Number(hubState.orchestratorModelMaxWindow)) || (hubState && Number(hubState.effectiveOrchestratorRoleWindow)) || Number(summary.maxTokens) || 0;
-    var rawE = (analysis.executorContext && analysis.executorContext.maxTokens) || (hubState && Number(hubState.executorModelMaxWindow)) || (hubState && Number(hubState.effectiveExecutorRoleWindow)) || Number(summary.maxTokens) || 0;
+    var rawO = findRoleCustomMax('orchestrator') || (analysis.orchestratorContext && analysis.orchestratorContext.maxTokens) || (hubState && Number(hubState.orchestratorModelMaxWindow)) || (hubState && Number(hubState.effectiveOrchestratorRoleWindow)) || Number(summary.maxTokens) || 0;
+    var rawE = findRoleCustomMax('executor') || (analysis.executorContext && analysis.executorContext.maxTokens) || (hubState && Number(hubState.executorModelMaxWindow)) || (hubState && Number(hubState.effectiveExecutorRoleWindow)) || Number(summary.maxTokens) || 0;
     var orchMax = manO >= 4096 ? (rawO > 0 ? Math.min(rawO, manO) : manO) : rawO;
     var execMax = manE >= 4096 ? (rawE > 0 ? Math.min(rawE, manE) : manE) : rawE;
     var orchUsed = analysis.orchestratorContext ? analysis.orchestratorContext.usedTokens : (analysis.executorContext ? 0 : (Number(summary.usedTokens) || 0));
@@ -840,6 +879,262 @@
     if (st.showChatGoogleLimits === false) return false;
     if (st.uiSettings && st.uiSettings.showChatGoogleLimits === false) return false;
     return true;
+  }
+
+  function shouldShowGeminiWebUsage() {
+    var st = getHubState();
+    if (!st) return false;
+    if (st.geminiWebEnabled !== true) return false;
+    if (st.showGeminiWebUsage === false) return false;
+    if (st.uiSettings && st.uiSettings.showGeminiWebUsage === false) return false;
+    return true;
+  }
+
+  function formatRelativeCheckedTime(checkedAt, nowMs) {
+    var ts = Number(checkedAt) || 0;
+    if (!(ts > 0)) return tr('Not checked', 'Не проверялось');
+    var now = Number(nowMs) || Date.now();
+    var diffSec = Math.max(0, Math.floor((now - ts) / 1000));
+    if (diffSec < 45) return tr('just now', 'только что');
+    var mins = Math.floor(diffSec / 60);
+    if (mins < 60) return tr('Updated ' + mins + 'm ago', 'Обновлено ' + mins + ' мин назад');
+    var hrs = Math.floor(mins / 60);
+    if (hrs < 24) return tr('Updated ' + hrs + 'h ago', 'Обновлено ' + hrs + ' ч назад');
+    var days = Math.floor(hrs / 24);
+    return tr('Updated ' + days + 'd ago', 'Обновлено ' + days + ' дн назад');
+  }
+
+  function localizeWebWindowLabel(w) {
+    if (!w) return '';
+    var id = String(w.id || '').toLowerCase();
+    var lbl = String(w.label || '').trim();
+    if (id === 'weekly' || /weekly|недельн/i.test(lbl)) return tr('Weekly limit', 'Недельный лимит');
+    if (id === '5h' || /5[- ]?h/i.test(lbl)) return tr('5h limit', '5-часовой лимит');
+    if (id === 'current' || /current|текущ/i.test(lbl)) return tr('Current usage', 'Текущее использование');
+    return lbl || id;
+  }
+
+  function QuotaProgressRing(props) {
+    var ReactLib = D.I;
+    var leftPct = Math.max(0, Math.min(100, Number(props.leftPct) || 0));
+    var frac = leftPct / 100;
+    var circ = 2 * Math.PI * 13;
+    var offset = circ - frac * circ;
+    var strokeColor = frac < 0.1 ? '#ef4444' : (frac < 0.25 ? '#eab308' : '#22c55e');
+    var strokeClass = frac < 0.1
+      ? 'stroke-red-500 dark:stroke-red-600'
+      : (frac < 0.25 ? 'stroke-yellow-500 dark:stroke-yellow-600' : 'stroke-green-500 dark:stroke-green-600');
+    return ReactLib.createElement('div', {
+      'data-testid': 'agava-gweb-quota-ring',
+      className: 'relative rounded-full bg-muted/20 dark:bg-muted/10 flex items-center justify-center flex-shrink-0 w-4 h-4',
+      style: { width: '16px', height: '16px', position: 'relative', flexShrink: 0 },
+    },
+      ReactLib.createElement('svg', {
+        'aria-hidden': 'true',
+        viewBox: '0 0 32 32',
+        shapeRendering: 'geometricPrecision',
+        className: 'w-full h-full transform -rotate-90',
+        style: { width: '16px', height: '16px', transform: 'rotate(-90deg)', display: 'block' },
+      },
+        ReactLib.createElement('circle', {
+          cx: '16', cy: '16', r: '13', fill: 'transparent',
+          stroke: 'currentColor', strokeOpacity: '0.4',
+          className: 'text-muted-foreground', strokeWidth: '3',
+        }),
+        ReactLib.createElement('circle', {
+          'data-testid': 'quota-progress-circle',
+          cx: '16', cy: '16', r: '13', fill: 'transparent',
+          className: strokeClass, stroke: strokeColor,
+          strokeWidth: '4', strokeDasharray: String(circ), strokeDashoffset: String(offset),
+          strokeLinecap: 'butt',
+        })
+      )
+    );
+  }
+
+  function GeminiWebUsageSection() {
+    var ReactLib = D.I;
+    var h = getHub();
+    if (h && typeof h.subscribe === 'function' && ReactLib && typeof ReactLib.useSyncExternalStore === 'function') {
+      safeCall(function () { ReactLib.useSyncExternalStore(h.subscribe, h.getSnapshot, h.getSnapshot); }, null);
+    }
+    var loadingState = ReactLib.useState(false);
+    var loading = loadingState[0];
+    var setLoading = loadingState[1];
+    var localUsageState = ReactLib.useState(null);
+    var localUsage = localUsageState[0];
+    var setLocalUsage = localUsageState[1];
+    var statusErrState = ReactLib.useState('');
+    var statusErr = statusErrState[0];
+    var setStatusErr = statusErrState[1];
+
+    if (!shouldShowGeminiWebUsage()) return null;
+
+    var st = getHubState() || {};
+    var usage = localUsage || st.geminiWebUsage || null;
+    var breaker = st.geminiWebSafetyBreaker || null;
+    var isPaused = Boolean(breaker && breaker.state === 'PAUSED_SAFETY');
+    var windows = (usage && Array.isArray(usage.windows) && usage.windows.length)
+      ? usage.windows
+      : [
+          usage && usage.current && Number.isFinite(Number(usage.current.leftPct))
+            ? { id: 'current', label: 'Current usage', leftPct: Number(usage.current.leftPct), usedPct: Number(usage.current.usedPct) || (100 - Number(usage.current.leftPct)), resetText: usage.current.resetText || '' }
+            : null,
+          usage && usage.weekly && Number.isFinite(Number(usage.weekly.leftPct))
+            ? { id: 'weekly', label: 'Weekly limit', leftPct: Number(usage.weekly.leftPct), usedPct: Number(usage.weekly.usedPct) || (100 - Number(usage.weekly.leftPct)), resetText: usage.weekly.resetText || '' }
+            : null,
+        ].filter(Boolean);
+    var checkedAt = usage && (usage.checkedAt || usage.fetchedAt) ? Number(usage.checkedAt || usage.fetchedAt) : 0;
+
+    var onRefreshClick = function (e) {
+      safeCall(function () { if (e && e.preventDefault) e.preventDefault(); });
+      safeCall(function () { if (e && e.stopPropagation) e.stopPropagation(); });
+      if (loading || typeof fetch !== 'function') return;
+      setLoading(true);
+      setStatusErr('');
+      Promise.resolve(fetch('/__agava_hub__/gemini-web/usage/refresh', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force: true }),
+      }))
+        .then(function (res) { return res && typeof res.json === 'function' ? res.json() : null; })
+        .then(function (data) {
+          setLoading(false);
+          if (!data) { setStatusErr(tr('Could not refresh web limits', 'Не удалось обновить лимиты')); return; }
+          if (data.usage && typeof data.usage === 'object') setLocalUsage(data.usage);
+          if (data.pausedSafety || data.state === 'paused_safety') {
+            setStatusErr(tr('Paused by safety guard', 'Пауза защиты безопасности'));
+          } else if (data.state === 'stopped') {
+            setStatusErr(tr('Browser is not running', 'Браузер не запущен'));
+          } else if (data.state === 'login_required') {
+            setStatusErr(tr('Sign in to Google Web first', 'Войдите в Google Web'));
+          } else if (data.ok === false && data.error) {
+            setStatusErr(String(data.error).slice(0, 90));
+          }
+          if (h && typeof h._refreshNow === 'function') safeCall(function () { h._refreshNow(); }, null);
+        })
+        .catch(function () {
+          setLoading(false);
+          setStatusErr(tr('Refresh failed', 'Ошибка обновления'));
+        });
+    };
+
+    var refreshSvg = ReactLib.createElement('svg', {
+      viewBox: '0 0 24 24',
+      width: '12',
+      height: '12',
+      fill: 'none',
+      stroke: 'currentColor',
+      strokeWidth: '2',
+      strokeLinecap: 'round',
+      strokeLinejoin: 'round',
+      'aria-hidden': 'true',
+      style: {
+        display: 'block',
+        transition: 'transform 0.2s ease',
+        animation: loading ? 'spin 0.9s linear infinite' : 'none',
+      },
+    },
+      ReactLib.createElement('path', { d: 'M21 12a9 9 0 1 1-2.64-6.36' }),
+      ReactLib.createElement('polyline', { points: '21 3 21 9 15 9' })
+    );
+
+    var headerRow = ReactLib.createElement('div', {
+      className: 'flex items-center justify-between gap-2 px-2 pb-1',
+      style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', padding: '0 8px 4px 8px' },
+    },
+      ReactLib.createElement('span', {
+        className: 'text-xs font-semibold text-foreground shrink-0',
+        style: { fontWeight: 600, whiteSpace: 'nowrap' },
+      }, 'Google Web'),
+      ReactLib.createElement('span', {
+        className: 'flex items-center gap-1.5 min-w-0',
+        style: { display: 'inline-flex', alignItems: 'center', gap: '6px', minWidth: 0 },
+      },
+        ReactLib.createElement('span', {
+          'data-testid': 'agava-gweb-usage-updated',
+          className: 'text-[11px] text-muted-foreground truncate',
+          style: { fontSize: '11px', opacity: 0.72, whiteSpace: 'nowrap' },
+        }, formatRelativeCheckedTime(checkedAt)),
+        ReactLib.createElement('button', {
+          type: 'button',
+          'data-testid': 'agava-gweb-usage-refresh',
+          disabled: loading,
+          title: tr('Refresh Google Web limits (manual)', 'Обновить лимиты Google Web (вручную)'),
+          'aria-label': tr('Refresh Google Web limits (manual)', 'Обновить лимиты Google Web (вручную)'),
+          className: 'inline-flex items-center justify-center rounded border-0 bg-transparent text-muted-foreground hover:text-foreground cursor-pointer p-0.5 shrink-0',
+          style: { width: '18px', height: '18px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: loading ? 'wait' : 'pointer', opacity: loading ? 0.6 : 0.85, background: 'transparent', border: 0, padding: 0 },
+          onClick: onRefreshClick,
+        }, refreshSvg)
+      )
+    );
+
+    var bodyNodes = [];
+    if (isPaused) {
+      bodyNodes.push(ReactLib.createElement('div', {
+        key: 'gw-paused',
+        'data-testid': 'agava-gweb-usage-paused',
+        className: 'px-2 py-1 text-[11px] text-warning',
+        style: { padding: '2px 8px', fontSize: '11px', color: '#eab308' },
+      }, tr('Paused by safety guard', 'Пауза защиты безопасности')));
+    }
+    if (windows.length > 0) {
+      for (var wi = 0; wi < windows.length; wi++) {
+        var w = windows[wi];
+        var leftPct = Math.round(Math.max(0, Math.min(100, Number(w.leftPct) || 0)));
+        var isLow = leftPct <= 20;
+        var leftLabel = tr(leftPct + '% left', leftPct + '% осталось');
+        bodyNodes.push(ReactLib.createElement('div', {
+          key: 'gw-win-' + (w.id || wi),
+          'data-testid': 'agava-gweb-usage-row',
+          className: 'grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 px-2 py-1 rounded-md text-sm',
+          style: { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) auto', alignItems: 'center', columnGap: '12px', padding: '4px 8px' },
+        },
+          ReactLib.createElement('div', { className: 'flex flex-col min-w-0', style: { display: 'flex', flexDirection: 'column', minWidth: 0 } },
+            ReactLib.createElement('span', { className: 'truncate text-muted-foreground text-xs', style: { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, localizeWebWindowLabel(w)),
+            w.resetText ? ReactLib.createElement('span', { className: 'truncate text-[11px] text-muted-foreground/75', style: { fontSize: '11px', opacity: 0.72, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, w.resetText) : null
+          ),
+          ReactLib.createElement('span', {
+            className: 'flex items-center justify-end gap-1.5 shrink-0',
+            style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: '6px', flexShrink: 0 },
+          },
+            ReactLib.createElement('span', {
+              className: isLow ? 'font-medium text-warning text-xs tabular-nums' : 'text-muted-foreground text-xs tabular-nums',
+              style: { whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' },
+            }, leftLabel),
+            ReactLib.createElement(QuotaProgressRing, { leftPct: leftPct })
+          )
+        ));
+      }
+      if (statusErr && !isPaused) {
+        bodyNodes.push(ReactLib.createElement('div', {
+          key: 'gw-err-note',
+          'data-testid': 'agava-gweb-usage-status',
+          className: 'px-2 py-0.5 text-[11px] text-muted-foreground',
+          style: { padding: '2px 8px', fontSize: '11px', opacity: 0.78 },
+        }, statusErr));
+      }
+    } else if (statusErr) {
+      bodyNodes.push(ReactLib.createElement('div', {
+        key: 'gw-err',
+        'data-testid': 'agava-gweb-usage-status',
+        className: 'px-2 py-1 text-[11px] text-muted-foreground',
+        style: { padding: '2px 8px', fontSize: '11px', opacity: 0.8 },
+      }, statusErr));
+    } else if (!isPaused) {
+      bodyNodes.push(ReactLib.createElement('div', {
+        key: 'gw-empty',
+        'data-testid': 'agava-gweb-usage-empty',
+        className: 'px-2 py-1 text-[11px] text-muted-foreground',
+        style: { padding: '2px 8px', fontSize: '11px', opacity: 0.75 },
+      }, tr('Click ↻ to check web limits', 'Нажмите ↻ для проверки лимитов')));
+    }
+
+    return ReactLib.createElement('div', {
+      'data-testid': 'agava-gweb-usage-section',
+      className: 'border-t border-border/60 mt-1 pt-2 pb-1 flex flex-col gap-0.5',
+      style: { borderTop: '1px solid var(--border, rgba(255,255,255,0.08))', marginTop: '4px', paddingTop: '8px', paddingBottom: '4px', display: 'flex', flexDirection: 'column', gap: '2px' },
+    }, headerRow, bodyNodes);
   }
 
   function isClaudeQuotaGroup(g) {
@@ -1284,7 +1579,8 @@
         : ReactLib.createElement(D.summaryComp, { summary: props.summary, percent: props.percent }),
       ReactLib.createElement(ChatModelUsageSection, { models: analysis.models }),
       shouldShowChatGoogleLimits() ? ReactLib.createElement(ChatQuotaSpendSection, { googleQuota: data.googleQuota, models: analysis.models, nativeFamilies: data.nativeFamilies }) : null,
-      props.showQuota ? ReactLib.createElement(D.quotaComp, { quotaScope: props.quotaScope }) : null
+      props.showQuota ? ReactLib.createElement(D.quotaComp, { quotaScope: props.quotaScope }) : null,
+      props.showQuota ? ReactLib.createElement(GeminiWebUsageSection, {}) : null
     );
   }
 
@@ -1335,6 +1631,7 @@
       className: 'flex flex-col w-full min-w-0'
     },
       stockNode ? ReactLib.createElement('div', { className: 'agava-stock-usage text-xs' }, stockNode) : null,
+      ReactLib.createElement(GeminiWebUsageSection, {}),
       hasExtended ? ReactLib.createElement('div', { className: 'border-t border-border/60 mt-0.5 pt-0.5' },
         ReactLib.createElement('div', { className: 'px-3 pt-1 text-[11px] font-medium text-muted-foreground' }, tr('Current chat', 'Текущий чат')),
         ReactLib.createElement(ExtendedChatSection, { data: data, summary: summary })
@@ -1347,6 +1644,9 @@
     useActiveChatSync: useActiveChatSync,
     _shouldHideClaudeQuota: shouldHideClaudeQuota,
     _shouldShowChatGoogleLimits: shouldShowChatGoogleLimits,
+    _shouldShowGeminiWebUsage: shouldShowGeminiWebUsage,
+    _formatRelativeCheckedTime: formatRelativeCheckedTime,
+    _GeminiWebUsageSection: GeminiWebUsageSection,
     renderPopoverContent: function (props) {
       if (props && props.conversationId) lastActiveConversationId = props.conversationId;
       var Boundary = getErrorBoundary();

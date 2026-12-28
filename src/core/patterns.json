@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "version": "3.0.0",
-  "updatedAt": "2026-12-26T00:00:00.000Z",
+  "version": "3.1.0",
+  "updatedAt": "2026-12-28T00:00:00.000Z",
   "sourceUrl": "https://raw.githubusercontent.com/xroneyaa/AGAVA/main/patterns.json",
   "antigravity": {
     "supportedVersions": [
@@ -278,6 +278,12 @@
       {
         "id": "hub-menu-xbd-footer-upgrade",
         "regex": "chrome\\.i18n\\.getMessage\\(\"8658516442183101445\"\\)",
+        "flags": "g",
+        "expect": 1
+      },
+      {
+        "id": "hub-menu-trigger-display",
+        "regex": "chrome\\.i18n\\.getMessage\\(\"8769321861848199692\"\\)",
         "flags": "g",
         "expect": 1
       },

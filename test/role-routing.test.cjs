@@ -155,6 +155,7 @@ test('4 role combinations (Stock/Custom x Stock/Custom) route planner and execut
     bypassConfig: { proxyEnabled: false },
   });
   t.after(router.close);
+  router.setHubMode({ mode: 'orchestrator' });
 
   const headers = { 'content-type': 'application/json', authorization: 'Bearer google-oauth-token' };
 
@@ -333,6 +334,7 @@ test('native executorModelId rewrites data.model across stale executorSlot and c
     bypassConfig: { proxyEnabled: false },
   });
   t.after(router.close);
+  router.setHubMode({ mode: 'orchestrator' });
 
   const headers = { 'content-type': 'application/json', authorization: 'Bearer google-oauth-token' };
   const cat = await fetch(`${router.cloudUrl}/v1internal:fetchAvailableModels`, { method: 'POST', headers, body: '{}' });
@@ -503,6 +505,7 @@ test('Live Route Monitor telemetry: pending->ok before stream end, error statuse
     getPatchStatus: () => patchStatus,
   });
   t.after(router.close);
+  router.setHubMode({ mode: 'direct' });
   setPatchStatusProvider(() => patchStatus);
 
   await fetch(`${router.cloudUrl}/v1internal:fetchAvailableModels`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });

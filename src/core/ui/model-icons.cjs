@@ -58,6 +58,15 @@
         ['path', { d: 'M12 2.4c.7 5.3 3.6 8.6 9.6 9.6-6 1-8.9 4.3-9.6 9.6-.7-5.3-3.6-8.6-9.6-9.6 6-1 8.9-4.3 9.6-9.6z', fill: 'currentColor' }],
       ]),
     }),
+    'gemini-web': Object.freeze({
+      id: 'gemini-web',
+      label: 'Google Web',
+      shapes: Object.freeze([
+        ['path', { d: 'M10.5 2.4c.6 4.5 3 7.2 7.8 8-4.8.8-7.2 3.5-7.8 8-.6-4.5-3-7.2-7.8-8 4.8-.8 7.2-3.5 7.8-8z', fill: 'currentColor' }],
+        ['circle', { cx: '18.2', cy: '18.2', r: '3.6', fill: 'var(--card, #141418)', stroke: 'currentColor', 'stroke-width': '1.25' }],
+        ['path', { d: 'M15 18.2h6.4M18.2 14.6a4.4 4.4 0 0 0 0 7.2M18.2 14.6a4.4 4.4 0 0 1 0 7.2', fill: 'none', stroke: 'currentColor', 'stroke-width': '1' }],
+      ]),
+    }),
     grok: Object.freeze({
       id: 'grok',
       label: 'Grok',
@@ -99,6 +108,7 @@
     if (/kimi|moonshot/.test(s)) return 'kimi';
     if (/qwen|qwq|tongyi/.test(s)) return 'qwen';
     if (/claude|anthropic/.test(s)) return 'claude';
+    if (/gemini.*web|google[\s_-]*web|gemini-web-/.test(s)) return 'gemini-web';
     if (/gemini|google/.test(s)) return 'gemini';
     if (/grok|x-ai|xai/.test(s)) return 'grok';
     if (/glm|chatglm|zhipu|z\.ai/.test(s)) return 'glm';

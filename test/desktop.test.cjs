@@ -267,9 +267,9 @@ test('discovery is explicit, uses saved profile, accepts object IDs, adds only s
 
 test('card toggle saves provider enabled state and card search matches name, model ID and base URL', async () => {
   const api = mock(); const ui = await load(api.bridge, { uiDir: 'src/core/ui' });
-  const toggle = ui.find('.provider-toggle-input');
+  const toggle = ui.find('#profiles .provider-toggle-input');
   assert.equal(toggle.checked, true);
-  await ui.input('.provider-toggle-input', false, 'change');
+  await ui.input('#profiles .provider-toggle-input', false, 'change');
   assert.equal(called(api, 'save')[0][1].enabled, false);
   assert.equal(called(api, 'save')[0][1].id, 'p1');
   for (const query of ['example', 'family', 'example.invalid']) {

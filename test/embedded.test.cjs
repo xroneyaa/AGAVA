@@ -330,7 +330,7 @@ test('loopback UI trigger requires POST, loopback host, valid origin and per-ses
 });
 
 test('embedded runtime constants, pill injection code and host attachment are safe without Electron', () => {
-  assert.equal(embedded.RUNTIME_VERSION, '3.0.0');
+  assert.equal(embedded.RUNTIME_VERSION, '3.1.0');
   assert.deepEqual(embedded.HOTKEY_KEYS, ['F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11']);
   assert.equal(embedded.DEFAULT_HOTKEY, 'F8');
   const script = embedded.pillScript({ healthy: true, debug: true, route: 'custom', triggerUrl: 'http://127.0.0.1:1234/agava-ui/abc', triggerToken: 'abc', consoleToken: 'c'.repeat(48), hotkey: 'F8', icon: 'data:image/png;base64,AAAA' });

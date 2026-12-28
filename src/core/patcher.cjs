@@ -14,7 +14,7 @@ const { isAntigravityRunningForDir, isAsarUnlocked, clearReadOnlyAttribute, find
 const patternsModule = require('./patterns.cjs');
 const SUPPORTED_VERSIONS = SUPPORTED_ANTIGRAVITY_VERSIONS;
 const VERIFIED_VERSIONS = SUPPORTED_VERSIONS;
-const LEGACY_VERSIONS = ['0.1.0', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.1.7', '0.1.8', '0.2.0', '0.2.2', '0.2.3', '1.0.0', '1.1.0', '1.1.1', '1.2.0', '1.2.1', '2.0.0', '2.0.1', '2.0.2', '2.0.3', '2.1.0', '2.1.1', '2.1.2', '2.1.3', '2.2.0'];
+const LEGACY_VERSIONS = ['0.1.0', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.1.7', '0.1.8', '0.2.0', '0.2.2', '0.2.3', '1.0.0', '1.1.0', '1.1.1', '1.2.0', '1.2.1', '2.0.0', '2.0.1', '2.0.2', '2.0.3', '2.1.0', '2.1.1', '2.1.2', '2.1.3', '2.2.0', '3.0.0'];
 const { RUNTIME_VERSION } = require('./meta.cjs');
 const MARKER = `/* antigravity-openai-bridge:${RUNTIME_VERSION} */`;
 const runtimeVersion = source => /\/\* antigravity-openai-bridge:(\d+\.\d+\.\d+) \*\//.exec(source)?.[1] ?? null;
@@ -73,6 +73,7 @@ const RUNTIME_CORE_FILES = Object.freeze([
   'system-prompt.cjs', 'router.cjs', 'relay.cjs', 'relay-manager.cjs',
   'compat-errors.cjs', 'data-dir.cjs', 'logger.cjs', 'ui-theme.cjs', 'embedded.cjs', 'diagnostics.cjs',
   'orchestrator.cjs', 'hub-bundle-patcher.cjs', 'chat-stats.cjs',
+  'gemini-web/browser.cjs', 'gemini-web/bridge.cjs', 'gemini-web/safety.cjs',
   'patches/model-menu-patch.cjs', 'patches/model-menu-runtime.js',
   'patches/context-usage-patch.cjs', 'patches/context-usage-runtime.js',
   'presets.cjs', 'smart-setup.cjs', 'login-doctor.cjs', 'oauth-url.cjs',

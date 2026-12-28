@@ -22,6 +22,7 @@ const api = {
   setLanguage: language => invoke('bridge:set-language', language),
   setAutoCloseAndRestart: value => invoke('bridge:set-auto-close-restart', value),
   chooseInstall: () => invoke('bridge:choose-install'),
+  pickBrowser: () => invoke('bridge:pick-browser'),
   inspect: directory => invoke('bridge:inspect', directory),
   prepare: (directory, options) => invoke('bridge:prepare', directory, options),
   apply: options => invoke('bridge:apply', options),

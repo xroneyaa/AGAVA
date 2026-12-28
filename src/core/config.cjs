@@ -11,6 +11,8 @@ const { normalizeSystemPromptPreset, normalizeSystemPromptSettings, isKnownSyste
 const { LEGACY_THINKING_EFFORTS, THINKING_LEVEL_EFFORTS, normalizeThinkingEffort } = require('./protocol.cjs');
 const { validateModelRoles, validateOrchestratorSettings, readOrchestratorConfig } = require('./orchestrator.cjs');
 const { normalizeIconId } = require('./ui/model-icons.cjs');
+const { readGeminiWebModelsCache } = require('./gemini-web/bridge.cjs');
+const { validateSafetySettings, resolveSafetyProfile, SAFETY_PROFILE_NAMES } = require('./gemini-web/safety.cjs');
 
 const CONFIG_DIR = dataDirs.dataDir();
 const RUNTIME_DIR = dataDirs.runtimeDir();
@@ -293,6 +295,8 @@ const GLOBAL_SETTINGS_DEFAULTS = Object.freeze({
   hideUpgradeBanner: false,
   hideClaudeQuota: false,
   showChatGoogleLimits: true,
+  showGeminiWebUsage: true,
+  showProviderInModelNames: false,
   routeHistoryLimit: 25,
   showUsageInChatCorner: true,
   systemPrompt: Object.freeze({
@@ -378,6 +382,12 @@ function validateGlobalSettings(input, { tolerant = false } = {}) {
   if (raw.showChatGoogleLimits !== undefined && typeof raw.showChatGoogleLimits !== 'boolean' && !tolerant) {
     throw new Error('showChatGoogleLimits must be a boolean.');
   }
+  if (raw.showGeminiWebUsage !== undefined && typeof raw.showGeminiWebUsage !== 'boolean' && !tolerant) {
+    throw new Error('showGeminiWebUsage must be a boolean.');
+  }
+  if (raw.showProviderInModelNames !== undefined && typeof raw.showProviderInModelNames !== 'boolean' && !tolerant) {
+    throw new Error('showProviderInModelNames must be a boolean.');
+  }
   let routeHistoryLimit = 25;
   if (raw.routeHistoryLimit !== undefined) {
     const rl = raw.routeHistoryLimit === '\u221e' || raw.routeHistoryLimit === 'all' || raw.routeHistoryLimit === 0 ? 'all' : Number(raw.routeHistoryLimit);
@@ -389,10 +399,95 @@ function validateGlobalSettings(input, { tolerant = false } = {}) {
     hideUpgradeBanner: raw.hideUpgradeBanner === true,
     hideClaudeQuota: raw.hideClaudeQuota === true,
     showChatGoogleLimits: raw.showChatGoogleLimits !== false,
+    showGeminiWebUsage: raw.showGeminiWebUsage !== false,
+    showProviderInModelNames: raw.showProviderInModelNames === true,
     routeHistoryLimit,
     showUsageInChatCorner: raw.showUsageInChatCorner !== false,
     systemPrompt: validateGlobalSystemPrompt(raw.systemPrompt, { tolerant }),
   };
+}
+
+const GEMINI_WEB_DEFAULTS = Object.freeze({
+  enabled: false,
+  safeMode: true,
+  chromePath: '',
+  cdpPort: 9333,
+  modelFlags: Object.freeze({}),
+});
+
+function validateGeminiWebSettings(input, { tolerant = false } = {}) {
+  if (input !== undefined && (input === null || typeof input !== 'object' || Array.isArray(input)) && !tolerant) {
+    throw new Error('Google Web settings must be an object.');
+  }
+  const raw = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  const enabled = raw.enabled === true;
+  if (!tolerant && raw.enabled !== undefined && typeof raw.enabled !== 'boolean') {
+    throw new Error('Google Web enabled must be a boolean.');
+  }
+  const safeMode = raw.safeMode === undefined ? GEMINI_WEB_DEFAULTS.safeMode : (raw.safeMode === true);
+  if (!tolerant && raw.safeMode !== undefined && typeof raw.safeMode !== 'boolean') {
+    throw new Error('Google Web safeMode must be a boolean.');
+  }
+  const hasExplicitSafetyProfile = Boolean(raw.safety && typeof raw.safety === 'object' && typeof raw.safety.profile === 'string' && SAFETY_PROFILE_NAMES.includes(raw.safety.profile.trim().toLowerCase()));
+  let safetyInput = raw.safety;
+  if (!hasExplicitSafetyProfile) {
+    safetyInput = { ...(raw.safety && typeof raw.safety === 'object' ? raw.safety : {}), profile: safeMode ? 'balanced' : 'fast' };
+  }
+  const safety = validateSafetySettings(safetyInput, { tolerant, safeMode });
+  const effectiveSafeMode = hasExplicitSafetyProfile ? (safety.profile !== 'fast') : safeMode;
+  let chromePath = '';
+  if (typeof raw.chromePath === 'string') {
+    chromePath = raw.chromePath.trim();
+    if (chromePath.length > 1000 || /[\x00-\x1f\x7f]/.test(chromePath)) {
+      if (!tolerant) throw new Error('Invalid browser executable path.');
+      chromePath = '';
+    }
+  } else if (raw.chromePath !== undefined && raw.chromePath !== null && !tolerant) {
+    throw new Error('Browser executable path must be a string.');
+  }
+  let cdpPort = GEMINI_WEB_DEFAULTS.cdpPort;
+  if (raw.cdpPort !== undefined && raw.cdpPort !== null && raw.cdpPort !== '') {
+    const p = Number(raw.cdpPort);
+    if (!Number.isSafeInteger(p) || p < 1024 || p > 65535) {
+      if (!tolerant) throw new Error('CDP port must be an integer from 1024 to 65535.');
+    } else {
+      cdpPort = p;
+    }
+  }
+  const modelFlags = {};
+  if (raw.modelFlags && typeof raw.modelFlags === 'object' && !Array.isArray(raw.modelFlags)) {
+    for (const [key, val] of Object.entries(raw.modelFlags)) {
+      if (!key || key === '__proto__' || typeof val !== 'object' || val === null || Array.isArray(val)) continue;
+      modelFlags[key] = {
+        enabledInSelector: val.enabledInSelector !== false,
+        allowAsOrchestrator: val.allowAsOrchestrator !== false,
+        allowAsExecutor: val.allowAsExecutor !== false,
+      };
+    }
+  }
+  return { enabled, safeMode: effectiveSafeMode, chromePath, cdpPort, modelFlags, safety };
+}
+
+function readGeminiWebConfig(directory = CONFIG_DIR) {
+  try {
+    const file = path.join(directory, 'config.json');
+    if (!fs.existsSync(file)) return validateGeminiWebSettings(undefined, { tolerant: true });
+    const document = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+    return validateGeminiWebSettings(document && typeof document === 'object' ? document.geminiWeb : undefined, { tolerant: true });
+  } catch {
+    return validateGeminiWebSettings(undefined, { tolerant: true });
+  }
+}
+
+function nextWebSlot(used) {
+  let slot = 900;
+  while (used.has(slot) && slot < 999) slot++;
+  if (slot >= 999) {
+    slot = 400;
+    while (used.has(slot) && slot < 999) slot++;
+  }
+  used.add(slot);
+  return slot;
 }
 
 function readGlobalSettingsConfig(directory = CONFIG_DIR) {
@@ -760,6 +855,36 @@ class ConfigStore {
     return settings.debugLogging;
   }
 
+  readGeminiWeb() {
+    const config = this.read();
+    return validateGeminiWebSettings(config.geminiWeb, { tolerant: true });
+  }
+
+  saveGeminiWeb(input) {
+    const config = this.read();
+    const cur = validateGeminiWebSettings(config.geminiWeb, { tolerant: true });
+    const patch = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+    const merged = {
+      ...cur,
+      ...patch,
+      modelFlags: patch.modelFlags && typeof patch.modelFlags === 'object' && !Array.isArray(patch.modelFlags)
+        ? { ...cur.modelFlags, ...patch.modelFlags }
+        : cur.modelFlags,
+    };
+    const explicitSafetyProfile = patch.safety && typeof patch.safety === 'object' && typeof patch.safety.profile === 'string' && SAFETY_PROFILE_NAMES.includes(patch.safety.profile.trim().toLowerCase());
+    if (!explicitSafetyProfile && typeof patch.safeMode === 'boolean') {
+      const nextProfile = patch.safeMode === false ? 'fast' : (cur.safety?.profile === 'fast' ? 'balanced' : (cur.safety?.profile || 'balanced'));
+      merged.safety = { ...(cur.safety || {}), ...(patch.safety && typeof patch.safety === 'object' ? patch.safety : {}), profile: nextProfile };
+      merged.safeMode = nextProfile !== 'fast';
+    } else if (patch.safety && typeof patch.safety === 'object') {
+      merged.safety = { ...(cur.safety || {}), ...patch.safety };
+    }
+    const geminiWeb = validateGeminiWebSettings(merged);
+    config.geminiWeb = geminiWeb;
+    atomicWrite(this.file, JSON.stringify(config, null, 2) + '\n');
+    return geminiWeb;
+  }
+
   // Per-profile inheritance: profile.systemPromptPreset === 'inherit' falls back to global settings.
   resolveProfilePrompt(profile, globalPrompt) {
     const inherit = profile?.systemPromptPreset === 'inherit' || profile?.systemPromptEnabled === undefined && profile?.systemPromptPreset === undefined;
@@ -885,8 +1010,12 @@ class ConfigStore {
 
   resolvedModels() {
     const source = fs.existsSync(this.file) ? fs.readFileSync(this.file, 'utf8') : '';
-    if (this.resolvedCache?.source === source) return this.resolvedCache.models;
-    const models = this.read().profiles.filter(p => p.enabled).flatMap(p => {
+    const webCacheFile = path.join(this.directory, 'gemini-web-models.json');
+    const webSource = fs.existsSync(webCacheFile) ? fs.readFileSync(webCacheFile, 'utf8') : '';
+    const cacheKey = source + '\0' + webSource;
+    if (this.resolvedCache?.source === cacheKey) return this.resolvedCache.models;
+    const config = this.read();
+    const models = config.profiles.filter(p => p.enabled).flatMap(p => {
       const secrets = this.unseal(p);
       const spoofOpenCode = p.spoofOpenCode === true;
       const context = {
@@ -897,10 +1026,73 @@ class ConfigStore {
       };
       return p.models.filter(m => m.enabled).map(m => this.resolveProfileModel(p, m, context));
     });
-    this.resolvedCache = { source, models };
+    const gweb = validateGeminiWebSettings(config.geminiWeb, { tolerant: true });
+    if (gweb.enabled === true) {
+      const usedSlots = new Set(models.map(m => Number(m.slot)).filter(n => Number.isInteger(n) && n > 0));
+      const allocWebSlot = () => {
+        const s = nextWebSlot(usedSlots);
+        usedSlots.add(s);
+        return s;
+      };
+      const webCache = readGeminiWebModelsCache(this.directory);
+      for (const wm of webCache.models) {
+        if (!wm || wm.locked === true || wm.enabled === false) continue;
+        const thinkingLevels = THINKING_LEVEL_EFFORTS.filter(level =>
+          (Array.isArray(wm.efforts) ? wm.efforts : []).map(normalizeThinkingEffort).includes(level)
+        );
+        const supportsThinking = thinkingLevels.length >= 2;
+        const thinkingSlots = {};
+        if (supportsThinking) {
+          for (const lvl of thinkingLevels) thinkingSlots[lvl] = allocWebSlot();
+        }
+        const baseSlot = allocWebSlot();
+        const defaultEffort = thinkingLevels.includes('high') ? 'high' : (thinkingLevels.includes('medium') ? 'medium' : (thinkingLevels[0] || ''));
+        const flags = gweb.modelFlags?.[wm.id] || {};
+        const enabledInSelector = flags.enabledInSelector !== false;
+        const allowAsOrchestrator = flags.allowAsOrchestrator !== false;
+        const allowAsExecutor = flags.allowAsExecutor !== false;
+        const displayLabel = /\(\s*web\s*\)/i.test(wm.label) ? wm.label : `${wm.label} (Web)`;
+        models.push({
+          id: wm.id,
+          slot: baseSlot,
+          thinkingSlots,
+          model: wm.id,
+          webName: wm.webName || wm.label,
+          webEfforts: Array.isArray(wm.efforts) ? [...wm.efforts] : [],
+          label: displayLabel,
+          icon: 'gemini-web',
+          profileId: 'google-web',
+          profileName: 'Google Web',
+          source: 'gemini-web',
+          enabled: true,
+          enabledInSelector,
+          allowAsOrchestrator,
+          allowAsExecutor,
+          roles: ['chat', ...(allowAsExecutor ? ['executor'] : []), ...(allowAsOrchestrator ? ['orchestrator'] : [])],
+          contextWindow: 1000000,
+          maxOutputTokens: 65536,
+          reasoningEffort: defaultEffort,
+          tokenParameter: 'auto',
+          parameterMode: 'auto',
+          advancedParameters: false,
+          supportsImages: true,
+          supportsThinking,
+          thinkingLevels,
+          earlyCompaction: false,
+          compactionPercent: 80,
+          apiMode: 'chat',
+          baseUrl: 'https://gemini.google.com/app',
+          timeoutMs: 180000,
+          relay: { enabled: false, proxyMode: 'direct', proxyUrl: '', forceStream: false, filterPlaceholders: false, timeoutMs: 180000 },
+          apiKey: '',
+          headers: {},
+        });
+      }
+    }
+    this.resolvedCache = { source: cacheKey, models };
     return models;
   }
 }
 
-module.exports = { MAX_CONTEXT_WINDOW, ConfigStore, CONFIG_DIR, LOGS_DIR, BACKUPS_DIR, RUNTIME_DIR, runtimeDir: dataDirs.runtimeDir, GLOBAL_SETTINGS_DEFAULTS, SYSTEM_PROMPT_RULE_LIMIT, OPENCODE_USER_AGENT, API_MODES, BYPASS_DEFAULTS, BYPASS_MODES, applyOpenCodeProfile, atomicWrite, normalizeBaseUrl, endpoint, validateHeaders, validateModel, validateRelay,
-  validateBypass, readBypassConfig, validateOrchestratorSettings, readOrchestratorConfig, validateModelRoles, validateGlobalSystemPrompt, validateGlobalSettings, readGlobalSettingsConfig, redactProxyUrl, normalizeProxyUrl };
+module.exports = { MAX_CONTEXT_WINDOW, ConfigStore, CONFIG_DIR, LOGS_DIR, BACKUPS_DIR, RUNTIME_DIR, runtimeDir: dataDirs.runtimeDir, GLOBAL_SETTINGS_DEFAULTS, GEMINI_WEB_DEFAULTS, SYSTEM_PROMPT_RULE_LIMIT, OPENCODE_USER_AGENT, API_MODES, BYPASS_DEFAULTS, BYPASS_MODES, applyOpenCodeProfile, atomicWrite, normalizeBaseUrl, endpoint, validateHeaders, validateModel, validateRelay,
+  validateBypass, readBypassConfig, validateOrchestratorSettings, readOrchestratorConfig, validateModelRoles, validateGlobalSystemPrompt, validateGlobalSettings, readGlobalSettingsConfig, validateGeminiWebSettings, readGeminiWebConfig, redactProxyUrl, normalizeProxyUrl };

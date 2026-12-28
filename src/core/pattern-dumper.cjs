@@ -324,6 +324,7 @@ function checkHubPatchResolvers(hubText) {
       { id: 'selector-modelOptions-prepare', re: new RegExp('modelOptions:(' + ID_PAT + ')\\.modelOptions,selectedModel:\\1\\.selectedModel,', 'g'), required: false },
       { id: 'rpc-sorts-grouped-prepare', re: new RegExp('(' + ID_PAT + ')=(' + ID_PAT + ')\\((' + ID_PAT + ')\\.modelSorts\\),(' + ID_PAT + ')=\\3\\.groupedModels\\?\\?\\3\\.userStatus\\?\\.cascadeModelConfigData\\?\\.groupedModels,', 'g'), required: false },
       { id: 'stock-effort-side-offset', re: /side:"right",align:"start",className:"min-w-40 max-w-60"/g, required: false },
+      { id: 'qBd-trigger-display', re: new RegExp('chrome\\.i18n\\.getMessage\\("8769321861848199692"\\)', 'g'), required: false },
       { id: 'XBd-hide-upgrade', re: new RegExp(ID_PAT + '=chrome\\.i18n\\.getMessage\\("8658516442183101445"\\);return\\s+' + ID_PAT + '\\|\\|' + ID_PAT + '\\|\\|' + ID_PAT + '\\|\\|' + ID_PAT + '\\|\\|' + ID_PAT + '\\?', 'g'), required: true },
     ];
     for (const item of menuAnchors) {

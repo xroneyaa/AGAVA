@@ -1185,6 +1185,20 @@ function registerIpcHandlers() {
     googleSystemPrompt: readGoogleSystemPromptSettings(localDir),
     bypass: routingBypass(),
     orchestrator: store().readOrchestrator(),
+    geminiWeb: store().readGeminiWeb(),
+    geminiWebSafety: (() => { try { return getEmbeddedGwebBridge().getSafetyStatus(); } catch { return null; } })(),
+    geminiWebModels: (() => { try { return require('./gemini-web/bridge.cjs').readGeminiWebModelsCache(CONFIG_DIR).models; } catch { return []; } })(),
+    uiSettings: (() => {
+      const gs = store().readGlobalSettings();
+      return {
+        hideUpgradeBanner: gs.hideUpgradeBanner === true,
+        hideClaudeQuota: gs.hideClaudeQuota === true,
+        showChatGoogleLimits: gs.showChatGoogleLimits !== false,
+        showGeminiWebUsage: gs.showGeminiWebUsage !== false,
+        showProviderInModelNames: gs.showProviderInModelNames === true,
+        routeHistoryLimit: gs.routeHistoryLimit === 'all' ? 'all' : (Number(gs.routeHistoryLimit) === 100 ? 100 : 25),
+      };
+    })(),
     stockCatalogModels: (() => { try { return require('./router.cjs').getStockCatalogModels(); } catch { return []; } })(),
     providerPresets: providerPresets(),
     customPresets: presets().list(),
@@ -1463,6 +1477,8 @@ function registerIpcHandlers() {
       hideUpgradeBanner: s.hideUpgradeBanner === true,
       hideClaudeQuota: s.hideClaudeQuota === true,
       showChatGoogleLimits: s.showChatGoogleLimits !== false,
+      showGeminiWebUsage: s.showGeminiWebUsage !== false,
+      showProviderInModelNames: s.showProviderInModelNames === true,
       routeHistoryLimit: s.routeHistoryLimit === 'all' ? 'all' : (Number(s.routeHistoryLimit) === 100 ? 100 : 25),
     };
   });
@@ -1473,6 +1489,8 @@ function registerIpcHandlers() {
     if (Object.prototype.hasOwnProperty.call(patch, 'hideUpgradeBanner')) next.hideUpgradeBanner = patch.hideUpgradeBanner === true;
     if (Object.prototype.hasOwnProperty.call(patch, 'hideClaudeQuota')) next.hideClaudeQuota = patch.hideClaudeQuota === true;
     if (Object.prototype.hasOwnProperty.call(patch, 'showChatGoogleLimits')) next.showChatGoogleLimits = patch.showChatGoogleLimits !== false;
+    if (Object.prototype.hasOwnProperty.call(patch, 'showGeminiWebUsage')) next.showGeminiWebUsage = patch.showGeminiWebUsage !== false;
+    if (Object.prototype.hasOwnProperty.call(patch, 'showProviderInModelNames')) next.showProviderInModelNames = patch.showProviderInModelNames === true;
     if (Object.prototype.hasOwnProperty.call(patch, 'routeHistoryLimit')) {
       const rl = patch.routeHistoryLimit === 'all' || patch.routeHistoryLimit === '\u221e' ? 'all' : Number(patch.routeHistoryLimit);
       if (rl === 25 || rl === 100 || rl === 'all') next.routeHistoryLimit = rl;
@@ -1482,10 +1500,101 @@ function registerIpcHandlers() {
       hideUpgradeBanner: saved.hideUpgradeBanner === true,
       hideClaudeQuota: saved.hideClaudeQuota === true,
       showChatGoogleLimits: saved.showChatGoogleLimits !== false,
+      showGeminiWebUsage: saved.showGeminiWebUsage !== false,
+      showProviderInModelNames: saved.showProviderInModelNames === true,
       routeHistoryLimit: saved.routeHistoryLimit === 'all' ? 'all' : (Number(saved.routeHistoryLimit) === 100 ? 100 : 25),
     };
     sendRuntimeEvent({ type: 'ui-settings-changed', ...payload });
     return payload;
+  });
+
+  // Google Web (Chromium CDP) IPC endpoints
+  let _embeddedGwebBridge = null;
+  const getEmbeddedGwebBridge = () => {
+    const ctrl = ensureContext().routerController;
+    if (ctrl && typeof ctrl.getGeminiWebBridge === 'function') {
+      const rb = ctrl.getGeminiWebBridge();
+      if (rb) return rb;
+    }
+    if (!_embeddedGwebBridge) {
+      const { GeminiWebBridge } = require('./gemini-web/bridge.cjs');
+      _embeddedGwebBridge = new GeminiWebBridge({
+        dataDir: localDir,
+        getConfig: () => store().readGeminiWeb(),
+      });
+    }
+    return _embeddedGwebBridge;
+  };
+  handle('agava:gemini-web-get', () => {
+    const { readGeminiWebModelsCache } = require('./gemini-web/bridge.cjs');
+    const { validateBrowserExecutable } = require('./gemini-web/browser.cjs');
+    const cfg = store().readGeminiWeb();
+    const cache = readGeminiWebModelsCache(localDir);
+    const validation = cfg.chromePath ? validateBrowserExecutable(cfg.chromePath) : null;
+    const geminiWebSafety = getEmbeddedGwebBridge().getSafetyStatus();
+    return { config: cfg, models: cache.models, syncedAt: cache.syncedAt, validation, geminiWebSafety };
+  });
+  handle('agava:gemini-web-save', input => {
+    const { validateBrowserExecutable } = require('./gemini-web/browser.cjs');
+    const { readGeminiWebModelsCache } = require('./gemini-web/bridge.cjs');
+    const saved = store().saveGeminiWeb(input);
+    const cache = readGeminiWebModelsCache(localDir);
+    const validation = saved.chromePath ? validateBrowserExecutable(saved.chromePath) : null;
+    const geminiWebSafety = getEmbeddedGwebBridge().getSafetyStatus();
+    sendRuntimeEvent({ type: 'gemini-web-changed', config: saved, models: cache.models, syncedAt: cache.syncedAt, geminiWebSafety });
+    updatePillState();
+    return { config: saved, models: cache.models, syncedAt: cache.syncedAt, validation, geminiWebSafety };
+  });
+  handle('agava:gemini-web-scan', () => {
+    const { scanChromiumBrowsers } = require('./gemini-web/browser.cjs');
+    return { browsers: scanChromiumBrowsers() };
+  });
+  handle('agava:gemini-web-pick-browser', async () => {
+    const { validateBrowserExecutable } = require('./gemini-web/browser.cjs');
+    const russian = loadUiPreferences().language === 'ru';
+    const parent = dialogParent();
+    const options = {
+      title: russian ? 'Выберите Chromium-браузер (.exe)' : 'Select Chromium browser (.exe)',
+      properties: ['openFile'],
+      filters: [{ name: russian ? 'Исполняемые файлы (*.exe)' : 'Executable files (*.exe)', extensions: ['exe'] }],
+    };
+    const res = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options);
+    if (res.canceled || !res.filePaths?.[0]) return { canceled: true, path: null, validation: null };
+    const picked = res.filePaths[0];
+    return { canceled: false, path: picked, validation: validateBrowserExecutable(picked) };
+  });
+  handle('agava:gemini-web-action', async (action, payload = {}) => {
+    const { readGeminiWebModelsCache } = require('./gemini-web/bridge.cjs');
+    const bridge = getEmbeddedGwebBridge();
+    const act = String(action || '').trim();
+    if (act === 'show') return bridge.showBrowser();
+    if (act === 'hide') return bridge.hideBrowser();
+    if (act === 'stop') return bridge.stopGeneration();
+    if (act === 'close') return bridge.close();
+    if (act === 'usage') return bridge.browser.getUsage({ force: payload?.force === true, manual: true });
+    if (act === 'safety') return bridge.getSafetyStatus();
+    if (act === 'reset-breaker' || act === 'reset-counters') {
+      const safety = act === 'reset-breaker' ? bridge.resetSafetyBreaker() : bridge.resetSendCounters();
+      const cache = readGeminiWebModelsCache(localDir);
+      sendRuntimeEvent({ type: 'gemini-web-changed', config: store().readGeminiWeb(), models: cache.models, syncedAt: cache.syncedAt, geminiWebSafety: safety });
+      return safety;
+    }
+    if (act === 'sync-models') {
+      const res = await bridge.syncModels();
+      if (!res || res.ok === false || !Array.isArray(res.models) || res.models.length === 0) {
+        const errMsg = res?.error || 'No Google Web models found. Sign in to Gemini Web and try again.';
+        sendRuntimeEvent({ type: 'gemini-web-sync-error', error: errMsg });
+        return { ok: false, error: errMsg, models: res?.models || [] };
+      }
+      sendRuntimeEvent({ type: 'gemini-web-changed', config: store().readGeminiWeb(), models: res.models, syncedAt: res.syncedAt });
+      return res;
+    }
+    if (act === 'set-model-enabled') {
+      const saved = bridge.setModelEnabled(payload?.modelId, payload?.enabled === true);
+      sendRuntimeEvent({ type: 'gemini-web-changed', config: store().readGeminiWeb(), models: saved.models, syncedAt: saved.syncedAt });
+      return saved;
+    }
+    return bridge.status({ withUsage: true, manual: payload?.manual !== false, forceUsage: payload?.force === true });
   });
   handle('agava:set-debug-logging', enabled => {
     if (typeof enabled !== 'boolean') throw new Error('Debug logging must be a boolean.');
@@ -2846,5 +2955,5 @@ module.exports = {
   findOpenWindow, positionOverHost, pillScript, PILL_STYLE, resolveIconPath, PILL_ICON_DATA_URI,
   buildRuntimeContext, sendRuntimeEvent, sendHostEvent, restartAntigravity, createLoopbackTriggerToken,
   setRouterController, setLastUpstreamError, getLastUpstreamError, sanitizeUpstreamError, pickerModelsPayload, handlePickerCommand,
-  runtimeState,
+  runtimeState, runtimeContext,
 };

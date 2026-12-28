@@ -415,6 +415,35 @@ function patchModelMenu(sourceText) {
     text = replaceOnce(text, stockEffortSmAnchor, 'side:"right",align:"start",offset:AgavaHub.SUBPANEL_RM_OFFSET,className:"min-w-40 max-w-60"', 'stock-effort-side-offset');
   }
 
+  // 2f. Optional qBd bottom chat trigger display patch so external (Custom API / Google Web) Orchestrator
+  // models & showProviderInModelNames reflect live inside the trigger button under the chat input.
+  const qbdRe = new RegExp(
+    'var\\s+\\{label:(' + ID + '),tooltipContent:(' + ID + '),effortLabel:(' + ID + '),hasEffort:(' + ID + '),plannerLabel:(' + ID + '),triggerIconDetails:(' + ID + ')\\}=\\(0,(' + ID + ')\\.useMemo\\)\\(\\(\\)=>\\{var\\s+(' + ID + ')=chrome\\.i18n\\.getMessage\\("8769321861848199692"\\);([\\s\\S]{1,1200}?)return\\{label:\\8,tooltipContent:(' + ID + '),effortLabel:(' + ID + '),hasEffort:(' + ID + '),plannerLabel:(' + ID + '),triggerIconDetails:(' + ID + ')\\}\\},\\[([^\\]]+)\\]\\)',
+    'g',
+  );
+  const qbdMatches = [...text.matchAll(qbdRe)];
+  if (qbdMatches.length === 1) {
+    const qm = qbdMatches[0];
+    const body = qm[9];
+    const lm = new RegExp('(' + ID + ')&&\\((' + ID + ')\\?\\([^=]+="Orchestrator"').exec(body);
+    const gm = new RegExp('groups:(' + ID + '),').exec(body);
+    const sm = new RegExp('selectedModel:(' + ID + '),').exec(body);
+    if (lm && gm && sm) {
+      const reactVar = qm[7];
+      const nVar = lm[1];
+      const isOrchVar = lm[2];
+      const groupsVar = gm[1];
+      const mVar = sm[1];
+      const snapVar = '__agavaTrigSnap';
+      const repl =
+        `var ${snapVar}=typeof ${reactVar}.useSyncExternalStore==="function"?${reactVar}.useSyncExternalStore(AgavaHub.subscribe,AgavaHub.getSnapshot,AgavaHub.getSnapshot):null;` +
+        `var {label:${qm[1]},tooltipContent:${qm[2]},effortLabel:${qm[3]},hasEffort:${qm[4]},plannerLabel:${qm[5]},triggerIconDetails:${qm[6]}}=(0,${reactVar}.useMemo)(()=>{var ${qm[8]}=chrome.i18n.getMessage("8769321861848199692");${body}` +
+        `return AgavaHub.resolveTriggerDisplay({isOrchestrator:Boolean(${isOrchVar}),selectedModel:${nVar}||${mVar},groups:${groupsVar},label:${qm[8]},tooltipContent:${qm[10]},effortLabel:${qm[11]},hasEffort:${qm[12]},plannerLabel:${qm[13]},triggerIconDetails:${qm[14]}})},[${qm[15]},${snapVar}])`;
+      if (countOccurrences(text, qm[0]) !== 1) throw new Error('Model menu anchor mismatch: qBd-trigger-display');
+      text = text.replace(qm[0], () => repl);
+    }
+  }
+
   // 3. Inject deps + runtime INSIDE the main IIFE right after `(function(){'use strict';`.
   // All references to resolved Closure vars are inside lazy getters on `D`, so TDZ/hoisting is safe.
   const injection = `${MODEL_MENU_PATCH_MARKER};var AgavaHub;(function(){var D=${buildDepsDeclaration(res)};AgavaHub=(${runtimeSource.trim()})(D);AgavaHub._pinnedOrchestratorFooter=${pinnedOrchFooter ? 'true' : 'false'};})();`;

@@ -317,7 +317,9 @@ test('prepare stages all runtime core modules and their relative dependencies', 
     const content = readEntry(staged, `dist/openai-bridge/core/${name}`);
     assert.ok(content.equals(fs.readFileSync(path.join('src/core', name))), name);
     for (const match of content.toString('utf8').matchAll(/require\(['"]\.\/([^'"]+)['"]\)/g)) {
-      assert.ok(readEntry(staged, `dist/openai-bridge/core/${match[1]}`), `${name} requires missing ${match[1]}`);
+      const relDir = path.posix.dirname(name);
+      const depPath = relDir === '.' ? match[1] : path.posix.join(relDir, match[1]);
+      assert.ok(readEntry(staged, `dist/openai-bridge/core/${depPath}`), `${name} requires missing ${depPath}`);
     }
   }
   assert.ok(readEntry(staged, 'dist/openai-bridge/bootstrap.cjs').equals(fs.readFileSync('src/runtime/bootstrap.cjs')));

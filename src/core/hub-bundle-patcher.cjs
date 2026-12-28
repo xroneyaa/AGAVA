@@ -10,7 +10,7 @@ const vm = require('node:vm');
 const crypto = require('node:crypto');
 const { RUNTIME_VERSION } = require('./meta.cjs');
 
-const CACHE_FORMAT_VERSION = 10;
+const CACHE_FORMAT_VERSION = 11;
 const MAX_ORCHESTRATOR_BODY_BYTES = 64 * 1024;
 const DEFAULT_PROXY_TIMEOUT_MS = 4000;
 const DEFAULT_MAIN_JS_TIMEOUT_MS = 15000;
@@ -22,6 +22,9 @@ const PATCHER_SOURCE_FILES = Object.freeze([
   'patches/context-usage-patch.cjs',
   'patches/context-usage-runtime.js',
   'ui/model-icons.cjs',
+  'gemini-web/browser.cjs',
+  'gemini-web/bridge.cjs',
+  'gemini-web/safety.cjs',
 ]);
 
 function computePatcherSourceHash() {
@@ -955,6 +958,20 @@ function installHubBundlePatcher(options = {}) {
       }
     }
 
+    if ((u.pathname === '/__agava_hub__/gemini-web/status' || u.pathname === '/__agava_hub__/gemini-web/scan' || u.pathname === '/__agava_hub__/gemini-web/safety') && method === 'GET') {
+      if (!isAllowedHubOrigin(request, u)) {
+        return jsonResponse({ ok: false, error: 'forbidden origin' }, 403);
+      }
+      try {
+        const endpoint = resolveRouterEndpoint(options);
+        if (!endpoint) return jsonResponse({ ok: false, error: 'agava unavailable' }, 502);
+        return await requestRouterViaHttp(endpoint, 'GET', u.pathname.replace('/__agava_hub__/', ''), null, 15000);
+      } catch (err) {
+        safeLog(options.log, 'gemini-web GET proxy failed: ' + sanitizeError(err));
+        return jsonResponse({ ok: false, error: 'agava unavailable' }, 502);
+      }
+    }
+
     const HUB_POST_ROUTES = {
       '/__agava_hub__/orchestrator': 'orchestrator',
       '/__agava_hub__/mode': 'mode',
@@ -965,6 +982,12 @@ function installHubBundlePatcher(options = {}) {
       '/__agava_hub__/active-chat': 'active-chat',
       '/__agava_hub__/chat-deleted': 'chat-deleted',
       '/__agava_hub__/chat-sync': 'chat-sync',
+      '/__agava_hub__/pick-browser': 'pick-browser',
+      '/__agava_hub__/gemini-web/sync-models': 'gemini-web/sync-models',
+      '/__agava_hub__/gemini-web/usage/refresh': 'gemini-web/usage/refresh',
+      '/__agava_hub__/gemini-web/action': 'gemini-web/action',
+      '/__agava_hub__/gemini-web/safety/reset-breaker': 'gemini-web/safety/reset-breaker',
+      '/__agava_hub__/gemini-web/safety/reset-counters': 'gemini-web/safety/reset-counters',
     };
     if (HUB_POST_ROUTES[u.pathname] && method === 'POST') {
       if (!isAllowedHubOrigin(request, u)) {
@@ -984,7 +1007,10 @@ function installHubBundlePatcher(options = {}) {
       try {
         const endpoint = resolveRouterEndpoint(options);
         if (!endpoint) return jsonResponse({ ok: false, error: 'agava unavailable' }, 502);
-        return await requestRouterViaHttp(endpoint, 'POST', HUB_POST_ROUTES[u.pathname], bodyBuffer, proxyTimeoutMs);
+        const routeTimeout = u.pathname === '/__agava_hub__/pick-browser' ? 120000
+          : (u.pathname.startsWith('/__agava_hub__/gemini-web/safety/') ? 15000
+            : (u.pathname.startsWith('/__agava_hub__/gemini-web/') ? 45000 : proxyTimeoutMs));
+        return await requestRouterViaHttp(endpoint, 'POST', HUB_POST_ROUTES[u.pathname], bodyBuffer, routeTimeout);
       } catch (err) {
         safeLog(options.log, 'orchestrator proxy failed: ' + sanitizeError(err));
         return jsonResponse({ ok: false, error: 'agava unavailable' }, 502);

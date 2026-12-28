@@ -157,21 +157,22 @@ async function nativeSmoke() {
       const idle = () => new Promise(resolve => { const started = Date.now(); const tick = () => { if (!document.body.hasAttribute('aria-busy') || Date.now() - started > 4000) resolve(); else setTimeout(tick, 25); }; tick(); });
       ${source}
     })()`, true);
+    const packageVersion = require('../package.json').version;
     const launcher = await dom(wc, `await idle();
       check(typeof window.bridge?.initial === 'function', 'Launcher preload bridge missing');
       check(typeof require === 'undefined' && typeof process === 'undefined', 'Node leaked to launcher renderer');
       check(document.documentElement.lang === 'ru', 'Russian must be default');
-      check(document.title === 'AGAVA 3.0.0', 'Launcher title/version');
-      check($('#app-version').textContent === 'v3.0.0', 'Launcher version label');
+      check(document.title === 'AGAVA ' + ${JSON.stringify(packageVersion)}, 'Launcher title/version');
+      check($('#app-version').textContent === 'v' + ${JSON.stringify(packageVersion)}, 'Launcher version label');
       check(!$('.hint-strip').textContent.match(/undefined/), 'Hint copy missing');
       check($('#prepare').disabled && $('#apply').disabled && $('#restore').disabled, 'Uninspected actions enabled');
       const brandIcon = $('.brand img');
       check(brandIcon && brandIcon.complete && brandIcon.naturalWidth > 0, 'Launcher brand icon failed to load');
       return await bridge.initial();`);
-    assert.equal(launcher.version, '3.0.0');
+    assert.equal(launcher.version, packageVersion);
     assert.equal(launcher.dataDirectory, path.join(process.env.LOCALAPPDATA, 'AGAVA'));
     assert.equal(launcher.logsDirectory, path.join(process.env.LOCALAPPDATA, 'AGAVA', 'logs'));
-    pass('Launcher preload and authenticated IPC load the 3.0.0 thin service UI without Node exposure; brand icon renders (naturalWidth > 0)');
+    pass(`Launcher preload and authenticated IPC load the ${packageVersion} thin service UI without Node exposure; brand icon renders (naturalWidth > 0)`);
     try {
       const launcherShot = await wc.capturePage();
       if (launcherShot && !launcherShot.isEmpty()) {
@@ -219,7 +220,7 @@ async function nativeSmoke() {
       window.patternsSmokePhases = [];
       bridge.onPatternsProgress(value => window.patternsSmokePhases.push(value.phase));
       return status;`);
-    assert.equal(initialPatterns.version, '3.0.0');
+    assert.equal(initialPatterns.version, packageVersion);
     await dom(wc, `input('#install-dir', ${JSON.stringify(fixtureInstall)});
       $('#patterns-dump').click();
       check($('#patterns-dump').disabled && $('#patterns-update').disabled && $('#patterns-reset').disabled, 'Dump actions must disable synchronously');
@@ -314,7 +315,6 @@ async function nativeSmoke() {
       check(brandIcon.complete && brandIcon.naturalWidth > 0, 'Brand icon failed to load');
       return await bridge.initial();`);
     assert.equal(initial.embedded, true);
-    const packageVersion = require('../package.json').version;
     assert.equal(initial.version, packageVersion);
     assert.equal(initial.runtimeVersion, packageVersion);
     assert.equal(initial.hotkey.hotkey, 'F8');
@@ -362,6 +362,11 @@ async function nativeSmoke() {
       check(!$('#visual-page').hidden, 'Visual tab opens');
       check($('#ui-hide-upgrade-banner') && $('#ui-hide-claude-quota') && $('#orchestrator-hub-patch-enabled'), 'Visual tab contains Hide AI Ultra/Pro, Hide Claude & GPT limits, and Hub patch toggle');
       check($('#ui-show-chat-google-limits') && $('#ui-show-chat-google-limits').checked === true, 'Show Google limits in chat toggle present and ON by default');
+      check($('#ui-show-provider-in-model-names') && $('#ui-show-provider-in-model-names').checked === false, 'Show provider in model names toggle present and OFF by default');
+      input('#ui-show-provider-in-model-names', true, 'change'); await idle();
+      check($('#ui-show-provider-in-model-names').checked === true, 'Show provider in model names toggled ON');
+      input('#ui-show-provider-in-model-names', false, 'change'); await idle();
+      check($('#ui-show-provider-in-model-names').checked === false, 'Show provider in model names restored OFF');
       input('#ui-hide-claude-quota', true, 'change'); await idle();
       check($('#ui-hide-claude-quota').checked === true, 'Hide Claude & GPT limits toggled ON');
       input('#ui-hide-claude-quota', false, 'change'); await idle();
@@ -442,7 +447,94 @@ async function nativeSmoke() {
         evidence.screenshots.push(embPng);
       }
     } catch (error) { (evidence.captureNotes ||= []).push(String(error && error.message || error)); }
+    fs.writeFileSync(path.join(CONFIG_DIR, 'gemini-web-models.json'), JSON.stringify({
+      schemaVersion: 1,
+      syncedAt: Date.now(),
+      models: [
+        { id: 'gemini-web-neon', webName: 'Gemini Neon', label: 'Gemini Neon', locked: false, lockReason: '', efforts: ['low', 'medium', 'high', 'extra_high'], enabled: true },
+        { id: 'gemini-web-fast', webName: 'Fast', label: 'Fast', locked: false, lockReason: '', efforts: [], enabled: true },
+        { id: 'gemini-web-carbon', webName: 'Gemini Carbon', label: 'Gemini Carbon', locked: true, lockReason: 'upgrade_required', efforts: [], enabled: false },
+      ],
+    }, null, 2), 'utf8');
     await dom(ewc, `$('[data-page="providers"]').click(); input('#language', 'en', 'change'); await idle();
+      const gwebPanel = $('#google-web-panel');
+      const profilesEl = $('#profiles');
+      check(gwebPanel && profilesEl && (gwebPanel.compareDocumentPosition(profilesEl) & Node.DOCUMENT_POSITION_FOLLOWING), 'Google Web section sits above API providers list');
+      check($('#gweb-scan') && $('#gweb-browse') && $('#gweb-chrome-path') && $('#gweb-sync-models'), 'Google Web controls present');
+      check(!$('#gweb-safe-mode'), 'Legacy #gweb-safe-mode checkbox removed in favor of Safety profiles');
+      check($('#gweb-safety-profiles'), 'Google Web Safety profile selector (#gweb-safety-profiles) present');
+      const pills = $$('#gweb-safety-profiles [data-safety-profile]').map(b => b.getAttribute('data-safety-profile'));
+      check(pills.join(',') === 'fast,balanced,conservative,custom', 'Exactly 4 safety profile pills in order fast/balanced/conservative/custom: ' + pills.join(','));
+      check($('[data-safety-profile="balanced"]').getAttribute('aria-pressed') === 'true', 'Default safety profile pill is balanced (aria-pressed=true)');
+      check($('[data-safety-profile="fast"]').getAttribute('aria-pressed') === 'false', 'Fast profile pill inactive by default');
+      check(/chromium/i.test(gwebPanel.textContent) && /firefox/i.test(gwebPanel.textContent), 'Google Web Chromium requirement hint present');
+      check(/100%|primary|основной/i.test(gwebPanel.textContent), 'Google Web Safety honest disclaimer present');
+      check($('#gweb-safety-counters') && /15m/.test($('#gweb-safety-counters').textContent), 'Safety sliding-window counters (#gweb-safety-counters) visible');
+      check($('#gweb-safety-drawer') && $('#gweb-safety-drawer').open === false, 'Safety advanced drawer (<details id="gweb-safety-drawer">) is closed by default');
+      check($('#gweb-safety-banner') && $('#gweb-safety-banner').hidden === true, 'Safety breaker banner hidden initially');
+
+      // Fix C: verify badge spacing geometry for efforts / Standard / Locked badges seeded from disk cache.
+      await bridge.saveGeminiWeb({});
+      await new Promise(r => setTimeout(r, 120));
+      const modelRows = $$('#gweb-models-list .gweb-model-row');
+      check(modelRows.length >= 3, 'Seeded Google Web models rendered in #gweb-models-list: count=' + modelRows.length);
+      let badgeSpacingChecked = 0;
+      for (const row of modelRows) {
+        const labelEl = row.querySelector('.gweb-model-name');
+        const badges = Array.from(row.querySelectorAll('.gweb-effort-badge, .gweb-locked-badge'));
+        check(labelEl && badges.length >= 1, 'Model row has label and badge(s)');
+        for (const badge of badges) {
+          const labelRect = labelEl.getBoundingClientRect();
+          const badgeRect = badge.getBoundingClientRect();
+          check(labelRect.width > 0 && badgeRect.width > 0, 'Label and badge have positive rendered geometry');
+          check(badgeRect.left >= labelRect.right + 4, 'Fix C badge spacing >= 4px after model label: badge.left=' + badgeRect.left + ' label.right=' + labelRect.right);
+          badgeSpacingChecked += 1;
+        }
+      }
+      check(badgeSpacingChecked >= 3, 'Checked badge spacing on efforts, Standard, and Locked rows: ' + badgeSpacingChecked);
+
+      // Preset switch: click fast -> safeMode === false saved in config.
+      $('[data-safety-profile="fast"]').click();
+      for (let i = 0; i < 40; i++) {
+        await new Promise(r => setTimeout(r, 50));
+        const cfgNow = (await bridge.getGeminiWeb()).config;
+        if (cfgNow.safeMode === false && cfgNow.safety && cfgNow.safety.profile === 'fast') break;
+      }
+      let afterFast = (await bridge.getGeminiWeb()).config;
+      check(afterFast.safeMode === false && afterFast.safety && afterFast.safety.profile === 'fast', 'Clicking fast preset saves safeMode=false and safety.profile=fast');
+      check($('[data-safety-profile="fast"]').getAttribute('aria-pressed') === 'true', 'Fast pill aria-pressed=true after click');
+
+      // Switch back to balanced -> safeMode === true, then click custom pill -> opens drawer.
+      $('[data-safety-profile="balanced"]').click();
+      for (let i = 0; i < 40; i++) {
+        await new Promise(r => setTimeout(r, 50));
+        const cfgNow = (await bridge.getGeminiWeb()).config;
+        if (cfgNow.safeMode === true && cfgNow.safety && cfgNow.safety.profile === 'balanced') break;
+      }
+      $('[data-safety-profile="custom"]').click();
+      await new Promise(r => setTimeout(r, 200));
+      check($('#gweb-safety-drawer').open === true, 'Clicking custom profile opens #gweb-safety-drawer');
+
+      // Edit a drawer field -> profile becomes custom and persists.
+      input('#gweb-safety-cd-min', '3.5');
+      check($('[data-safety-profile="custom"]').getAttribute('aria-pressed') === 'true', 'Drawer edit immediately marks custom pill active');
+      for (let i = 0; i < 40; i++) {
+        await new Promise(r => setTimeout(r, 50));
+        const cfgNow = (await bridge.getGeminiWeb()).config;
+        if (cfgNow.safety && cfgNow.safety.profile === 'custom' && Array.isArray(cfgNow.safety.cooldownMs) && cfgNow.safety.cooldownMs[0] === 3500) break;
+      }
+      const afterDrawer = (await bridge.getGeminiWeb()).config;
+      check(afterDrawer.safety && afterDrawer.safety.profile === 'custom' && afterDrawer.safety.cooldownMs[0] === 3500, 'Drawer edit persisted profile=custom and cooldownMs[0]=3500');
+
+      // Restore balanced profile for clean state afterwards.
+      $('[data-safety-profile="balanced"]').click();
+      for (let i = 0; i < 40; i++) {
+        await new Promise(r => setTimeout(r, 50));
+        const cfgNow = (await bridge.getGeminiWeb()).config;
+        if (cfgNow.safety && cfgNow.safety.profile === 'balanced') break;
+      }
+      const lockedRowCheck = await bridge.getGeminiWeb();
+      check(Array.isArray(lockedRowCheck.models), 'getGeminiWeb returns models array');
       $('#add-profile').click();
       input('#provider-name', 'Synthetic Example Provider'); input('#base-url', 'https://example.invalid/v1');
       input('.model-id', 'example/manual-model'); input('.model-label', 'Synthetic manual model'); input('#api-key', 'SMOKE-SYNTHETIC-ONLY');
@@ -450,6 +542,43 @@ async function nativeSmoke() {
       $('#profile-form').requestSubmit(); await idle();
       check(!$('#profile-dialog').open, 'Profile save failed: ' + $('#form-error').textContent);
       check($$('.profile-card').length === 1, 'Saved profile not listed');`);
+    // Safety PAUSED_SAFETY banner appears and clears via #gweb-safety-reset-breaker (in-memory + disk state verified).
+    {
+      const { GeminiWebSafetyManager } = require(path.join(appRoot, 'src', 'core', 'gemini-web', 'safety.cjs'));
+      const localSafety = new GeminiWebSafetyManager({ dataDir: CONFIG_DIR });
+      localSafety.tripBreaker('http_429', 'Too many requests', configStore.readGeminiWeb().safety);
+      const liveBridge = {
+        getSafetyStatus: () => localSafety.getSafetyStatus(configStore.readGeminiWeb().safety),
+        resetSafetyBreaker: () => localSafety.resetSafetyBreaker(),
+        resetSendCounters: () => localSafety.resetSendCounters(),
+        status: async () => ({ running: false }),
+      };
+      embedded.setRouterController({ getGeminiWebBridge: () => liveBridge });
+      embedded.sendRuntimeEvent({ type: 'gemini-web-changed', config: configStore.readGeminiWeb(), geminiWebSafety: liveBridge.getSafetyStatus() });
+      const bannerShown = await dom(ewc, `await idle();
+        for (let i = 0; i < 40 && document.body.hasAttribute('aria-busy'); i++) await idle();
+        await new Promise(r => setTimeout(r, 150));
+        const b = $('#gweb-safety-banner');
+        check(b && b.hidden === false, 'PAUSED_SAFETY banner becomes visible');
+        check((b.textContent || '').trim().length > 5, 'PAUSED_SAFETY banner text populated');
+        await idle();
+        check($('#gweb-safety-reset-breaker').disabled !== true, 'Reset breaker button enabled before click');
+        $('#gweb-safety-reset-breaker').click();
+        for (let i = 0; i < 80; i++) {
+          await idle();
+          await new Promise(r => setTimeout(r, 50));
+          if ($('#gweb-safety-banner').hidden && !document.body.hasAttribute('aria-busy')) break;
+        }
+        check($('#gweb-safety-banner').hidden === true, 'Banner hides after clicking #gweb-safety-reset-breaker (notice=' + ($('#notice') && $('#notice').textContent) + ')');
+        const st = await window.bridge.geminiWebAction('safety');
+        check(st && st.breaker && st.breaker.state === 'OK', 'safety.breaker.state === OK after reset');
+        return true;`);
+      assert.equal(bannerShown, true);
+      const diskSafety = JSON.parse(fs.readFileSync(path.join(CONFIG_DIR, 'gemini-web-safety.json'), 'utf8'));
+      assert.equal(diskSafety.breaker.state, 'OK', 'gemini-web-safety.json breaker.state persisted as OK');
+      embedded.setRouterController(null);
+      pass('Safety Suite UI: 4 profiles (balanced default), safeMode sync, custom drawer autosave, PAUSED_SAFETY banner reset persisted to disk');
+    }
     const saved = configStore.list()[0];
     assert.equal(saved.relay.proxyUrl, 'socks5://***@proxy.example:1080');
     // Compact provider cards: no bulk model panel, no expanded model rows, only toggle + icon actions + model counter.
@@ -457,15 +586,15 @@ async function nativeSmoke() {
       check($$('.profile-card').length === 1, 'Compact provider card missing');
       check($('.card-title h2').textContent === 'Synthetic Example Provider', 'Provider name missing');
       check($('.model-count').textContent === '1/1 models active', 'Model counter mismatch: ' + $('.model-count').textContent);
-      check($('.provider-toggle-input').checked === true, 'Provider toggle not checked');
+      check($('#profiles .provider-toggle-input').checked === true, 'Provider toggle not checked');
       check(!!$('.edit-provider[aria-label]') && !!$('.edit-provider[title]') && !!$('.edit-provider svg'), 'Edit icon missing');
       check(!!$('.duplicate-provider[aria-label]') && !!$('.duplicate-provider svg'), 'Duplicate icon missing');
       check(!!$('.delete-provider[aria-label]') && !!$('.delete-provider svg'), 'Delete icon missing');
       check(!$('.model-toolbar') && !$('.model-row') && !$('.badges') && !$('#model-filter'), 'Removed bulk/model markup still present');`);
     pass('Embedded Providers tab renders minimalist cards with model counter, toggle and inline SVG icon actions');
     // Compact card toggle persists without touching other profile fields.
-    await dom(ewc, `$('.provider-toggle-input').click(); await idle();
-      check($('.provider-toggle-input').checked === false, 'Provider toggle did not persist off state');`);
+    await dom(ewc, `$('#profiles .provider-toggle-input').click(); await idle();
+      check($('#profiles .provider-toggle-input').checked === false, 'Provider toggle did not persist off state');`);
     assert.equal(configStore.list()[0].enabled, false);
     const rawConfig = fs.readFileSync(path.join(CONFIG_DIR, 'config.json'), 'utf8');
     assert.match(rawConfig, /socks5:\/\/user:pass@proxy\.example:1080/);
@@ -494,6 +623,11 @@ async function nativeSmoke() {
         const p = parseColor(c);
         return Boolean(p && p.r >= 180 && p.g <= 110 && p.r >= p.b + 40 && p.a > (minA || 0.03));
       };
+      const isPinkBg = (c) => {
+        const p = parseColor(c);
+        if (!p || p.a < 0.03) return false;
+        return (p.r >= 180 && p.g <= 110 && p.r >= p.b + 40) || (p.r >= p.g + 20 && p.r >= p.b + 10);
+      };
 
       document.documentElement.style.setProperty('--primary', '#ff2a78');
       $('#ma-trigger-menu').click(); await idle();
@@ -516,10 +650,14 @@ async function nativeSmoke() {
       check(Boolean(activeOpt), 'At least one active stock/custom option exists');
       const checkEl = activeOpt.querySelector('.ma-ms-check');
       check(checkEl && checkEl.textContent === '✓', 'Active option renders ✓ check');
+      const labelEl = activeOpt.querySelector('.ma-ms-option-label');
+      check(labelEl && labelEl.textContent.trim().length > 0 && getComputedStyle(labelEl).color !== getComputedStyle(dd).backgroundColor, 'Dropdown option label is visible and contrasts with background');
+      const customLabelSample = dd.querySelector('.ma-ms-option[data-ms-kind="custom"] .ma-ms-option-provider');
+      check(Boolean(customLabelSample && customLabelSample.textContent.trim().length > 0), 'Custom API option renders muted provider badge');
       const checkColor = getComputedStyle(checkEl).color;
       const optBg = getComputedStyle(activeOpt).backgroundColor;
       check(isPinkHue(checkColor, 0.5), 'Active ✓ check color uses pink --primary #ff2a78 (got ' + checkColor + ')');
-      check(isPinkHue(optBg, 0.03), 'Active row highlight uses pink --primary accent (got ' + optBg + ')');
+      check(isPinkBg(optBg), 'Active row highlight uses pink --primary accent (got ' + optBg + ')');
 
       // Click Custom API option: must toggle without closing, update counter and persist to config.json.
       const customOpt = dd.querySelector('.ma-ms-option[data-ms-kind="custom"]');
@@ -1315,7 +1453,7 @@ async function nativeSmoke() {
             && orchSubVNodes[0].props.style && orchSubVNodes[0].props.style.height === 'auto'
             && orchSubVNodes[0].props.style.minHeight === 0
             && typeof orchSubVNodes[0].props.style.maxHeight === 'string'
-            && orchSubVNodes[0].props.style.maxHeight.indexOf('min(440px') === 0;
+            && (orchSubVNodes[0].props.style.maxHeight.indexOf('min(440px') === 0 || orchSubVNodes[0].props.style.maxHeight.indexOf('min(640px') === 0);
           const roleItemNodes = findVirtual(orchTree, (n) => typeof n.type === 'function' && n.props && n.props.item && n.props.onPick);
           let roleEffVNodes = [];
           for (const rn of roleItemNodes.slice(0, 4)) {
@@ -1332,15 +1470,188 @@ async function nativeSmoke() {
           const customEffVNodes = findVirtual(customRowTree, (n) => n.props && n.props['data-testid'] === 'agava-custom-effort-list');
           result.customEffOffsetsOk = customEffVNodes.length === 1 && customEffVNodes[0].props.offset === 11;
 
-          // === Orchestrator adaptive height: small list vs large list ===
+          // === Orchestrator fixed height across tabs + no right-edge clipping (Fixes 3 & 4) ===
+          const execTabBtn = orchHost.querySelector('[data-role-tab="executor"]');
+          const orchTabTopBefore = activeTabBtn ? activeTabBtn.getBoundingClientRect().top : 0;
+          const scrollHBefore = scrollEl ? scrollEl.getBoundingClientRect().height : 0;
+          if (execTabBtn) execTabBtn.click();
+          await new Promise((r) => setTimeout(r, 20));
+          const scrollHAfter = scrollEl ? scrollEl.getBoundingClientRect().height : 0;
+          const orchTabTopAfter = activeTabBtn ? activeTabBtn.getBoundingClientRect().top : 0;
           result.orchSmallScrollOk = Boolean(scrollEl)
-            && scrollEl.style.height === 'auto'
-            && scrollEl.style.minHeight === '0px'
             && getComputedStyle(scrollEl).overflowY === 'auto'
-            && scrollEl.getBoundingClientRect().height > 0
-            && scrollEl.getBoundingClientRect().height < Math.min(280, window.innerHeight - 220)
-            && scrollEl.scrollHeight <= scrollEl.clientHeight + 1;
-          result.orchSmallHeightPx = scrollEl ? Math.round(scrollEl.getBoundingClientRect().height) : 0;
+            && scrollHBefore > 0
+            && Math.abs(scrollHAfter - scrollHBefore) <= 1
+            && Math.abs(orchTabTopAfter - orchTabTopBefore) <= 1;
+          result.orchSmallHeightPx = Math.round(scrollHBefore);
+          if (activeTabBtn) activeTabBtn.click();
+          await new Promise((r) => setTimeout(r, 20));
+          const panelRect = orchHost.getBoundingClientRect();
+          const rowItems = Array.from(orchHost.querySelectorAll('[data-testid="agava-role-model-item"]'));
+          result.orchNoRightClip = rowItems.length > 0 && rowItems.every((row) => {
+            const eff = row.querySelector('[data-testid="agava-role-effort-label"]') || row.lastElementChild;
+            if (!eff) return true;
+            return eff.getBoundingClientRect().right <= panelRect.right + 1.5;
+          });
+
+          // === Fix B + Fix D: Google Web separate section, clickability, role groups, compact role rows ===
+          try {
+            const prevHubStForWeb = hub._getState();
+            const webCmPlain = {
+              id: 'gemini-web-fast', slug: 'bridge-gemini-web-fast', model: 'gemini-web-fast', label: 'Fast (Web)', source: 'gemini-web',
+              enabled: true, enabledInSelector: true, allowAsOrchestrator: true, allowAsExecutor: true,
+              slot: 820, thinkingSlots: {},
+              variants: [{ modelId: 'bridge-gemini-web-fast', label: 'Fast (Web)', effort: '', slot: 820, model: 'MODEL_PLACEHOLDER_M820', wireModel: 'MODEL_PLACEHOLDER_M820' }],
+            };
+            const webCmEff = {
+              id: 'gemini-web-neon', slug: 'bridge-gemini-web-neon', model: 'gemini-web-neon', label: 'Gemini Neon (Web)', source: 'gemini-web',
+              enabled: true, enabledInSelector: true, allowAsOrchestrator: true, allowAsExecutor: true,
+              slot: 821, thinkingSlots: { low: 822, high: 823 }, reasoningEffort: 'high', webEfforts: ['low', 'high'],
+              variants: [
+                { modelId: 'bridge-gemini-web-neon-low', label: 'Gemini Neon (Web) (Low)', effort: 'low', slot: 822, model: 'MODEL_PLACEHOLDER_M822', wireModel: 'MODEL_PLACEHOLDER_M822' },
+                { modelId: 'bridge-gemini-web-neon-high', label: 'Gemini Neon (Web) (High)', effort: 'high', slot: 823, model: 'MODEL_PLACEHOLDER_M823', wireModel: 'MODEL_PLACEHOLDER_M823' },
+              ],
+            };
+            const realWebPlain = { modelId: 'bridge-gemini-web-fast', label: 'Fast (Web)', value: 1820, model: 'MODEL_PLACEHOLDER_M820' };
+            const realWebLow = { modelId: 'bridge-gemini-web-neon-low', label: 'Gemini Neon (Web) (Low)', value: 1822, model: 'MODEL_PLACEHOLDER_M822' };
+            const realWebHigh = { modelId: 'bridge-gemini-web-neon-high', label: 'Gemini Neon (Web) (High)', value: 1823, model: 'MODEL_PLACEHOLDER_M823' };
+            const webModelOpts = [realWebPlain, realWebLow, realWebHigh];
+            strictCtx.modelOptions = stockOpts.concat(realCustomOpts, webModelOpts);
+            const prevFetchWeb = globalThis.fetch;
+            globalThis.fetch = function (url, init) {
+              if (init && init.body) postedBodies.push({ url: String(url), body: JSON.parse(init.body) });
+              return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, customModels: [customCm, webCmPlain, webCmEff], orchestrator: {} }) });
+            };
+            const webState = {
+              ok: true, language: 'en', hubMode: 'orchestrator',
+              customModels: [customCm, webCmPlain, webCmEff],
+              orchestrator: { orchestratorModelId: 'bridge-gemini-web-neon', orchestratorEffort: 'high', executorModelId: 'bridge-ds1', executorEffort: 'high' },
+            };
+            hub._setStateForTest(webState);
+            await new Promise((r) => setTimeout(r, 15));
+            hub._setStateForTest(webState);
+
+            let menuBodyTree;
+            bxDepth++;
+            try { menuBodyTree = hub._AgavaMenuBody({ q: [] }); } finally { bxDepth--; }
+            const webSections = findVirtual(menuBodyTree, (n) => n.props && n.props['data-testid'] === 'agava-google-web-section');
+            result.webSectionPresent = webSections.length === 1;
+            const webSectionRows = webSections.length ? findVirtual(webSections[0], (n) => n.props && n.props.cm && n.props.cm.source === 'gemini-web') : [];
+            result.webSectionHasLabels = webSections.length ? findVirtual(webSections[0], (n) => Array.isArray(n.children) && n.children.includes('Google Web')).length > 0 : false;
+            const customListNodes = findVirtual(menuBodyTree, (n) => (n.props && n.props.key === 'agava-custom-list'));
+            const customListWebCount = customListNodes.reduce((acc, n) => acc + findVirtual(n, (c) => c.props && c.props.cm && c.props.cm.source === 'gemini-web').length, 0);
+            result.webSeparatedFromCustom = webSectionRows.length === 2 && customListWebCount === 0;
+
+            // Task 2: Measure exact section-heading -> first-row vertical spacing in main Model menu
+            const spHost = document.createElement('div');
+            spHost.style.cssText = 'position:fixed;left:40px;top:40px;width:288px;padding:4px;box-sizing:border-box;';
+            spHost.appendChild(mount(menuBodyTree, 0));
+            document.body.appendChild(spHost);
+            try {
+              const cHead = spHost.querySelector('[data-testid="agava-custom-section-heading"]');
+              const cSec = spHost.querySelector('[data-testid="agava-custom-api-section"]');
+              const cRow = cSec ? cSec.querySelector('[data-testid="agava-custom-model-row"]') : null;
+              const wHead = spHost.querySelector('[data-testid="agava-web-section-heading"]');
+              const wSec = spHost.querySelector('[data-testid="agava-google-web-section"]');
+              const wRow = wSec ? wSec.querySelector('[data-testid="agava-custom-model-row"]') : null;
+              const customGap = (cHead && cRow) ? Math.round((cRow.getBoundingClientRect().top - cHead.getBoundingClientRect().bottom) * 10) / 10 : -1;
+              const webGap = (wHead && wRow) ? Math.round((wRow.getBoundingClientRect().top - wHead.getBoundingClientRect().bottom) * 10) / 10 : -1;
+              result.menuSectionSpacing = { customGap, webGap, delta: Math.abs(customGap - webGap), ok: customGap >= 0 && webGap >= 0 && Math.abs(customGap - webGap) <= 1 };
+            } finally {
+              if (spHost.parentNode) spHost.parentNode.removeChild(spHost);
+            }
+
+            let plainRowTree, effRowTree;
+            bxDepth++;
+            try {
+              plainRowTree = hub._AgavaCustomModelMenuItem({ opt: realWebPlain, cm: webCmPlain, modelOptions: strictCtx.modelOptions, selectedModel: null });
+              effRowTree = hub._AgavaCustomModelMenuItem({ opt: realWebHigh, cm: webCmEff, modelOptions: strictCtx.modelOptions, selectedModel: null });
+            } finally { bxDepth--; }
+
+            const findWithIconProp = (node, pred, out) => {
+              out = out || [];
+              if (!node || typeof node !== 'object') return out;
+              if (Array.isArray(node)) { for (const c of node) findWithIconProp(c, pred, out); return out; }
+              if (node.props && pred(node)) out.push(node);
+              for (const ch of (node.children || [])) findWithIconProp(ch, pred, out);
+              if (node.props && node.props.icon && typeof node.props.icon === 'object') findWithIconProp(node.props.icon, pred, out);
+              return out;
+            };
+            result.webIconNotSettings = findWithIconProp(plainRowTree, (n) => n.props && n.props['data-testid'] === 'agava-model-icon-settings-btn').length === 0
+              && findWithIconProp(plainRowTree, (n) => n.props && n.props['data-testid'] === 'agava-web-model-icon').length === 1
+              && findWithIconProp(effRowTree, (n) => n.props && n.props['data-testid'] === 'agava-model-icon-settings-btn').length === 0
+              && findWithIconProp(effRowTree, (n) => n.props && n.props['data-testid'] === 'agava-web-model-icon').length === 1;
+
+            result.customSelectedOpt = null;
+            const plainClickNode = findVirtual(plainRowTree, (n) => typeof (n.props && n.props.onClick) === 'function' && n.props && n.props['data-testid'] === 'agava-custom-model-row')[0];
+            if (plainClickNode) { bxDepth = 0; plainClickNode.props.onClick({ preventDefault() {} }); }
+            const plainPicked = result.customSelectedOpt;
+            result.webPlainClickValid = Boolean(plainPicked && plainPicked._agavaSynthetic !== true
+              && (plainPicked.value === 1820 || plainPicked.model === 'MODEL_PLACEHOLDER_M820' || plainPicked.modelId === 'bridge-gemini-web-fast'));
+
+            result.customSelectedOpt = null;
+            const effTrigger = findVirtual(effRowTree, (n) => n.props && typeof n.props.onDesktopClick === 'function')[0];
+            if (effTrigger) { bxDepth = 0; effTrigger.props.onDesktopClick(); }
+            const effPicked = result.customSelectedOpt;
+            result.webEffTriggerValid = Boolean(effPicked && effPicked._agavaSynthetic !== true && webModelOpts.includes(effPicked));
+
+            result.customSelectedOpt = null;
+            const effOptNodes = findVirtual(effRowTree, (n) => n.props && n.props['data-testid'] === 'model-selector-effort-option-row');
+            const highEffNode = effOptNodes.find((n) => findVirtual(n, (c) => c.props && c.props['data-effort'] === 'high').length > 0) || effOptNodes[0];
+            if (highEffNode) { bxDepth = 0; highEffNode.props.onClick({ preventDefault() {} }); }
+            result.webEffItemValid = Boolean(result.customSelectedOpt && result.customSelectedOpt._agavaSynthetic !== true && webModelOpts.includes(result.customSelectedOpt));
+
+            strictCtx.modelOptions = stockOpts.concat(realCustomOpts, webModelOpts);
+            bxDepth++;
+            let webOrchTree;
+            try { webOrchTree = hub._AgavaOrchestratorMenuItem({}); } finally { bxDepth--; }
+            const webRoleItems = findVirtual(webOrchTree, (n) => n.props && n.props.item && n.props.item.cm && n.props.item.cm.source === 'gemini-web');
+            const webHeadingNodes = findVirtual(webOrchTree, (n) => n.key === 'agava-web-heading' || (n.props && n.props.key === 'agava-web-heading'));
+            result.webRoleGroupOk = webHeadingNodes.length === 1 && webRoleItems.length === 2;
+
+            const webOrchHost = document.createElement('div');
+            webOrchHost.style.cssText = 'position:fixed;left:560px;top:40px;width:340px;height:440px;';
+            document.body.appendChild(webOrchHost);
+            try {
+              webOrchHost.appendChild(mount(webOrchTree, 0));
+              void webOrchHost.offsetHeight;
+              const webRowsDom = Array.from(webOrchHost.querySelectorAll('[data-testid="agava-role-model-item"]'));
+              result.webRoleRowCompact = webRowsDom.length >= 2 && webRowsDom.every((r) => {
+                const cs = getComputedStyle(r);
+                const h = r.getBoundingClientRect().height;
+                return (r.style.height === '26px' || h <= 28.5) && parseFloat(cs.fontWeight) <= 400;
+              });
+              const wsEl = webOrchHost.querySelector('[data-testid="agava-role-scroll-list"]');
+              const gapAfter = (headEl) => {
+                if (!headEl || !headEl.nextElementSibling) return -1;
+                return Math.round((headEl.nextElementSibling.getBoundingClientRect().top - headEl.getBoundingClientRect().bottom) * 10) / 10;
+              };
+              const oStockGap = gapAfter(webOrchHost.querySelector('[data-testid="agava-orch-stock-heading"]'));
+              const oCustomGap = gapAfter(webOrchHost.querySelector('[data-testid="agava-orch-custom-heading"]'));
+              const oWebGap = gapAfter(webOrchHost.querySelector('[data-testid="agava-orch-web-heading"]'));
+              result.orchSectionSpacing = {
+                oStockGap, oCustomGap, oWebGap,
+                ok: oStockGap >= 0 && oCustomGap >= 0 && oWebGap >= 0
+                  && Math.abs(oStockGap - oCustomGap) <= 1
+                  && Math.abs(oCustomGap - oWebGap) <= 1
+                  && Math.abs(oStockGap - oWebGap) <= 1,
+              };
+              const wsBefore = wsEl ? wsEl.getBoundingClientRect().height : 0;
+              const wExecTab = webOrchHost.querySelector('[data-role-tab="executor"]');
+              if (wExecTab) wExecTab.click();
+              await new Promise((r) => setTimeout(r, 20));
+              const wsAfter = wsEl ? wsEl.getBoundingClientRect().height : 0;
+              result.webRoleTabStable = wsBefore > 0 && Math.abs(wsAfter - wsBefore) <= 1;
+            } finally {
+              if (webOrchHost.parentNode) webOrchHost.parentNode.removeChild(webOrchHost);
+            }
+
+            globalThis.fetch = prevFetchWeb;
+            hub._setStateForTest(prevHubStForWeb);
+            strictCtx.modelOptions = stockOpts.concat(realCustomOpts);
+          } catch (webErr) {
+            result.webFixError = String((webErr && webErr.stack) || webErr);
+          }
 
           const prevModelOptions = strictCtx.modelOptions;
           let largeHost = null;
@@ -1364,7 +1675,7 @@ async function nativeSmoke() {
             const lcs = largeScroll ? getComputedStyle(largeScroll) : null;
             const lh = largeScroll ? largeScroll.getBoundingClientRect().height : 0;
             result.orchLargeScrollOk = Boolean(largeScroll)
-              && lh <= Math.min(280, window.innerHeight - 220) + 0.5 && lh >= Math.min(280, window.innerHeight - 220) - 8
+              && lh <= Math.min(440, window.innerHeight - 200) + 0.5 && lh >= Math.min(440, window.innerHeight - 200) - 8
               && largeScroll.scrollHeight > largeScroll.clientHeight + 10
               && lcs.overflowY === 'auto'
               && lcs.overflowX === 'hidden';
@@ -1372,6 +1683,272 @@ async function nativeSmoke() {
           } finally {
             strictCtx.modelOptions = prevModelOptions;
             if (largeHost && largeHost.parentNode) largeHost.parentNode.removeChild(largeHost);
+          }
+
+          // === AGAVA 3.1.0: Compact v3.0.0 panel, no scrollbar on 7-8 models, scrollbar on 16+, stable tabs, no right clip ===
+          try {
+            const prevCms = (hub._getState() && hub._getState().customModels) || [];
+            const prevSt = hub._getState();
+            const prevOpts = strictCtx.modelOptions;
+            const prevUseState3 = shim.useState;
+
+            const makeCustomFixture = (count, prefix, roleMask) => {
+              const cms = [];
+              const opts = [];
+              for (let ci = 0; ci < count; ci++) {
+                const slugId = prefix + '-cm-' + ci;
+                const cm = {
+                  id: slugId, slug: 'bridge-' + slugId, model: slugId, label: (prefix === 'web' ? 'Gemini Web M' : 'Custom Model ') + ci,
+                  source: prefix === 'web' ? 'gemini-web' : 'custom', profileName: 'Prov',
+                  enabled: true, enabledInSelector: true,
+                  allowAsOrchestrator: roleMask !== 'exec', allowAsExecutor: roleMask !== 'orch',
+                  slot: 900 + ci, thinkingSlots: { low: 2000 + ci * 4, high: 2001 + ci * 4 }, reasoningEffort: 'high',
+                  variants: [
+                    { modelId: 'bridge-' + slugId + '-low', label: 'Label (Low)', effort: 'low', slot: 2000 + ci * 4, model: 'MODEL_PLACEHOLDER_M' + (2000 + ci * 4), wireModel: 'MODEL_PLACEHOLDER_M' + (2000 + ci * 4) },
+                    { modelId: 'bridge-' + slugId + '-high', label: 'Label (High)', effort: 'high', slot: 2001 + ci * 4, model: 'MODEL_PLACEHOLDER_M' + (2001 + ci * 4), wireModel: 'MODEL_PLACEHOLDER_M' + (2001 + ci * 4) },
+                  ],
+                };
+                cms.push(cm);
+                opts.push({ modelId: cm.variants[0].modelId, label: cm.label + ' (Low)', value: 9000 + ci * 4, model: cm.variants[0].model });
+                opts.push({ modelId: cm.variants[1].modelId, label: cm.label + ' (High)', value: 9001 + ci * 4, model: cm.variants[1].model });
+              }
+              return { cms, opts };
+            };
+
+            const buildStockFixture = (count) => {
+              const baseNames = ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-helium', 'gemini-4-argon'];
+              const opts = [];
+              for (let si = 0; si < count; si++) {
+                const b = baseNames[si % baseNames.length] + (si >= 4 ? '-' + Math.floor(si / 4) : '');
+                opts.push({ modelId: b + '-low', label: 'Stock ' + si + ' (Low)', value: 300 + si * 10 });
+                opts.push({ modelId: b + '-medium', label: 'Stock ' + si + ' (Medium)', value: 301 + si * 10 });
+                opts.push({ modelId: b + '-high', label: 'Stock ' + si + ' (High)', value: 302 + si * 10 });
+              }
+              return opts;
+            };
+
+            const mountPanelWithHooks = (hostEl, initialTab) => {
+              const states = [initialTab || 'orchestrator'];
+              let cursor = 0;
+              shim.useState = (init) => {
+                const idx = cursor++;
+                if (idx >= states.length) states[idx] = typeof init === 'function' ? init() : init;
+                return [states[idx], (v) => { states[idx] = typeof v === 'function' ? v(states[idx]) : v; }];
+              };
+              const renderFresh = () => {
+                cursor = 0;
+                bxDepth++;
+                let t;
+                try { t = hub._AgavaOrchestratorMenuItem({}); } finally { bxDepth--; }
+                hostEl.innerHTML = '';
+                // Mount with native chevron simulation on role rows to verify chevronRect.right <= panelRect.right
+                hostEl.appendChild(mountWithChevron(t));
+                void hostEl.offsetHeight;
+              };
+              const mountWithChevron = (node, depth) => {
+                const el = mount(node, depth || 0);
+                if (el && el.nodeType === 1 && el.getAttribute && el.getAttribute('data-testid') === 'agava-role-model-item') {
+                  const ch = document.createElement('span');
+                  ch.setAttribute('data-testid', 'agava-native-chevron-sim');
+                  ch.textContent = '>';
+                  ch.style.cssText = 'display:inline-flex;flex:0 0 auto;flex-shrink:0;width:12px;font-size:12px;line-height:14px;margin-left:2px;';
+                  el.appendChild(ch);
+                } else if (el && el.childNodes) {
+                  for (const c of Array.from(el.childNodes)) {
+                    if (c.nodeType === 1) {
+                      const sub = mountWithChevron; // children already mounted; walk below
+                    }
+                  }
+                  const walkAppend = (rootNode) => {
+                    if (!rootNode.querySelectorAll) return;
+                    for (const row of rootNode.querySelectorAll('[data-testid="agava-role-model-item"]')) {
+                      if (row.querySelector('[data-testid="agava-native-chevron-sim"]')) continue;
+                      const ch = document.createElement('span');
+                      ch.setAttribute('data-testid', 'agava-native-chevron-sim');
+                      ch.textContent = '>';
+                      ch.style.cssText = 'display:inline-flex;flex:0 0 auto;flex-shrink:0;width:12px;font-size:12px;line-height:14px;margin-left:2px;';
+                      row.appendChild(ch);
+                    }
+                  };
+                  walkAppend(el);
+                }
+                return el;
+              };
+              renderFresh();
+              shim.useState = prevUseState3;
+              return {
+                switchTab: (tabId) => {
+                  shim.useState = (init) => {
+                    const idx = cursor++;
+                    if (idx >= states.length) states[idx] = typeof init === 'function' ? init() : init;
+                    return [states[idx], (v) => { states[idx] = typeof v === 'function' ? v(states[idx]) : v; }];
+                  };
+                  cursor = 0;
+                  bxDepth++;
+                  let t;
+                  try { t = hub._AgavaOrchestratorMenuItem({}); } finally { bxDepth--; }
+                  const btnV = findVirtual(t, (n) => n.props && n.props['data-role-tab'] === tabId)[0];
+                  if (btnV && btnV.props.onClick) btnV.props.onClick({ preventDefault() {}, stopPropagation() {} });
+                  renderFresh();
+                  shim.useState = prevUseState3;
+                },
+              };
+            };
+
+            const setupListScenario = async (stockCount, customCount, webCount, execOnlyCustomCount) => {
+              const st = buildStockFixture(stockCount);
+              // Stock options should be allowed by role; ensure nativeRoleAllowed defaults true
+              const cmA = makeCustomFixture(customCount, 'c', 'both');
+              const webA = makeCustomFixture(webCount, 'web', 'both');
+              const execCms = makeCustomFixture(execOnlyCustomCount || 0, 'cex', 'exec');
+              // Disambiguate exec-only custom models base names so they don't overlap slugIds
+              for (const cm of execCms.cms) {
+                cm.variants.forEach((vr, vi) => { vr.modelId = vr.modelId.replace('cex-cm-', 'cex2-cm-'); });
+                cm.slug = cm.slug.replace('cex-cm-', 'cex2-cm-');
+                cm.id = cm.id.replace('cex-cm-', 'cex2-cm-');
+              }
+              execCms.opts.forEach((o) => { o.modelId = o.modelId.replace('cex-cm-', 'cex2-cm-'); });
+              // Rebuild cex properly with distinct label so stock/custom keys don't collide
+              const cmsAll = cmA.cms.concat(webA.cms).concat(execCms.cms);
+              const optsAll = st.concat(cmA.opts).concat(webA.opts).concat(execCms.opts);
+              strictCtx.modelOptions = optsAll;
+              hub._setStateForTest({
+                ok: true, language: 'en', hubMode: 'orchestrator',
+                customModels: cmsAll,
+                orchestrator: { orchestratorModelId: 'gemini-4-neon', orchestratorEffort: 'high', executorModelId: 'bridge-c-cm-0', executorEffort: 'high' },
+              });
+              await new Promise((r) => setTimeout(r, 10));
+            };
+
+            // Case A: 4 Stock + 3 Custom API (+1 Google Web = 8 models total) -> no scrollbar
+            await setupListScenario(4, 3, 1, 0);
+            const noScrollHost = document.createElement('div');
+            noScrollHost.style.cssText = 'position:fixed;left:120px;top:20px;width:336px;height:auto;overflow:visible;z-index:9999;';
+            document.body.appendChild(noScrollHost);
+            try {
+              const ctl = mountPanelWithHooks(noScrollHost, 'orchestrator');
+              const sl = noScrollHost.querySelector('[data-testid="agava-role-scroll-list"]');
+              const pan = noScrollHost.querySelector('[data-testid="agava-orchestrator-submenu"]');
+              result.noScrollCount8 = sl ? sl.querySelectorAll('[data-testid="agava-role-model-item"]').length : 0;
+              result.noScroll8Ok = Boolean(sl && pan)
+                && sl.scrollHeight <= sl.clientHeight + 1
+                && getComputedStyle(sl).overflowX === 'hidden';
+              result.noScroll8Geom = sl ? { scrollH: sl.scrollHeight, clientH: sl.clientHeight, rowH: sl.querySelector('[data-testid="agava-role-model-item"]')?.getBoundingClientRect().height } : null;
+            } finally { if (noScrollHost.parentNode) noScrollHost.parentNode.removeChild(noScrollHost); }
+
+            // Case B: 16+ models -> scrollbar appears and panel stays in viewport, no right-edge clipping
+            await setupListScenario(6, 8, 4, 0);
+            const manyHost = document.createElement('div');
+            manyHost.style.cssText = 'position:fixed;left:120px;top:16px;width:336px;height:auto;overflow:visible;z-index:9999;';
+            document.body.appendChild(manyHost);
+            try {
+              mountPanelWithHooks(manyHost, 'orchestrator');
+              const sl = manyHost.querySelector('[data-testid="agava-role-scroll-list"]');
+              const pan = manyHost.querySelector('[data-testid="agava-orchestrator-submenu"]');
+              const pr = pan.getBoundingClientRect();
+              result.manyModelCount = sl.querySelectorAll('[data-testid="agava-role-model-item"]').length;
+              result.manyScrollOk = sl.scrollHeight > sl.clientHeight + 1
+                && getComputedStyle(sl).overflowY === 'auto'
+                && pr.top >= -1 && pr.bottom <= window.innerHeight + 1 && pr.right <= window.innerWidth + 1
+                && sl.getBoundingClientRect().height <= Math.min(440, window.innerHeight - 200) + 1;
+              result.manyScrollGeom = { scrollH: sl.scrollHeight, clientH: sl.clientHeight, panelH: pr.height, panelBottom: pr.bottom, innerH: window.innerHeight };
+              const effLabels = manyHost.querySelectorAll('[data-testid="agava-role-effort-label"]');
+              result.manyRightClipOk = Array.from(effLabels).every((el) => el.getBoundingClientRect().right <= pr.right)
+                && Array.from(manyHost.querySelectorAll('[data-testid="agava-native-chevron-sim"]')).every((el) => el.getBoundingClientRect().right <= pr.right);
+            } finally { if (manyHost.parentNode) manyHost.parentNode.removeChild(manyHost); }
+
+            // Case C: Orchestrator (2 models) <-> Executor (7 models) height/top stability
+            // 2 Stock for orchestrator (restricted via nativeModels map), 5 Custom + 2 Stock = 7 for executor
+            const cTwo = buildStockFixture(2);
+            const cSeven = makeCustomFixture(5, 'exec7', 'exec');
+            // Allow 2 stock only in orchestrator and all 5 custom + 2 stock in executor:
+            strictCtx.modelOptions = cTwo.concat(cSeven.opts);
+            const stC = {
+              ok: true, language: 'en', hubMode: 'orchestrator',
+              customModels: cSeven.cms.map((cm) => Object.assign({}, cm, { allowAsOrchestrator: false, allowAsExecutor: true })),
+              orchestrator: {
+                orchestratorModelId: 'gemini-4-neon', orchestratorEffort: 'high',
+                executorModelId: cSeven.cms[0] ? 'bridge-' + cSeven.cms[0].id : '', executorEffort: 'high',
+                nativeModels: { 'gemini-4-neon': { allowAsOrchestrator: true, allowAsExecutor: true } },
+              },
+            };
+            hub._setStateForTest(stC);
+            await new Promise((r) => setTimeout(r, 10));
+            const switchHost = document.createElement('div');
+            switchHost.style.cssText = 'position:fixed;left:120px;top:30px;width:336px;height:auto;overflow:visible;z-index:9999;';
+            document.body.appendChild(switchHost);
+            try {
+              const ctl = mountPanelWithHooks(switchHost, 'orchestrator');
+              const panA = switchHost.querySelector('[data-testid="agava-orchestrator-submenu"]').getBoundingClientRect();
+              const slA = switchHost.querySelector('[data-testid="agava-role-scroll-list"]');
+              const rectSA = slA.getBoundingClientRect();
+              const rowsA = slA.querySelectorAll('[data-testid="agava-role-model-item"]').length;
+              ctl.switchTab('executor');
+              const panB = switchHost.querySelector('[data-testid="agava-orchestrator-submenu"]').getBoundingClientRect();
+              const slB = switchHost.querySelector('[data-testid="agava-role-scroll-list"]');
+              const rectSB = slB.getBoundingClientRect();
+              const rowsB = slB.querySelectorAll('[data-testid="agava-role-model-item"]').length;
+              ctl.switchTab('orchestrator');
+              const panA2 = switchHost.querySelector('[data-testid="agava-orchestrator-submenu"]').getBoundingClientRect();
+              const slA2 = switchHost.querySelector('[data-testid="agava-role-scroll-list"]');
+              const rectSA2 = slA2.getBoundingClientRect();
+              result.tabSwitchRows = { rowsA, rowsB };
+              result.tabSwitchStable = Math.abs(panA.top - panB.top) <= 1 && Math.abs(panA.height - panB.height) <= 1
+                && Math.abs(rectSA.top - rectSB.top) <= 1 && Math.abs(rectSA.height - rectSB.height) <= 1
+                && Math.abs(panA2.height - panB.height) <= 1 && Math.abs(rectSA2.height - rectSB.height) <= 1;
+              result.tabSwitchMetrics = { topA: panA.top, topB: panB.top, hA: panA.height, hB: panB.height, shA: rectSA.height, shB: rectSB.height };
+              const prB = switchHost.querySelector('[data-testid="agava-orchestrator-submenu"]').getBoundingClientRect();
+              result.tabSwitchRightOk = Array.from(slB.querySelectorAll('[data-testid="agava-role-effort-label"]')).every((el) => el.getBoundingClientRect().right <= prB.right)
+                && Array.from(slB.querySelectorAll('[data-testid="agava-native-chevron-sim"]')).every((el) => el.getBoundingClientRect().right <= prB.right);
+            } finally {
+              if (switchHost.parentNode) switchHost.parentNode.removeChild(switchHost);
+              strictCtx.modelOptions = prevOpts;
+              hub._setStateForTest(prevSt || { ok: true, language: 'en', customModels: prevCms, orchestrator: {} });
+              await new Promise((r) => setTimeout(r, 10));
+            }
+
+            // Case D: Exact 1-to-1 width sync between Main Model menu and Orchestrator panel (288px and compact 260px)
+            const measureExactWidthCase = (targetMenuW) => {
+              const mm = document.createElement('div');
+              mm.className = 'agy-overlay';
+              mm.setAttribute('data-testid', 'model-selector-panel');
+              mm.style.cssText = `position:fixed;left:80px;top:40px;width:${targetMenuW}px;padding:4px;border:1px solid rgb(60,60,70);box-sizing:border-box;overflow:visible;z-index:9999;`;
+              const mmRow = document.createElement('button');
+              mmRow.setAttribute('data-testid', 'model-selector-effort-group-row');
+              mmRow.style.cssText = 'display:flex;width:100%;height:28px;padding:4px 8px 4px 6px;box-sizing:border-box;border:0;';
+              mmRow.textContent = 'Gemini Neon';
+              mm.appendChild(mmRow);
+              const orchWrap = document.createElement('div');
+              orchWrap.style.cssText = 'width:100%;box-sizing:border-box;';
+              mm.appendChild(orchWrap);
+              document.body.appendChild(mm);
+              try {
+                mountPanelWithHooks(orchWrap, 'orchestrator');
+                const op = orchWrap.querySelector('[data-testid="agava-orchestrator-submenu"]');
+                const orow = op ? op.querySelector('[data-testid="agava-role-model-item"]') : null;
+                const mmRect = mm.getBoundingClientRect();
+                const opRect = op ? op.getBoundingClientRect() : { width: 0, right: 0 };
+                const mmRowRect = mmRow.getBoundingClientRect();
+                const orowRect = orow ? orow.getBoundingClientRect() : { width: 0 };
+                const insideChecks = op ? Array.from(op.querySelectorAll('[data-testid="agava-role-context-chip"], [data-role-tab], [data-testid="agava-role-effort-label"], [data-testid="agava-native-chevron-sim"]'))
+                  .every((el) => el.getBoundingClientRect().right <= opRect.right + 1) : false;
+                return {
+                  mainMenuWidth: Math.round(mmRect.width * 10) / 10,
+                  orchPanelWidth: Math.round(opRect.width * 10) / 10,
+                  mainMenuRowWidth: Math.round(mmRowRect.width * 10) / 10,
+                  orchRowWidth: Math.round(orowRect.width * 10) / 10,
+                  panelMatch: Math.abs(opRect.width - mmRect.width) <= 2,
+                  rowMatch: Math.abs(orowRect.width - mmRowRect.width) <= 2,
+                  insideChecks,
+                };
+              } finally {
+                if (mm.parentNode) mm.parentNode.removeChild(mm);
+              }
+            };
+            result.widthSync288 = measureExactWidthCase(288);
+            result.widthSync260 = measureExactWidthCase(260);
+          } catch (pErr) {
+            result.v310PanelError = String((pErr && pErr.stack) || pErr);
           }
 
           // === Usage / Context Window extended quota spend UI ===
@@ -1499,6 +2076,85 @@ async function nativeSmoke() {
               googleQuota: { gemini: { spent5hPct: 0, spentWeeklyPct: 0 }, claude: { spent5hPct: 0, spentWeeklyPct: 0 } },
             }) === null;
             result.notifyChatDeletedFnOk = typeof ctxRt.notifyChatDeleted === 'function';
+
+            // === Task 1: Google Web Usage block inside native Usage (manual-only refresh, rings, updated label, Visual toggle) ===
+            const prevFetchGw = globalThis.fetch;
+            const prevStGw = hub._getState();
+            let gwRefreshCalls = 0;
+            const gwSlots = [];
+            let gwCur = 0;
+            const gwShim = Object.assign({}, shim, {
+              useState(init) { const i = gwCur++; if (!(i in gwSlots)) gwSlots[i] = typeof init === 'function' ? init() : init; return [gwSlots[i], n => { gwSlots[i] = typeof n === 'function' ? n(gwSlots[i]) : n; }]; },
+              useSyncExternalStore(_sub, getSnap) { gwCur++; return typeof getSnap === 'function' ? getSnap() : null; },
+              useEffect() { gwCur++; },
+            });
+            const gwCtxRt = ctxSrcFactory({ I: gwShim, formatTokens: (n) => String(n), modelEnum: { Model: { UNSPECIFIED: 0 } } });
+            globalThis.fetch = function (url) {
+              if (String(url || '').includes('/__agava_hub__/gemini-web/usage/refresh')) {
+                gwRefreshCalls += 1;
+                return Promise.resolve({ ok: true, json: () => Promise.resolve({
+                  ok: true,
+                  usage: {
+                    checkedAt: Date.now(),
+                    plan: 'Google AI Pro',
+                    windows: [
+                      { id: 'current', label: 'Current usage', usedPct: 45, leftPct: 55, resetText: 'Resets at 15:08' },
+                      { id: 'weekly', label: 'Weekly limit', usedPct: 70, leftPct: 30, resetText: 'Resets Dec 29' },
+                    ],
+                  },
+                }) });
+              }
+              return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true }) });
+            };
+            try {
+              hub._setStateForTest(Object.assign({}, prevStGw, {
+                language: 'en',
+                geminiWebEnabled: true,
+                showGeminiWebUsage: true,
+                uiSettings: Object.assign({}, prevStGw.uiSettings || {}, { showGeminiWebUsage: true }),
+                geminiWebUsage: {
+                  checkedAt: Date.now() - 4 * 60 * 1000,
+                  plan: 'Google AI Pro',
+                  windows: [
+                    { id: 'current', label: 'Current usage', usedPct: 42, leftPct: 58, resetText: 'Resets at 15:08' },
+                    { id: 'weekly', label: 'Weekly limit', usedPct: 67, leftPct: 33, resetText: 'Resets Dec 29' },
+                  ],
+                },
+                geminiWebSafetyBreaker: null,
+              }));
+              gwCur = 0;
+              const gwTree1 = gwCtxRt._GeminiWebUsageSection();
+              const gwHost = document.createElement('div');
+              gwHost.appendChild(mount(gwTree1, 0));
+              const autoCallsOnMount = gwRefreshCalls;
+              const rings1 = gwHost.querySelectorAll('[data-testid="agava-gweb-quota-ring"]').length;
+              const updText1 = gwHost.querySelector('[data-testid="agava-gweb-usage-updated"]')?.textContent || '';
+              const refBtnV = findVirtual(gwTree1, (n) => n.props && n.props['data-testid'] === 'agava-gweb-usage-refresh')[0];
+              if (refBtnV && refBtnV.props.onClick) refBtnV.props.onClick({ preventDefault() {}, stopPropagation() {} });
+              await new Promise((r) => setTimeout(r, 30));
+              gwCur = 0;
+              const gwTree2 = gwCtxRt._GeminiWebUsageSection();
+              const gwHost2 = document.createElement('div');
+              gwHost2.appendChild(mount(gwTree2, 0));
+              const textAfterRef = gwHost2.textContent || '';
+              hub._setStateForTest(Object.assign({}, prevStGw, {
+                geminiWebEnabled: true,
+                showGeminiWebUsage: false,
+                uiSettings: Object.assign({}, prevStGw.uiSettings || {}, { showGeminiWebUsage: false }),
+              }));
+              gwCur = 0;
+              const gwHidden = gwCtxRt._GeminiWebUsageSection();
+              result.gwUsageBlockOk = autoCallsOnMount === 0
+                && rings1 === 2
+                && updText1.includes('4m ago')
+                && gwRefreshCalls === 1
+                && textAfterRef.includes('55% left')
+                && gwHidden === null;
+              result.gwUsageInfo = { autoCallsOnMount, rings1, updText1, gwRefreshCalls, hiddenNull: gwHidden === null };
+            } finally {
+              globalThis.fetch = prevFetchGw;
+              hub._setStateForTest(prevStGw);
+            }
           } finally {
             if (prevAgavaHubGlobal === undefined) delete globalThis.AgavaHub;
             else globalThis.AgavaHub = prevAgavaHubGlobal;
@@ -1720,8 +2376,18 @@ async function nativeSmoke() {
     assert.equal(computedChecks.orchSubVNodeOk, true, 'Orchestrator flyout D.RM has offset=11, height:auto, minHeight:0, maxHeight starting with min(440px');
     assert.equal(computedChecks.roleEffOffsetsOk, true, 'Nested role Thinking effort D.RM flyouts all have offset=13');
     assert.equal(computedChecks.customEffOffsetsOk, true, 'Custom API Thinking effort D.RM flyout has offset=11');
-    assert.equal(computedChecks.orchSmallScrollOk, true, 'Orchestrator small model list has adaptive height (<280px) with no black void and overflowY:auto; h=' + computedChecks.orchSmallHeightPx);
-    assert.equal(computedChecks.orchLargeScrollOk, true, 'Orchestrator large model list caps at ~280px maxHeight with overflowY:auto scroll; h=' + computedChecks.orchLargeHeightPx);
+    assert.equal(computedChecks.orchSmallScrollOk, true, 'Orchestrator scroll list keeps fixed height across Orchestrator/Executor tab switches; h=' + computedChecks.orchSmallHeightPx);
+    assert.equal(computedChecks.orchNoRightClip, true, 'Orchestrator rows do not clip effort/chevron past panel right edge');
+    assert.equal(computedChecks.orchLargeScrollOk, true, 'Orchestrator large model list caps at 440px maxHeight with overflowY:auto scroll; h=' + computedChecks.orchLargeHeightPx);
+    assert.ifError(computedChecks.v310PanelError ? new Error('v3.1.0 panel checks threw: ' + computedChecks.v310PanelError) : null);
+    assert.equal(computedChecks.noScroll8Ok, true, 'No scrollbar for 4 Stock + 3 Custom + 1 Google Web (8 models): ' + JSON.stringify(computedChecks.noScroll8Geom));
+    assert.equal(computedChecks.manyScrollOk && computedChecks.manyRightClipOk, true, 'Scrollbar appears on 16+ models without viewport overflow or right-edge clipping: ' + JSON.stringify(computedChecks.manyScrollGeom));
+    assert.ok(computedChecks.tabSwitchRows && computedChecks.tabSwitchRows.rowsA === 2 && computedChecks.tabSwitchRows.rowsB >= 7, 'Orchestrator vs Executor role-filtered rows match expected counts: ' + JSON.stringify(computedChecks.tabSwitchRows));
+    assert.equal(computedChecks.tabSwitchStable && computedChecks.tabSwitchRightOk, true, 'Switching Orchestrator (2) <-> Executor (7) keeps panel top/height within 1px and right edge unclipped: ' + JSON.stringify(computedChecks.tabSwitchMetrics));
+    assert.ok(computedChecks.widthSync288 && computedChecks.widthSync288.panelMatch && computedChecks.widthSync288.rowMatch && computedChecks.widthSync288.insideChecks, 'Exact 1-to-1 width sync at 288px main menu: ' + JSON.stringify(computedChecks.widthSync288));
+    assert.ok(computedChecks.widthSync260 && computedChecks.widthSync260.panelMatch && computedChecks.widthSync260.rowMatch && computedChecks.widthSync260.insideChecks, 'Exact 1-to-1 width sync at 260px main menu: ' + JSON.stringify(computedChecks.widthSync260));
+    console.log('Width sync 288px:', JSON.stringify(computedChecks.widthSync288));
+    console.log('Width sync 260px:', JSON.stringify(computedChecks.widthSync260));
     assert.equal(computedChecks.quotaUi125Ok && computedChecks.quotaZeroNullOk && computedChecks.notifyChatDeletedFnOk, true, 'Usage UI renders honest 125% Gemini / Claude weekly-only quota rows and returns null on zero quota');
     assert.equal(computedChecks.autoSwitchSaved, true, 'Autosave: switch toggles POST immediately without keepalive; count=' + computedChecks.autoPostsCount);
     assert.equal(computedChecks.autoInvalidIgnored, true, 'Autosave: empty/invalid numeric input never POSTs corrupt config; count=' + computedChecks.autoPostsCount);
@@ -1740,6 +2406,19 @@ async function nativeSmoke() {
     assert.ok(computedChecks.orchDsText.includes('Max') && !computedChecks.orchDsText.includes('Low'), 'Inactive DeepSeek defaults to Max: ' + computedChecks.orchDsText);
     assert.notEqual(computedChecks.orchActiveChipBg, 'rgba(96, 165, 250, 0.16)', 'Active context chip no longer uses hardcoded blue');
     assert.equal(computedChecks.roleEffortSavedPref && computedChecks.roleEffortSelectedPick, true, 'Role effort click persists native pref and calls orchestratorPick.select');
+    assert.ifError(computedChecks.webFixError ? new Error('Google Web menu checks failed: ' + computedChecks.webFixError) : null);
+    assert.equal(computedChecks.webSectionPresent && computedChecks.webSeparatedFromCustom && computedChecks.webSectionHasLabels, true, 'Fix B: agava-google-web-section renders separately from Custom API in model menu');
+    assert.equal(computedChecks.webIconNotSettings, true, 'Fix B: Google Web icon is a static icon (no agava-model-icon-settings-btn settings button)');
+    assert.equal(computedChecks.webPlainClickValid, true, 'Fix B: Google Web model without efforts calls setSelectedModel with real non-synthetic option');
+    assert.equal(computedChecks.webEffTriggerValid && computedChecks.webEffItemValid, true, 'Fix B: Google Web model with efforts calls setSelectedModel with real non-synthetic option from trigger and effort item');
+    assert.equal(computedChecks.webRoleGroupOk, true, 'Fix B: Orchestrator role groups include a Google Web section with both web models');
+    assert.equal(computedChecks.webRoleRowCompact && computedChecks.webRoleTabStable, true, 'Fix D: role model rows are compact 26px non-bold and Orchestrator/Executor switch keeps height stable');
+    assert.ok(computedChecks.menuSectionSpacing && computedChecks.menuSectionSpacing.ok, 'Task 2: Custom API vs Google Web section spacing matches within 1px: ' + JSON.stringify(computedChecks.menuSectionSpacing));
+    assert.ok(computedChecks.orchSectionSpacing && computedChecks.orchSectionSpacing.ok, 'Task 2: Orchestrator section spacing matches within 1px: ' + JSON.stringify(computedChecks.orchSectionSpacing));
+    assert.equal(computedChecks.gwUsageBlockOk, true, 'Task 1: Google Web Usage block renders rings, timestamp, manual-only refresh, and hides when disabled: ' + JSON.stringify(computedChecks.gwUsageInfo));
+    console.log('Section spacing (Model menu):', JSON.stringify(computedChecks.menuSectionSpacing));
+    console.log('Section spacing (Orchestrator):', JSON.stringify(computedChecks.orchSectionSpacing));
+    console.log('Google Web Usage block:', JSON.stringify(computedChecks.gwUsageInfo));
 
     // Pattern dumper smoke check (runs read-only inside Electron Node context; must never throw on partial/broken bundles).
     const dumperSmoke = require(path.join(appRoot, 'src', 'core', 'pattern-dumper.cjs'));

@@ -113,6 +113,23 @@ async function start(options = {}) {
     orchestratorConfig: () => {
       try { return store.readOrchestrator(); } catch { return null; }
     },
+    geminiWebConfig: () => {
+      try { return store.readGeminiWeb(); } catch { return null; }
+    },
+    pickBrowserDialog: async () => {
+      try {
+        const { dialog } = require('electron');
+        const lang = getLanguage();
+        const result = await dialog.showOpenDialog({
+          title: lang === 'ru' ? 'Выберите Chromium-браузер (.exe)' : 'Select Chromium browser (.exe)',
+          properties: ['openFile'],
+          filters: [{ name: lang === 'ru' ? 'Исполняемые файлы (*.exe)' : 'Executable files (*.exe)', extensions: ['exe'] }],
+        });
+        return result.canceled || !result.filePaths?.[0] ? null : result.filePaths[0];
+      } catch {
+        return null;
+      }
+    },
     saveOrchestratorConfig,
     saveModelSettings: (profileId, nextModels) => {
       const profile = store.list().find(p => p.id === profileId);

@@ -123,7 +123,8 @@ test('Model access 3 multiselectors: open/close exclusivity, 2 groups + separato
   assert.deepEqual(groupLabels, ['Google / Stock', 'Custom API']);
   assert.ok(ddMenu.querySelector('[role="separator"]'), 'Separator between Stock and Custom groups exists');
   assert.equal(ddMenu.querySelectorAll('.ma-ms-option').length, 9);
-  assert.ok(Array.from(ddMenu.querySelectorAll('.ma-ms-option-label')).some(n => n.textContent === 'Cheapvibecode / kimi-k3.2-flash(cheapvibecode)'));
+  assert.ok(Array.from(ddMenu.querySelectorAll('.ma-ms-option-label')).some(n => n.textContent === 'kimi-k3.2-flash(cheapvibecode)'));
+  assert.ok(Array.from(ddMenu.querySelectorAll('.ma-ms-option-provider')).some(n => n.textContent === 'Cheapvibecode'));
 
   // Click enabled stock option -> toggles OFF, calls saveOrchestrator, dropdown stays OPEN.
   const neonStock = ddMenu.querySelector('.ma-ms-option[data-stock-id="gemini-4-neon"]');

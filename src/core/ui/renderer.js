@@ -17,7 +17,16 @@
     bypass: { proxyEnabled: false, proxyMode: 'custom', proxyUrl: '', injectChildProxyEnv: false, strictProxyNoFallback: false },
     orchestrator: { enabled: false, executorSlot: '', executorModelId: '', reasoningEffort: '', orchestratorEffort: '', executorEffort: '', routeLogEnabled: true, stripReasoningContent: true, injectFetchConfigRoles: true },
     stockCatalogModels: [],
-    uiSettings: { hideUpgradeBanner: false },
+    geminiWeb: { enabled: false, safeMode: true, chromePath: '', cdpPort: 9333, modelFlags: {} },
+    geminiWebSafety: null,
+    geminiWebModels: [],
+    geminiWebSyncedAt: '',
+    geminiWebSyncing: false,
+    geminiWebSyncError: '',
+    geminiWebStatus: null,
+    geminiWebBrowsers: [],
+    geminiWebValidation: null,
+    uiSettings: { hideUpgradeBanner: false, hideClaudeQuota: false, showChatGoogleLimits: true, showGeminiWebUsage: true, showProviderInModelNames: false },
     systemPrompt: { enabled: false, mode: 'replace', preset: 'opencode', text: '', preserveIdeBase: true },
     debugStatus: null, status: null, embedded: false,
     hotkey: { hotkey: 'F8', hotkeyEnabled: true, defaultHotkey: 'F8', allowedHotkeys: ['F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11'], registered: false, registeredAccelerator: null, focused: false, error: null },
@@ -80,10 +89,10 @@
       button: ['button'],
       buttonHover: ['button-hover'],
       selection: ['selection'],
-      foreground: ['foreground', 'label'],
+      foreground: ['foreground', 'fg', 'label'],
       muted: ['muted', 'placeholder'],
       line: ['line'],
-      accent: ['accent'],
+      accent: ['accent', 'primary'],
       accentHover: ['accent-hover'],
       link: ['link'],
       onAccent: ['on-accent', 'on-accent-soft'],
@@ -689,7 +698,7 @@
     if (!initial) {
       renderDiagnosticSelectors(); renderReport(); renderInspection(); renderPlan(); renderRelays();
       renderCompatibility(); renderLogin(); renderSmartPreview(); renderWatchdog(); renderBackupChain();
-      renderBypass(); renderStatus(); renderOrchestrator();
+      renderBypass(); renderStatus(); renderOrchestrator(); renderGoogleWeb();
     }
     if (window.AgavaSelect && typeof window.AgavaSelect.sync === 'function') window.AgavaSelect.sync(document);
   }
@@ -1788,10 +1797,24 @@
           hideUpgradeBanner: event.hideUpgradeBanner === true,
           ...(typeof event.hideClaudeQuota === 'boolean' ? { hideClaudeQuota: event.hideClaudeQuota } : {}),
           ...(typeof event.showChatGoogleLimits === 'boolean' ? { showChatGoogleLimits: event.showChatGoogleLimits } : {}),
+          ...(typeof event.showGeminiWebUsage === 'boolean' ? { showGeminiWebUsage: event.showGeminiWebUsage } : {}),
+          ...(typeof event.showProviderInModelNames === 'boolean' ? { showProviderInModelNames: event.showProviderInModelNames } : {}),
           ...(event.routeHistoryLimit !== undefined ? { routeHistoryLimit: event.routeHistoryLimit } : {}),
         };
         if (!$('#orchestrator-page')?.hidden) renderOrchestrator();
         if (!$('#visual-page')?.hidden) renderVisual();
+      } else if (event.type === 'gemini-web-sync-error') {
+        state.geminiWebSyncError = String(event.error || 'Sync failed');
+        renderGoogleWeb();
+      } else if (event.type === 'gemini-web-changed') {
+        if (event.config && typeof event.config === 'object') state.geminiWeb = { ...state.geminiWeb, ...event.config };
+        if (Array.isArray(event.models)) state.geminiWebModels = event.models;
+        if (event.syncedAt !== undefined && event.syncedAt !== null) state.geminiWebSyncedAt = event.syncedAt;
+        if (event.geminiWebSafety && typeof event.geminiWebSafety === 'object') state.geminiWebSafety = event.geminiWebSafety;
+        else if (event.safety && typeof event.safety === 'object') state.geminiWebSafety = event.safety;
+        else if (event.config?.safety && !state.geminiWebSafety) state.geminiWebSafety = { ...state.geminiWebSafety, profile: event.config.safety.profile, config: event.config.safety };
+        renderGoogleWeb();
+        if (!$('#orchestrator-page')?.hidden) renderOrchestrator();
       } else if (event.type === 'orchestrator-changed' && event.orchestrator && H && typeof H.orchestratorInput === 'function') {
         state.orchestrator = H.orchestratorInput(event.orchestrator);
         if (!$('#orchestrator-page')?.hidden) renderOrchestrator();
@@ -1934,8 +1957,34 @@
     }
     return null;
   }
+  function activeGeminiWebModels() {
+    if (!state.geminiWeb || state.geminiWeb.enabled !== true) return [];
+    const list = Array.isArray(state.geminiWebModels) ? state.geminiWebModels : [];
+    return list.filter(wm => wm && wm.id && wm.locked !== true && wm.enabled !== false);
+  }
+  function geminiWebDisplayLabel(wm) {
+    const base = String(wm?.label || wm?.webName || wm?.id || '').trim();
+    return /\(\s*web\s*\)/i.test(base) ? base : `${base} (Web)`;
+  }
+  function geminiWebFlagsFor(modelId) {
+    const raw = state.geminiWeb?.modelFlags?.[modelId];
+    return {
+      enabledInSelector: raw?.enabledInSelector !== false,
+      allowAsOrchestrator: raw?.allowAsOrchestrator !== false,
+      allowAsExecutor: raw?.allowAsExecutor !== false,
+    };
+  }
+  function findGeminiWebModelByRef(ref) {
+    const clean = String(ref || '').replace(/^bridge-/, '');
+    return activeGeminiWebModels().find(wm => String(wm.id) === clean) || null;
+  }
   function effortLevelsForModel(canonical, stockList) {
     const ref = String(canonical || '');
+    const gweb = findGeminiWebModelByRef(ref);
+    if (gweb) {
+      const levels = Array.isArray(gweb.efforts) ? gweb.efforts.filter(l => EFFORT_FALLBACK_ORDER.includes(l)) : [];
+      return levels;
+    }
     if (ref.startsWith('bridge-')) {
       const found = findCustomModelByCanonical(ref);
       const levels = found && Array.isArray(found.model.thinkingLevels) ? found.model.thinkingLevels.filter(Boolean) : [];
@@ -2006,18 +2055,30 @@
     for (const stock of stockList || []) {
       const ov = nativeAllowedForStock(value.nativeModels, stock.id);
       const checked = ov && ov[flag] !== undefined ? ov[flag] !== false : true;
+      const modelName = formatStockModelLabel(stock.id, stock.label);
       stockItems.push({
         kind: 'stock', id: String(stock.id), stockId: String(stock.id), profileId: '', modelId: '',
-        label: formatStockModelLabel(stock.id, stock.label), checked,
+        modelName, providerName: '', label: modelName, checked,
       });
     }
     const customItems = [];
+    for (const wm of activeGeminiWebModels()) {
+      const flags = geminiWebFlagsFor(wm.id);
+      const modelName = geminiWebDisplayLabel(wm);
+      customItems.push({
+        kind: 'gemini-web', id: String(wm.id), stockId: '', profileId: 'google-web', modelId: String(wm.id),
+        modelName, providerName: 'Google Web', label: modelName,
+        checked: Boolean(flags[flag]),
+      });
+    }
     for (const profile of state.profiles || []) {
       for (const model of profile.models || []) {
         const projected = H.modelInput(model);
+        const modelName = String(model.label || model.model || model.id || '').trim();
+        const providerName = String(profile.name || '').trim();
         customItems.push({
           kind: 'custom', id: String(model.id), stockId: '', profileId: String(profile.id), modelId: String(model.id),
-          label: `${profile.name || ''} / ${model.label || model.model || model.id || ''}`.trim(),
+          modelName, providerName, label: providerName ? `${providerName} / ${modelName}` : modelName,
           checked: Boolean(projected[flag]),
         });
       }
@@ -2164,6 +2225,20 @@
               renderOrchestrator();
             }
           }
+        } else if (item.kind === 'gemini-web') {
+          const curCfg = state.geminiWeb && typeof state.geminiWeb === 'object' ? state.geminiWeb : {};
+          const prevFlags = curCfg.modelFlags && typeof curCfg.modelFlags === 'object' ? { ...curCfg.modelFlags } : {};
+          const flags = geminiWebFlagsFor(item.modelId);
+          flags[flag] = !flags[flag];
+          prevFlags[item.modelId] = flags;
+          state.geminiWeb = { ...curCfg, modelFlags: prevFlags };
+          renderOrchestrator();
+          if (available('saveGeminiWeb')) {
+            const res = await call('saveGeminiWeb', { modelFlags: prevFlags });
+            if (res?.config) state.geminiWeb = res.config;
+            if (Array.isArray(res?.models)) state.geminiWebModels = res.models;
+            renderOrchestrator();
+          }
         } else {
           const profile = (state.profiles || []).find(p => String(p.id) === String(item.profileId));
           const model = profile && (profile.models || []).find(m => String(m.id) === String(item.modelId));
@@ -2207,11 +2282,14 @@
       btn.dataset.customId = item.modelId;
       btn.dataset.profileId = item.profileId;
     }
-    btn.setAttribute('title', item.label);
-    const lbl = element('span', 'ma-ms-option-label', item.label);
+    btn.setAttribute('title', item.providerName ? `${item.modelName} (${item.providerName})` : item.modelName);
+    const main = element('span', 'ma-ms-option-main');
+    const lbl = element('span', 'ma-ms-option-label', item.modelName || item.label);
+    main.append(lbl);
+    if (item.providerName) main.append(element('span', 'ma-ms-option-provider', item.providerName));
     const check = element('span', 'ma-ms-check', item.checked ? '✓' : '');
     check.setAttribute('aria-hidden', 'true');
-    btn.append(lbl, check);
+    btn.append(main, check);
     btn.addEventListener('click', ev => {
       if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
       if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
@@ -2272,6 +2350,7 @@
             document.body.append(dd);
           }
           dd.style.maxHeight = '280px';
+          positionModelAccessDropdown(role);
         } else if (wrap && (dd.parentElement || dd.parentNode) !== wrap) {
           wrap.append(dd);
         }
@@ -2323,6 +2402,7 @@
     const stockList = stockEntriesFor(value);
 
     const customIds = new Set();
+    for (const wm of activeGeminiWebModels()) customIds.add(String(wm.id));
     for (const profile of state.profiles || []) {
       for (const m of profile.models || []) customIds.add(String(m.id));
     }
@@ -2335,6 +2415,10 @@
         const ov = nativeAllowedForStock(value.nativeModels, stock.id);
         if (ov ? ov.allowAsOrchestrator === false : !nativeRoleEntryAllowed(value.nativeModels, stock.id, 'allowAsOrchestrator')) continue;
         plannerItems.push(option(stock.id, `${stock.label} (Google)`));
+      }
+      for (const wm of activeGeminiWebModels()) {
+        if (!geminiWebFlagsFor(wm.id).allowAsOrchestrator) continue;
+        plannerItems.push(option(`bridge-${wm.id}`, geminiWebDisplayLabel(wm)));
       }
       for (const profile of state.profiles || []) {
         for (const model of profile.models || []) {
@@ -2366,6 +2450,10 @@
       const ov = nativeAllowedForStock(value.nativeModels, stock.id);
       if (ov ? ov.allowAsExecutor === false : !nativeRoleEntryAllowed(value.nativeModels, stock.id, 'allowAsExecutor')) continue;
       items.push(option(stock.id, `${stock.label} (Google)`));
+    }
+    for (const wm of activeGeminiWebModels()) {
+      if (!geminiWebFlagsFor(wm.id).allowAsExecutor) continue;
+      items.push(option(`bridge-${wm.id}`, geminiWebDisplayLabel(wm)));
     }
     for (const profile of state.profiles || []) {
       for (const model of profile.models || []) {
@@ -2439,10 +2527,12 @@
   if ($('#orchestrator-open-logs')) $('#orchestrator-open-logs').addEventListener('click', () => void action(() => call('openFolder', 'logs')));
   function renderVisual(valueOrch) {
     const value = valueOrch || (H.orchestratorInput ? H.orchestratorInput(state.orchestrator) : state.orchestrator || {});
-    const uiS = state.uiSettings || { hideUpgradeBanner: false, hideClaudeQuota: false, showChatGoogleLimits: true };
+    const uiS = state.uiSettings || { hideUpgradeBanner: false, hideClaudeQuota: false, showChatGoogleLimits: true, showGeminiWebUsage: true, showProviderInModelNames: false };
     if ($('#ui-hide-upgrade-banner')) $('#ui-hide-upgrade-banner').checked = uiS.hideUpgradeBanner === true;
     if ($('#ui-hide-claude-quota')) $('#ui-hide-claude-quota').checked = uiS.hideClaudeQuota === true;
     if ($('#ui-show-chat-google-limits')) $('#ui-show-chat-google-limits').checked = uiS.showChatGoogleLimits !== false;
+    if ($('#ui-show-gemini-web-usage')) $('#ui-show-gemini-web-usage').checked = uiS.showGeminiWebUsage !== false;
+    if ($('#ui-show-provider-in-model-names')) $('#ui-show-provider-in-model-names').checked = uiS.showProviderInModelNames === true;
     if ($('#orchestrator-hub-patch-enabled')) $('#orchestrator-hub-patch-enabled').checked = value.hubPatchEnabled !== false;
   }
   async function saveVisualUiSetting(key, nextVal, el) {
@@ -2455,6 +2545,8 @@
           hideUpgradeBanner: saved?.hideUpgradeBanner === true,
           hideClaudeQuota: saved?.hideClaudeQuota === true,
           showChatGoogleLimits: saved?.showChatGoogleLimits !== false,
+          showGeminiWebUsage: saved?.showGeminiWebUsage !== false,
+          showProviderInModelNames: saved?.showProviderInModelNames === true,
           routeHistoryLimit: saved?.routeHistoryLimit !== undefined ? saved.routeHistoryLimit : (state.uiSettings?.routeHistoryLimit || 25),
         };
       }
@@ -2473,11 +2565,18 @@
   if ($('#ui-show-chat-google-limits')) $('#ui-show-chat-google-limits').addEventListener('change', ev => {
     void saveVisualUiSetting('showChatGoogleLimits', Boolean(ev.target.checked), ev.target);
   });
+  if ($('#ui-show-gemini-web-usage')) $('#ui-show-gemini-web-usage').addEventListener('change', ev => {
+    void saveVisualUiSetting('showGeminiWebUsage', Boolean(ev.target.checked), ev.target);
+  });
+  if ($('#ui-show-provider-in-model-names')) $('#ui-show-provider-in-model-names').addEventListener('change', ev => {
+    void saveVisualUiSetting('showProviderInModelNames', Boolean(ev.target.checked), ev.target);
+  });
   for (const id of ['#orchestrator-hub-patch-enabled', '#orchestrator-enabled', '#orchestrator-strip-reasoning', '#orchestrator-route-log', '#orchestrator-inject-roles']) {
     if ($(id)) $(id).addEventListener('change', () => void saveOrchestratorForm());
   }
   function windowForRef(ref, stockList, fallbackWin) {
     const clean = String(ref || '');
+    if (findGeminiWebModelByRef(clean)) return 1000000;
     if (clean.startsWith('bridge-')) {
       const found = findCustomModelByCanonical(clean);
       return Number(found?.model?.contextWindow) || 0;
@@ -2531,6 +2630,497 @@
     updateEffectivePairContext(stockList);
     void saveOrchestratorForm();
   });
+  function createLockSvg() {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('width', '14');
+    svg.setAttribute('height', '14');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.8');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    rect.setAttribute('x', '5');
+    rect.setAttribute('y', '11');
+    rect.setAttribute('width', '14');
+    rect.setAttribute('height', '10');
+    rect.setAttribute('rx', '2');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', 'M8 11V7a4 4 0 0 1 8 0v4');
+    svg.append(rect, path);
+    return svg;
+  }
+  function formatGwebStatusText(st) {
+    if (!st || typeof st !== 'object') return t('gwebStatusStopped');
+    let label = t('gwebStatusStopped');
+    if (st.state === 'error' || st.error) label = `${t('gwebStatusError')}: ${safeMessage(st.error || st.message || '')}`;
+    else if (st.loginRequired === true || st.state === 'login') label = t('gwebStatusLogin');
+    else if (st.running === true && st.visible === false) label = t('gwebStatusHidden');
+    else if (st.running === true && st.loggedIn === true) label = t('gwebStatusReady');
+    else if (st.running === true) label = t('gwebStatusRunning');
+    if (st.browserName) label += ` · ${st.browserName}`;
+    return label;
+  }
+  function renderGoogleWebModels() {
+    const listEl = $('#gweb-models-list');
+    if (!listEl) return;
+    const syncedEl = $('#gweb-models-synced');
+    if (syncedEl) {
+      if (state.geminiWebSyncing) {
+        syncedEl.textContent = t('gwebSyncing');
+      } else if (state.geminiWebSyncedAt) {
+        const dt = new Date(state.geminiWebSyncedAt);
+        const formatted = Number.isNaN(dt.getTime())
+          ? state.geminiWebSyncedAt
+          : new Intl.DateTimeFormat(state.language, { dateStyle: 'short', timeStyle: 'short' }).format(dt);
+        syncedEl.textContent = t('gwebModelsSyncedAt', { time: formatted });
+      } else {
+        syncedEl.textContent = '';
+      }
+    }
+    const syncBtn = $('#gweb-sync-models');
+    if (syncBtn) {
+      syncBtn.disabled = Boolean(state.geminiWebSyncing);
+      syncBtn.textContent = state.geminiWebSyncing ? t('gwebSyncing') : t('gwebSyncModels');
+    }
+    const errBox = $('#gweb-sync-error');
+    if (errBox) {
+      const errMsg = state.geminiWebSyncing ? '' : String(state.geminiWebSyncError || '');
+      errBox.hidden = !errMsg;
+      errBox.textContent = errMsg ? t('gwebSyncFailed', { message: errMsg }) : '';
+    }
+    const models = Array.isArray(state.geminiWebModels) ? state.geminiWebModels : [];
+    listEl.replaceChildren();
+    if (!models.length) {
+      listEl.append(element('p', 'small muted gweb-models-empty', t('gwebModelsEmpty')));
+      return;
+    }
+    for (const wm of models) {
+      if (!wm || !wm.id) continue;
+      const locked = wm.locked === true;
+      const row = element('div', `gweb-model-row${locked ? ' is-locked' : ''}`);
+      row.dataset.modelId = String(wm.id);
+      const info = element('div', 'gweb-model-info');
+      const titleLine = element('div', 'gweb-model-title-line');
+      if (locked) {
+        const lockWrap = element('span', 'gweb-lock-icon');
+        lockWrap.append(createLockSvg());
+        titleLine.append(lockWrap);
+      }
+      titleLine.append(element('span', 'gweb-model-name', String(wm.label || wm.webName || wm.id)));
+      const efforts = Array.isArray(wm.efforts) ? wm.efforts.filter(Boolean) : [];
+      const effLabels = { low: state.language === 'ru' ? 'Низкий' : 'Low', medium: state.language === 'ru' ? 'Средний' : 'Medium', high: state.language === 'ru' ? 'Высокий' : 'High', extra_high: state.language === 'ru' ? 'Очень высокий' : 'Extra High', xhigh: state.language === 'ru' ? 'Очень высокий' : 'Extra High', max: state.language === 'ru' ? 'Максимум' : 'Max' };
+      const effortText = efforts.length ? efforts.map(e => effLabels[e] || effortDisplayText(e)).join(' · ') : t('gwebModelStandard');
+      titleLine.append(element('span', 'gweb-effort-badge', effortText));
+      if (locked) {
+        titleLine.append(element('span', 'gweb-locked-badge', t('gwebModelLocked')));
+      }
+      info.append(titleLine);
+      if (locked && wm.lockReason) {
+        info.append(element('span', 'small muted gweb-lock-reason', String(wm.lockReason)));
+      }
+      row.append(info);
+      if (!locked) {
+        const toggleLabel = element('label', 'provider-toggle gweb-model-toggle');
+        const toggle = element('input');
+        toggle.type = 'checkbox';
+        toggle.className = 'provider-toggle-input';
+        toggle.checked = wm.enabled !== false;
+        toggle.setAttribute('aria-label', String(wm.label || wm.id));
+        toggle.addEventListener('change', () => void action(async () => {
+          const nextEnabled = toggle.checked === true;
+          try {
+            const res = await call('geminiWebAction', 'set-model-enabled', { modelId: wm.id, enabled: nextEnabled });
+            if (Array.isArray(res?.models)) state.geminiWebModels = res.models;
+            if (typeof res?.syncedAt === 'string') state.geminiWebSyncedAt = res.syncedAt;
+            renderGoogleWebModels();
+            renderOrchestrator();
+          } catch (err) {
+            toggle.checked = !nextEnabled;
+            throw err;
+          }
+        }));
+        toggleLabel.append(toggle, element('span', 'toggle-track'));
+        row.append(toggleLabel);
+      }
+      listEl.append(row);
+    }
+  }
+  function renderGoogleWeb() {
+    const panel = $('#google-web-panel');
+    if (!panel) return;
+    const cfg = state.geminiWeb && typeof state.geminiWeb === 'object' ? state.geminiWeb : {};
+    const enabledEl = $('#gweb-enabled');
+    if (enabledEl) enabledEl.checked = cfg.enabled === true;
+    renderGwebSafety(cfg);
+    const pathEl = $('#gweb-chrome-path');
+    if (pathEl && document.activeElement !== pathEl) pathEl.value = cfg.chromePath || '';
+    const portEl = $('#gweb-cdp-port');
+    if (portEl && document.activeElement !== portEl) portEl.value = String(cfg.cdpPort || 9333);
+    const bodyEl = $('#gweb-body');
+    if (bodyEl) bodyEl.classList.toggle('is-disabled', cfg.enabled !== true);
+    const warnEl = $('#gweb-browser-warning');
+    if (warnEl) {
+      const v = state.geminiWebValidation;
+      const msg = v && (v.warning || (v.valid === false && v.error) || (v.isChromium === false && (v.message || v.warning)))
+        ? String(v.warning || v.error || v.message)
+        : '';
+      warnEl.hidden = !msg;
+      warnEl.textContent = msg;
+    }
+    const statusEl = $('#gweb-status-bar');
+    if (statusEl) statusEl.textContent = formatGwebStatusText(state.geminiWebStatus);
+    const quotaEl = $('#gweb-quota-badge');
+    if (quotaEl) {
+      const q = state.geminiWebStatus?.usage;
+      const h5 = q?.current?.remainingPct ?? q?.fiveHour?.remainingPct;
+      const wk = q?.weekly?.remainingPct;
+      if (Number.isFinite(h5) || Number.isFinite(wk)) {
+        quotaEl.hidden = false;
+        quotaEl.textContent = t('gwebQuotaText', {
+          h5: Number.isFinite(h5) ? Math.round(h5) : '—',
+          wk: Number.isFinite(wk) ? Math.round(wk) : '—',
+        });
+      } else {
+        quotaEl.hidden = true;
+        quotaEl.textContent = '';
+      }
+    }
+    const pillsEl = $('#gweb-detected-list');
+    if (pillsEl) {
+      const browsers = Array.isArray(state.geminiWebBrowsers) ? state.geminiWebBrowsers : [];
+      pillsEl.replaceChildren();
+      if (!browsers.length) {
+        pillsEl.hidden = true;
+      } else {
+        pillsEl.hidden = false;
+        for (const b of browsers) {
+          const pill = element('button', 'gweb-browser-pill', b.version ? `${b.name} (${b.version})` : b.name);
+          pill.type = 'button';
+          pill.title = b.path || '';
+          if (cfg.chromePath && b.path && cfg.chromePath.toLowerCase() === b.path.toLowerCase()) pill.classList.add('is-active');
+          pill.addEventListener('click', () => void saveGoogleWeb({ chromePath: b.path }));
+          pillsEl.append(pill);
+        }
+      }
+    }
+    renderGoogleWebModels();
+  }
+  async function saveGoogleWeb(patch, opts = {}) {
+    if (!available('saveGeminiWeb')) return;
+    try {
+      const next = {
+        enabled: $('#gweb-enabled') ? $('#gweb-enabled').checked : (state.geminiWeb?.enabled === true),
+        safeMode: state.geminiWeb?.safeMode !== false,
+        chromePath: $('#gweb-chrome-path') ? $('#gweb-chrome-path').value.trim() : (state.geminiWeb?.chromePath || ''),
+        cdpPort: Number($('#gweb-cdp-port')?.value || state.geminiWeb?.cdpPort || 9333) || 9333,
+        modelFlags: state.geminiWeb?.modelFlags || {},
+        ...(patch && typeof patch === 'object' ? patch : {}),
+      };
+      if (patch && patch.safety && typeof patch.safety.profile === 'string' && (!patch || patch.safeMode === undefined)) {
+        next.safeMode = patch.safety.profile !== 'fast';
+      }
+      const res = await call('saveGeminiWeb', next);
+      if (res?.config) state.geminiWeb = res.config;
+      if (Array.isArray(res?.models)) state.geminiWebModels = res.models;
+      if (res?.syncedAt !== undefined && res?.syncedAt !== null) state.geminiWebSyncedAt = res.syncedAt;
+      state.geminiWebValidation = res?.validation || null;
+      if (res?.geminiWebSafety) state.geminiWebSafety = res.geminiWebSafety;
+      else {
+        const sCfg = state.geminiWeb?.safety || {};
+        state.geminiWebSafety = {
+          ...(state.geminiWebSafety || {}),
+          profile: sCfg.profile || 'balanced',
+          safeMode: sCfg.profile !== 'fast',
+          limits: {
+            m15: Number(sCfg.maxSendsPer15Min) || 0,
+            h1: Number(sCfg.maxSendsPerHour) || 0,
+            h24: Number(sCfg.maxSendsPerDay) || 0,
+          },
+          config: sCfg,
+        };
+      }
+      renderGoogleWeb();
+      renderOrchestrator();
+      if (!opts.silent) notify('gwebSaved');
+    } catch (err) {
+      notify('actionError', { message: safeMessage(err?.message || String(err)) }, true);
+    }
+  }
+
+  function setInputValIfNotFocused(id, value) {
+    const el = $('#' + id);
+    if (el && document.activeElement !== el) el.value = String(value);
+  }
+  function setInputCheckedIfNotFocused(id, checked) {
+    const el = $('#' + id);
+    if (el && document.activeElement !== el) el.checked = Boolean(checked);
+  }
+
+  function formatBreakerReason(breaker, safetyCfg) {
+    const raw = String(breaker?.reason || 'safety_signal').toLowerCase();
+    let reasonText = '';
+    if (safetyCfg?.profile === 'fast' || /fast|no_pacing/.test(raw)) reasonText = t('gwebSafetyReasonFast');
+    else if (/rate|limit|quota|429/.test(raw)) reasonText = t('gwebSafetyReasonRateLimit');
+    else if (/captcha|verify|human|recaptcha/.test(raw)) reasonText = t('gwebSafetyReasonCaptcha');
+    else if (/suspicious|traffic|abuse|unusual/.test(raw)) reasonText = t('gwebSafetyReasonSuspicious');
+    else if (/login|auth|account|session/.test(raw)) reasonText = t('gwebSafetyReasonLogin');
+    else reasonText = t('gwebSafetyReasonGeneric', { reason: breaker?.reason || raw });
+    const ts = Number(breaker?.trippedAt) > 0 ? Number(breaker.trippedAt) : Date.now();
+    const time = new Intl.DateTimeFormat(state.language, { timeStyle: 'medium' }).format(new Date(ts));
+    return t('gwebSafetyPausedTitle', { reason: reasonText, time });
+  }
+
+  function renderGwebSafety(cfg) {
+    const safetyObj = (state.geminiWebSafety && typeof state.geminiWebSafety === 'object') ? state.geminiWebSafety : null;
+    const sCfg = (safetyObj?.config && typeof safetyObj.config === 'object')
+      ? safetyObj.config
+      : (cfg?.safety && typeof cfg.safety === 'object' ? cfg.safety : {});
+    const profile = String(sCfg.profile || safetyObj?.profile || (cfg?.safeMode === false ? 'fast' : 'balanced'));
+
+    const banner = $('#gweb-safety-banner');
+    if (banner) {
+      const paused = safetyObj?.breaker?.state === 'PAUSED_SAFETY';
+      banner.hidden = !paused;
+      const txt = $('#gweb-safety-banner-text');
+      if (txt) txt.textContent = paused ? formatBreakerReason(safetyObj.breaker, sCfg) : '';
+    }
+
+    for (const btn of $$('[data-safety-profile]')) {
+      const active = btn.getAttribute('data-safety-profile') === profile;
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      btn.classList.toggle('is-active', active);
+    }
+
+    const counts = safetyObj?.counts || { m15: 0, h1: 0, h24: 0 };
+    const limits = safetyObj?.limits || {
+      m15: Number(sCfg.maxSendsPer15Min) || 15,
+      h1: Number(sCfg.maxSendsPerHour) || 45,
+      h24: Number(sCfg.maxSendsPerDay) || 150,
+    };
+    const cText = $('#gweb-safety-counters-text');
+    if (cText) {
+      cText.textContent = t('gwebSafetyCountersText', {
+        c15: counts.m15 || 0,
+        l15: limits.m15 ?? '—',
+        c1h: counts.h1 || 0,
+        l1h: limits.h1 ?? '—',
+        c24: counts.h24 || 0,
+        l24: limits.h24 ?? '—',
+      });
+    }
+    const sb = $('#gweb-safety-soft-backoff');
+    if (sb) sb.hidden = !safetyObj?.softBackoffActive;
+
+    const secToPair = (arr, def) => {
+      const pair = Array.isArray(arr) && arr.length === 2 ? arr : def;
+      return [Number(pair[0]) / 1000, Number(pair[1]) / 1000];
+    };
+    const [cdMin, cdMax] = secToPair(sCfg.cooldownMs, [2500, 6000]);
+    setInputValIfNotFocused('gweb-safety-cd-min', cdMin);
+    setInputValIfNotFocused('gweb-safety-cd-max', cdMax);
+    const [bMin, bMax] = secToPair(sCfg.burstCooldownMs, [5000, 10000]);
+    setInputValIfNotFocused('gweb-safety-burst-min', bMin);
+    setInputValIfNotFocused('gweb-safety-burst-max', bMax);
+    setInputValIfNotFocused('gweb-safety-presend-min', Array.isArray(sCfg.preSendPauseMs) ? sCfg.preSendPauseMs[0] : 800);
+    setInputValIfNotFocused('gweb-safety-presend-max', Array.isArray(sCfg.preSendPauseMs) ? sCfg.preSendPauseMs[1] : 2200);
+    setInputCheckedIfNotFocused('gweb-safety-reading', sCfg.readingDelayEnabled === true);
+    const [rMin, rMax] = secToPair(sCfg.readingDelayMs, [3000, 12000]);
+    setInputValIfNotFocused('gweb-safety-reading-min', rMin);
+    setInputValIfNotFocused('gweb-safety-reading-max', rMax);
+    setInputCheckedIfNotFocused('gweb-safety-microbreak', sCfg.microBreakEnabled === true);
+    const [meMin, meMax] = Array.isArray(sCfg.microBreakEvery) ? sCfg.microBreakEvery : [8, 12];
+    setInputValIfNotFocused('gweb-safety-mb-every-min', meMin);
+    setInputValIfNotFocused('gweb-safety-mb-every-max', meMax);
+    const [mbMin, mbMax] = secToPair(sCfg.microBreakMs, [30000, 75000]);
+    setInputValIfNotFocused('gweb-safety-mb-min', mbMin);
+    setInputValIfNotFocused('gweb-safety-mb-max', mbMax);
+    setInputCheckedIfNotFocused('gweb-safety-caps', sCfg.capsEnabled !== false);
+    setInputValIfNotFocused('gweb-safety-cap-15m', sCfg.maxSendsPer15Min ?? 15);
+    setInputValIfNotFocused('gweb-safety-cap-1h', sCfg.maxSendsPerHour ?? 45);
+    setInputValIfNotFocused('gweb-safety-cap-24h', sCfg.maxSendsPerDay ?? 150);
+    setInputCheckedIfNotFocused('gweb-safety-short-typing', sCfg.shortTextTypingEnabled === true);
+    setInputValIfNotFocused('gweb-safety-short-chars', sCfg.shortTextThresholdChars ?? 220);
+    setInputCheckedIfNotFocused('gweb-safety-breaker', sCfg.circuitBreakerEnabled !== false);
+  }
+
+  function readPairFromInputs(minId, maxId, mult, fallback) {
+    const a = Number($('#' + minId)?.value);
+    const b = Number($('#' + maxId)?.value);
+    let lo = Number.isFinite(a) && a >= 0 ? a : fallback[0] / mult;
+    let hi = Number.isFinite(b) && b >= 0 ? b : fallback[1] / mult;
+    if (lo > hi) hi = lo;
+    return [Math.round(lo * mult), Math.round(hi * mult)];
+  }
+
+  function buildCustomSafetyPatch() {
+    const base = (state.geminiWeb?.safety && typeof state.geminiWeb.safety === 'object') ? state.geminiWeb.safety : {};
+    const numInt = (id, def) => {
+      const n = Number($('#' + id)?.value);
+      return Number.isFinite(n) && n >= 0 ? Math.round(n) : def;
+    };
+    return {
+      ...base,
+      profile: 'custom',
+      cooldownMs: readPairFromInputs('gweb-safety-cd-min', 'gweb-safety-cd-max', 1000, [2500, 6000]),
+      burstCooldownMs: readPairFromInputs('gweb-safety-burst-min', 'gweb-safety-burst-max', 1000, [5000, 10000]),
+      preSendPauseMs: readPairFromInputs('gweb-safety-presend-min', 'gweb-safety-presend-max', 1, [800, 2200]),
+      readingDelayEnabled: Boolean($('#gweb-safety-reading')?.checked),
+      readingDelayMs: readPairFromInputs('gweb-safety-reading-min', 'gweb-safety-reading-max', 1000, [3000, 12000]),
+      microBreakEnabled: Boolean($('#gweb-safety-microbreak')?.checked),
+      microBreakEvery: readPairFromInputs('gweb-safety-mb-every-min', 'gweb-safety-mb-every-max', 1, [8, 12]).map(v => Math.max(1, v)),
+      microBreakMs: readPairFromInputs('gweb-safety-mb-min', 'gweb-safety-mb-max', 1000, [30000, 75000]),
+      capsEnabled: Boolean($('#gweb-safety-caps')?.checked),
+      maxSendsPer15Min: numInt('gweb-safety-cap-15m', 15),
+      maxSendsPerHour: numInt('gweb-safety-cap-1h', 45),
+      maxSendsPerDay: numInt('gweb-safety-cap-24h', 150),
+      shortTextTypingEnabled: Boolean($('#gweb-safety-short-typing')?.checked),
+      shortTextThresholdChars: numInt('gweb-safety-short-chars', 220),
+      circuitBreakerEnabled: Boolean($('#gweb-safety-breaker')?.checked),
+    };
+  }
+
+  let gwebSafetySaveTimer = null;
+  function saveGwebSafetyFromDrawer(immediate) {
+    if (gwebSafetySaveTimer) { clearTimeout(gwebSafetySaveTimer); gwebSafetySaveTimer = null; }
+    const run = () => {
+      gwebSafetySaveTimer = null;
+      void saveGoogleWeb({ safety: buildCustomSafetyPatch() }, { silent: true });
+    };
+    if (immediate) run();
+    else gwebSafetySaveTimer = setTimeout(run, 350);
+  }
+
+  for (const btn of $$('[data-safety-profile]')) {
+    btn.addEventListener('click', () => {
+      const prof = btn.getAttribute('data-safety-profile');
+      if (!prof) return;
+      for (const b of $$('[data-safety-profile]')) {
+        b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+        b.classList.toggle('is-active', b === btn);
+      }
+      if (prof === 'custom') {
+        const drawer = $('#gweb-safety-drawer');
+        if (drawer) drawer.open = true;
+      }
+      void saveGoogleWeb({ safety: { profile: prof } }, { silent: prof === 'custom' });
+    });
+  }
+  for (const id of [
+    'gweb-safety-cd-min', 'gweb-safety-cd-max',
+    'gweb-safety-burst-min', 'gweb-safety-burst-max',
+    'gweb-safety-presend-min', 'gweb-safety-presend-max',
+    'gweb-safety-reading-min', 'gweb-safety-reading-max',
+    'gweb-safety-mb-every-min', 'gweb-safety-mb-every-max',
+    'gweb-safety-mb-min', 'gweb-safety-mb-max',
+    'gweb-safety-cap-15m', 'gweb-safety-cap-1h', 'gweb-safety-cap-24h',
+    'gweb-safety-short-chars',
+  ]) {
+    $('#' + id)?.addEventListener('input', () => {
+      for (const b of $$('[data-safety-profile]')) {
+        const isC = b.getAttribute('data-safety-profile') === 'custom';
+        b.setAttribute('aria-pressed', isC ? 'true' : 'false');
+        b.classList.toggle('is-active', isC);
+      }
+      saveGwebSafetyFromDrawer(false);
+    });
+  }
+  for (const id of ['gweb-safety-reading', 'gweb-safety-microbreak', 'gweb-safety-caps', 'gweb-safety-short-typing', 'gweb-safety-breaker']) {
+    $('#' + id)?.addEventListener('change', () => saveGwebSafetyFromDrawer(true));
+  }
+  if ($('#gweb-safety-reset-breaker')) $('#gweb-safety-reset-breaker').addEventListener('click', () => void action(async () => {
+    const res = await call('geminiWebAction', 'reset-breaker');
+    const safety = res?.safety && typeof res.safety === 'object' ? res.safety : res;
+    if (safety && typeof safety === 'object') state.geminiWebSafety = safety;
+    renderGoogleWeb();
+    notify('gwebSafetyResetDone');
+  }));
+  if ($('#gweb-safety-reset-counters')) $('#gweb-safety-reset-counters').addEventListener('click', () => void action(async () => {
+    const res = await call('geminiWebAction', 'reset-counters');
+    const safety = res?.safety && typeof res.safety === 'object' ? res.safety : res;
+    if (safety && typeof safety === 'object') state.geminiWebSafety = safety;
+    renderGoogleWeb();
+    notify('gwebSafetyCountersResetDone');
+  }));
+  if ($('#gweb-safety-open-browser')) $('#gweb-safety-open-browser').addEventListener('click', () => void action(async () => {
+    state.geminiWebStatus = await call('geminiWebAction', 'show');
+    renderGoogleWeb();
+  }));
+
+  if ($('#gweb-enabled')) $('#gweb-enabled').addEventListener('change', ev => void saveGoogleWeb({ enabled: ev.target.checked === true }));
+  if ($('#gweb-chrome-path')) $('#gweb-chrome-path').addEventListener('change', ev => void saveGoogleWeb({ chromePath: ev.target.value.trim() }));
+  if ($('#gweb-cdp-port')) $('#gweb-cdp-port').addEventListener('change', ev => void saveGoogleWeb({ cdpPort: Number(ev.target.value) || 9333 }));
+  if ($('#gweb-scan')) $('#gweb-scan').addEventListener('click', () => void action(async () => {
+    const res = await call('scanGeminiWebBrowsers');
+    state.geminiWebBrowsers = Array.isArray(res?.browsers) ? res.browsers : [];
+    renderGoogleWeb();
+    if (!state.geminiWebBrowsers.length) notify('gwebNoBrowsersFound', undefined, true);
+  }));
+  if ($('#gweb-browse')) $('#gweb-browse').addEventListener('click', () => void action(async () => {
+    const res = await call('pickGeminiWebBrowser');
+    if (res && !res.canceled && res.path) {
+      state.geminiWebValidation = res.validation || null;
+      if ($('#gweb-chrome-path')) $('#gweb-chrome-path').value = res.path;
+      await saveGoogleWeb({ chromePath: res.path });
+    }
+  }));
+  if ($('#gweb-show')) $('#gweb-show').addEventListener('click', () => void action(async () => {
+    state.geminiWebStatus = await call('geminiWebAction', 'show');
+    renderGoogleWeb();
+  }));
+  if ($('#gweb-hide')) $('#gweb-hide').addEventListener('click', () => void action(async () => {
+    state.geminiWebStatus = await call('geminiWebAction', 'hide');
+    renderGoogleWeb();
+  }));
+  if ($('#gweb-stop')) $('#gweb-stop').addEventListener('click', () => void action(async () => {
+    state.geminiWebStatus = await call('geminiWebAction', 'close');
+    renderGoogleWeb();
+  }));
+  if ($('#gweb-check')) $('#gweb-check').addEventListener('click', () => void action(async () => {
+    state.geminiWebStatus = await call('geminiWebAction', 'status', { manual: true });
+    if (state.geminiWebStatus?.safety) state.geminiWebSafety = state.geminiWebStatus.safety;
+    if (Array.isArray(state.geminiWebStatus?.models) && state.geminiWebStatus.models.length) {
+      state.geminiWebModels = state.geminiWebStatus.models;
+    }
+    if (typeof state.geminiWebStatus?.syncedAt === 'string') state.geminiWebSyncedAt = state.geminiWebStatus.syncedAt;
+    renderGoogleWeb();
+    renderOrchestrator();
+  }));
+  if ($('#gweb-sync-models')) $('#gweb-sync-models').addEventListener('click', async () => {
+    if (state.geminiWebSyncing) return;
+    state.geminiWebSyncing = true;
+    state.geminiWebSyncError = '';
+    renderGoogleWeb();
+    try {
+      const res = await call('geminiWebAction', 'sync-models');
+      const payload = (res && typeof res === 'object' && res.action === 'sync-models' && res.result && typeof res.result === 'object') ? res.result : res;
+      const ok = payload && payload.ok !== false && res?.ok !== false && Array.isArray(payload.models) && payload.models.length > 0;
+      if (!ok) {
+        state.geminiWebSyncError = String(payload?.error || res?.error || t('gwebSyncEmpty'));
+        if (Array.isArray(payload?.models)) state.geminiWebModels = payload.models;
+      } else {
+        state.geminiWebModels = payload.models;
+        state.geminiWebSyncError = '';
+        if (payload.syncedAt !== undefined && payload.syncedAt !== null) state.geminiWebSyncedAt = payload.syncedAt;
+        if (state.geminiWeb && state.geminiWeb.enabled !== true) {
+          // Enable provider in local state so models are immediately usable; user can save if desired.
+          state.geminiWebModels = payload.models;
+        }
+        try {
+          const gw = available('getGeminiWeb') ? await call('getGeminiWeb') : null;
+          if (gw && Array.isArray(gw.models) && gw.models.length) state.geminiWebModels = gw.models;
+        } catch { /* best effort */ }
+      }
+    } catch (err) {
+      state.geminiWebSyncError = safeMessage(err?.message || String(err));
+    } finally {
+      state.geminiWebSyncing = false;
+      renderGoogleWeb();
+      renderOrchestrator();
+    }
+  });
   if ($('#orchestrator-planner-effort')) $('#orchestrator-planner-effort').addEventListener('change', () => void saveOrchestratorForm());
   setupOverlay();
   if (window.AgavaSelect && typeof window.AgavaSelect.enhance === 'function') window.AgavaSelect.enhance(document);
@@ -2555,6 +3145,21 @@
     if (initial.hotkey && typeof initial.hotkey === 'object') state.hotkey = initial.hotkey;
     state.bypass = H.bypassInput(initial.bypass);
     state.orchestrator = H.orchestratorInput(initial.orchestrator);
+    if (initial.geminiWeb && typeof initial.geminiWeb === 'object') state.geminiWeb = initial.geminiWeb;
+    if (initial.geminiWebSafety && typeof initial.geminiWebSafety === 'object') state.geminiWebSafety = initial.geminiWebSafety;
+    if (Array.isArray(initial.geminiWebModels)) state.geminiWebModels = initial.geminiWebModels;
+    if (available('getGeminiWeb')) {
+      try {
+        const gw = await call('getGeminiWeb');
+        if (gw && typeof gw === 'object') {
+          if (gw.config) state.geminiWeb = gw.config;
+          if (gw.geminiWebSafety) state.geminiWebSafety = gw.geminiWebSafety;
+          if (Array.isArray(gw.models)) state.geminiWebModels = gw.models;
+          if (typeof gw.syncedAt === 'string') state.geminiWebSyncedAt = gw.syncedAt;
+          state.geminiWebValidation = gw.validation || null;
+        }
+      } catch { /* optional */ }
+    }
     if (available('getUiSettings')) {
       try {
         const uis = await call('getUiSettings');
@@ -2563,6 +3168,8 @@
             hideUpgradeBanner: uis.hideUpgradeBanner === true,
             hideClaudeQuota: uis.hideClaudeQuota === true,
             showChatGoogleLimits: uis.showChatGoogleLimits !== false,
+            showGeminiWebUsage: uis.showGeminiWebUsage !== false,
+            showProviderInModelNames: uis.showProviderInModelNames === true,
             routeHistoryLimit: uis.routeHistoryLimit === 'all' || Number(uis.routeHistoryLimit) === 100 ? (uis.routeHistoryLimit === 'all' ? 'all' : 100) : 25,
           };
         }
@@ -2574,11 +3181,25 @@
     $('#install-dir').value = initial.installDir || '';
     if (initial.overlayState && (!overlay.active || (initial.overlayState.open && !overlay.open))) receiveOverlayState(initial.overlayState);
     renderLanguage();
-    renderGooglePrompt(); renderGlobalPrompt(); renderHotkey();
+    renderGooglePrompt(); renderGlobalPrompt(); renderHotkey(); renderGoogleWeb();
     requestAnimationFrame(() => {
       renderDiagnosticSelectors(); renderWatchdog(); renderStatus();
       if (available('status')) void call('status').then(value => { state.status = value; renderStatus(); }).catch(() => {});
     });
     if (!state.secureStorage) notify('encryptionUnavailable', undefined, true);
   });
+  const startGwebSafetyPoll = typeof window !== 'undefined' && typeof window.setInterval === 'function'
+    ? window.setInterval.bind(window)
+    : (typeof setInterval === 'function' ? setInterval : null);
+  startGwebSafetyPoll?.(() => {
+    if (state.busy || document.hidden || !available('geminiWebAction')) return;
+    if ($('#google-web-panel')?.hidden) return;
+    void call('geminiWebAction', 'safety').then(res => {
+      const s = res?.safety && typeof res.safety === 'object' ? res.safety : res;
+      if (s && typeof s === 'object' && s.breaker) {
+        state.geminiWebSafety = s;
+        renderGwebSafety(state.geminiWeb || {});
+      }
+    }).catch(() => {});
+  }, 15000);
 })();

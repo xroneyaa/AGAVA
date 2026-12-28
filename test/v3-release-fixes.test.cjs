@@ -538,3 +538,92 @@ test('Fix 5 & Visual tab: embedded UI has 8 sidebar tabs, Visual settings work, 
   assert.equal(document.querySelector('#status-chat-metrics-count').textContent, '0', 'Count resets to 0 after clear');
   assert.equal(document.querySelector('#status-chat-metrics-size').textContent, '0 B', 'Size resets to 0 B after clear');
 });
+
+test('v3.1.0 Fixes 1-5: independent role filtering, clean names + collision suffix, fixed height, flex layout, external trigger display', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'src/core/patches/model-menu-runtime.js'), 'utf8');
+  const factory = vm.runInNewContext(`(${src})`, { console, setTimeout, clearTimeout, setInterval, clearInterval, globalThis: {} });
+  const hub = factory({ I: makeReactStub() });
+
+  // Fix 1: Gemini Carbon hidden in In menu (enabledInSelector: false) but allowed in Orchestrator.
+  const stateRef = {
+    ok: true,
+    language: 'en',
+    showProviderInModelNames: false,
+    nativeCatalogModels: [
+      { id: 'gemini-4-neon', label: 'Gemini Neon', thinkingLevels: ['low', 'medium', 'high'] },
+      { id: 'gemini-4-carbon', label: 'Gemini Carbon', thinkingLevels: ['low', 'medium', 'high'] },
+      { id: 'gemini-4-helium', label: 'Gemini Helium', thinkingLevels: ['low', 'medium', 'high'] },
+    ],
+    nativeModels: {
+      'gemini-4-carbon': { enabledInSelector: false, allowAsOrchestrator: true, allowAsExecutor: true },
+      'gemini-4-helium': { enabledInSelector: true, allowAsOrchestrator: false, allowAsExecutor: true },
+    },
+    customModels: [
+      { id: 'kimi-1', slug: 'bridge-kimi-1', label: 'Kimi K3.2 Flash', model: 'kimi-k3.2', profileName: 'ProviderA', allowAsOrchestrator: true, allowAsExecutor: true, enabledInSelector: true },
+      { id: 'kimi-2', slug: 'bridge-kimi-2', label: 'Kimi K3.2 Flash', model: 'kimi-k3.2', profileName: 'ProviderB', allowAsOrchestrator: true, allowAsExecutor: true, enabledInSelector: true },
+      { id: 'ds-1', slug: 'bridge-ds-1', label: 'DeepSeek V4.1 Flash Free', model: 'deepseek-v4.1', profileName: 'TokenRouter', allowAsOrchestrator: true, allowAsExecutor: true, enabledInSelector: true },
+    ],
+    orchestrator: {
+      enabled: true,
+      orchestratorModelId: 'bridge-ds-1',
+      orchestratorEffort: 'high',
+      executorModelId: 'bridge-kimi-1',
+      executorEffort: 'medium',
+    },
+    hubMode: 'orchestrator',
+  };
+  hub._setStateForTest(stateRef);
+
+  // Verify enrichModelOptions keeps Carbon available for roles even if missing from filtered raw options.
+  const rawOpts = [
+    { modelId: 'gemini-4-neon-high', label: 'Gemini Neon (High)', value: 101 },
+    { modelId: 'gemini-4-helium-high', label: 'Gemini Helium (High)', value: 102 },
+  ];
+  const enriched = typeof hub.enrichModelOptions === 'function' ? hub.enrichModelOptions(rawOpts) : rawOpts;
+  assert.ok(enriched.some(o => /carbon/i.test(String(o.modelId || o.label || ''))), 'Hidden-in-menu Gemini Carbon synthesized for roles');
+
+  // Fix 2: Clean names by default, smart collision suffix ONLY for identical names across providers, (Provider) when ON.
+  const dsLabel = hub.formatCustomDisplayName(stateRef.customModels[2]);
+  assert.equal(dsLabel, 'DeepSeek V4.1 Flash Free', 'No provider suffix when showProviderInModelNames=false and unique');
+  const k1Parts = hub.formatCustomDisplayParts ? hub.formatCustomDisplayParts(stateRef.customModels[0]) : { name: hub.formatCustomDisplayName(stateRef.customModels[0]), badge: '' };
+  const k2Parts = hub.formatCustomDisplayParts ? hub.formatCustomDisplayParts(stateRef.customModels[1]) : { name: hub.formatCustomDisplayName(stateRef.customModels[1]), badge: '' };
+  if (hub.formatCustomDisplayParts) {
+    assert.ok(k1Parts.badge && k2Parts.badge && k1Parts.badge !== k2Parts.badge, 'Collision disambiguates duplicate names from different providers');
+  }
+  hub._setStateForTest({ ...stateRef, showProviderInModelNames: true });
+  const dsLabelWithProv = hub.formatCustomDisplayName(stateRef.customModels[2]);
+  assert.ok(dsLabelWithProv.includes('TokenRouter'), 'Provider shown when showProviderInModelNames=true: ' + dsLabelWithProv);
+
+  // Fix 3: Fixed height uses max of Orchestrator vs Executor tabs.
+  if (typeof hub.computeRoleListHeightPx === 'function') {
+    const h = hub.computeRoleListHeightPx({ orchItemsCount: 2, execItemsCount: 6, orchSections: 1, execSections: 2 });
+    const hSwap = hub.computeRoleListHeightPx({ orchItemsCount: 6, execItemsCount: 2, orchSections: 2, execSections: 1 });
+    assert.equal(h, hSwap, 'computeRoleListHeightPx returns identical height for both tabs');
+  }
+
+  // Fix 4: Strict flex layout styles present in model-menu-runtime.js.
+  assert.ok(src.includes("flex: '1 1 0%'") || src.includes('flex:"1 1 0%"') || src.includes("flex: '1 1 0%'"), 'Left label flex: 1 1 0%');
+  assert.ok(src.includes('minWidth: 0'), 'minWidth: 0 on flex label');
+  assert.ok(src.includes("textOverflow: 'ellipsis'"), 'ellipsis truncation');
+  assert.ok(src.includes('flexShrink: 0'), 'right effort/chevron non-shrinking');
+
+  // Fix 5: resolveTriggerDisplay returns external Orchestrator model + effort instead of Gemini Neon.
+  hub._setStateForTest({ ...stateRef, showProviderInModelNames: false });
+  assert.equal(typeof hub.resolveTriggerDisplay, 'function', 'resolveTriggerDisplay exported on AgavaHub');
+  const trig = hub.resolveTriggerDisplay({ isOrchestrator: true, label: 'Orchestrator', plannerLabel: 'Gemini Neon High' });
+  assert.equal(trig.label, 'Orchestrator', 'Trigger label stays Orchestrator');
+  assert.ok(trig.plannerLabel && trig.plannerLabel.includes('DeepSeek V4.1 Flash Free'), 'Trigger shows external Orchestrator name: ' + trig.plannerLabel);
+  assert.ok(trig.plannerLabel.includes('High'), 'Trigger shows Orchestrator effort: ' + trig.plannerLabel);
+  assert.equal(/Gemini Neon/i.test(trig.plannerLabel), false, 'Trigger must not show stock Gemini Neon when external Orchestrator is selected');
+
+  // Google Web Orchestrator trigger display.
+  hub._setStateForTest({
+    ...stateRef,
+    customModels: [
+      { id: 'gemini-web-gemini-neon', slug: 'bridge-gemini-web-gemini-neon', source: 'gemini-web', label: 'Gemini Neon (Web)', model: 'gemini-web-gemini-neon', profileName: 'Google Web', allowAsOrchestrator: true, allowAsExecutor: true, enabledInSelector: true },
+    ],
+    orchestrator: { enabled: true, orchestratorModelId: 'bridge-gemini-web-gemini-neon', orchestratorEffort: 'high', executorModelId: 'bridge-kimi-1' },
+  });
+  const webTrig = hub.resolveTriggerDisplay({ isOrchestrator: true, label: 'Orchestrator', plannerLabel: 'Gemini Neon Medium' });
+  assert.ok(webTrig.plannerLabel && webTrig.plannerLabel.includes('Gemini Neon (Web)') && webTrig.plannerLabel.includes('High'), 'Google Web trigger display: ' + webTrig.plannerLabel);
+});

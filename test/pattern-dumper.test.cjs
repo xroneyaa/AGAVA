@@ -188,6 +188,7 @@ function buildFullHubBundleFixture() {
     `var cascadeApi={deleteCascadeTrajectory:async z=>n(async B=>{var x=1;try{await B(z)}finally{x=0}})};`,
     `function a9d(){return I.createElement("div",{"data-testid":"context-usage-panel"})}function b9d(){return null}`,
     `var corner={contextUsageIndicator:seb&&d?I.createElement(Z8d,{conversationId:d}):void 0};`,
+    `function qBd(a){var {label:da,tooltipContent:aa,effortLabel:ja,hasEffort:fa,plannerLabel:ha,triggerIconDetails:ka}=(0,I.useMemo)(()=>{var ra=chrome.i18n.getMessage("8769321861848199692");var ea="",ia="",pa=!1,ma="",wa=KPc({selectedModel:M,groups:m});n&&(L?(ra="Orchestrator",ma="Default (Gemini Pro)"):null);return{label:ra,tooltipContent:ea,effortLabel:ia,hasEffort:pa,plannerLabel:ma,triggerIconDetails:wa}},[m,M,n,L]);return I.createElement("button",null,da)}`,
     `})();`,
   ].join('');
 }
@@ -205,8 +206,8 @@ test('hub bundle dumper resolves all v3.0.0 symbols, anchors and dry-run on clea
   assert.equal(direct.summary.ambiguous, 0);
   assert.equal(direct.summary.ok, direct.summary.total);
   assert.ok(direct.summary.total >= 43, 'checks all menu + context-usage symbols and patch anchors');
-  assert.equal(direct.summary.optionalTotal, 7);
-  assert.equal(direct.summary.optionalOk, 7);
+  assert.equal(direct.summary.optionalTotal, 8);
+  assert.equal(direct.summary.optionalOk, 8);
   for (const key of ['I', 'uX', 'vX', 'EOc', 'BX', 'Pl', 'Sl', 'ij', 'J', 'SM', 'WM', 'QBd', '$M', 'ZM', 'RM', 'MBd', 'zX', 'RBd', 'cy', 'wOc', 'pX', 'ReactDOM', 'pCb']) {
     assert.equal(typeof direct.resolvedSymbols.menu[key], 'string', 'menu symbol resolved: ' + key);
   }
@@ -219,8 +220,8 @@ test('hub bundle dumper resolves all v3.0.0 symbols, anchors and dry-run on clea
   assert.equal(roResult.ok, true, JSON.stringify(roResult.hubChecks.filter(c => c.status !== 'ok')));
   assert.equal(roResult.mode, 'hub-only');
   assert.equal(roResult.readOnly, true);
-  assert.equal(roResult.hubSummary.total, 35);
-  assert.equal(roResult.hubSummary.ok, 35);
+  assert.equal(roResult.hubSummary.total, 36);
+  assert.equal(roResult.hubSummary.ok, 36);
   assert.equal(roResult.reportPath, undefined, 'read-only mode never writes report files unless writeFiles=true');
   assert.equal(fs.existsSync(dumps), false, 'dumpsDir is not even created in read-only mode');
   assert.equal(fs.statSync(hubFile).mtimeMs, beforeMtime, 'source main.js is untouched');

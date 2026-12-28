@@ -14,7 +14,11 @@ const { anthropicHeaders, toAnthropicRequest, fromAnthropicResponse, AnthropicSt
 const { normalizeGoogleSystemPromptSettings, applyGoogleSystemPrompt, applySystemPrompt, extractGoogleSystemPromptText, captureSystemPrompt, normalizeSystemPromptSettings } = require('./system-prompt.cjs');
 const { validateGlobalSettings, readGlobalSettingsConfig } = require('./config.cjs');
 const { CONFIG_DIR } = require('./config.cjs');
-const { DEFAULT_ROLE_LISTS, DEFAULT_ORCHESTRATOR_MODEL_ID, DEFAULT_ORCHESTRATOR_EFFORT, modelHasRole, isOrchestratorModeSlot, matchesModelReference, slotMatchesRequest, parseExecutorSlots, validateOrchestratorSettings, readOrchestratorConfig, resolveExecutorOverride, mergeFetchConfigRoles, mergeListExperimentsRoles, createRoutingLogger } = require('./orchestrator.cjs');
+const { DEFAULT_ROLE_LISTS, DEFAULT_ORCHESTRATOR_MODEL_ID, DEFAULT_ORCHESTRATOR_EFFORT, modelHasRole, isOrchestratorModeSlot, isDefaultPlannerFallbackSlot, matchesModelReference, slotMatchesRequest, parseExecutorSlots, validateOrchestratorSettings, readOrchestratorConfig, resolveExecutorOverride, mergeFetchConfigRoles, mergeListExperimentsRoles, createRoutingLogger } = require('./orchestrator.cjs');
+const { validateGeminiWebSettings, readGeminiWebConfig } = require('./config.cjs');
+const { GeminiWebBridge, readGeminiWebModelsCache, readGeminiWebUsageCache } = require('./gemini-web/bridge.cjs');
+const { scanChromiumBrowsers, validateBrowserExecutable } = require('./gemini-web/browser.cjs');
+const { execFile } = require('node:child_process');
 const {
   FALLBACK_NATIVE_MODELS,
   isPlaceholderModelId,
@@ -585,6 +589,20 @@ function ingestActiveMenuModels(activeItems) {
     ? extractNativeModelsFromCatalog(lastRawCatalogForCtx, { source: 'active-menu' })
     : [];
   const nextMap = new Map();
+  // Preserve existing stock models disabled in "In menu" so hiding from main menu never drops them from Orchestrator/Executor.
+  const curOrch = lastTelemetryOrch || (() => { try { return readOrchestratorConfig(CONFIG_DIR); } catch { return {}; } })();
+  const nativeRolesMap = curOrch && curOrch.nativeModels && typeof curOrch.nativeModels === 'object' ? curOrch.nativeModels : {};
+  const isHiddenInMenu = id => {
+    const clean = String(id || '').replace(/^models\//, '').replace(/-(?:none|low|medium|high|extra-high|xhigh|max)$/i, '');
+    const aliasMap = { 'gemini-4-helium': 'gemini-helium', 'gemini-helium': 'gemini-4-helium', 'gemini-4-neon': 'gemini-neon', 'gemini-neon': 'gemini-4-neon', 'gemini-4-carbon': 'gemini-carbon', 'gemini-carbon': 'gemini-4-carbon' };
+    const entry = nativeRolesMap[id] || nativeRolesMap[clean] || (aliasMap[clean] && nativeRolesMap[aliasMap[clean]]);
+    return Boolean(entry && entry.enabledInSelector === false);
+  };
+  for (const [prevId, prevRec] of stockCatalogByBase.entries()) {
+    if (prevRec && (isHiddenInMenu(prevId) || catalogExtracted.some(c => c && c.id === prevId))) {
+      nextMap.set(prevId, prevRec);
+    }
+  }
   for (const item of cleanItems) {
     const lbl = String(item.label || '').replace(/\s*\([^)]*\)\s*$/, '').trim();
     const rawId = String(item.id || '').replace(/^models\//, '').replace(/-(?:none|low|medium|high|extra-high|xhigh|max)$/i, '');
@@ -663,7 +681,7 @@ function setPatchStatusProvider(fn) {
 function createRouteTelemetry({ role, roleSource, requestedSlot, resolvedModel, targetType, providerName, effort, requestId }) {
   const now = Date.now();
   const split = splitDisplayEffort(resolvedModel, effort);
-  const targetLabel = targetType === 'custom-api' ? 'Custom API' : 'Google Native';
+  const targetLabel = targetType === 'gemini-web' ? 'Google Web' : (targetType === 'custom-api' ? 'Custom API' : 'Google Native');
   const entry = {
     id: `req-${now}-${++routeTelemetryCounter}`,
     ts: now,
@@ -722,11 +740,11 @@ function resolveRoleProvider(ref, models, orch, defaultTarget) {
   const clean = typeof ref === 'string' ? ref.trim() : '';
   if (clean) {
     const foundCustom = (models || []).find(m => m && (m.id === clean || slug(m) === clean || matchesModelReference(m, clean)));
-    if (foundCustom) return String(foundCustom.profileName || 'Custom API');
+    if (foundCustom) return foundCustom.source === 'gemini-web' ? 'Google Web' : String(foundCustom.profileName || 'Custom API');
   }
   if (!clean && defaultTarget) {
     const foundDefault = (models || []).find(m => m && slug(m) === defaultTarget);
-    if (foundDefault) return String(foundDefault.profileName || 'Custom API');
+    if (foundDefault) return foundDefault.source === 'gemini-web' ? 'Google Web' : String(foundDefault.profileName || 'Custom API');
   }
   return 'Google Native';
 }
@@ -1240,7 +1258,8 @@ function buildHubStatePayload(models, catalogSlots, orch, patchStatus, language 
       slug: slug(m),
       label: m.label,
       displayName: m.label,
-      source: 'custom',
+      source: m.source === 'gemini-web' ? 'gemini-web' : 'custom',
+      ...(m.source === 'gemini-web' ? { webName: m.webName || m.label, webEfforts: Array.isArray(m.webEfforts) ? [...m.webEfforts] : [] } : {}),
       enabled: m.enabled !== false,
       enabledInSelector: m.enabledInSelector !== false,
       allowAsOrchestrator,
@@ -1287,14 +1306,31 @@ function buildHubStatePayload(models, catalogSlots, orch, patchStatus, language 
     nativeCatalogModels: getStockCatalogModels(),
     ...(() => {
       const gs = readGlobalSettingsConfig(CONFIG_DIR);
+      const gwCfg = (() => { try { return readGeminiWebConfig(CONFIG_DIR); } catch { return { enabled: false }; } })();
+      const gwUsage = readGeminiWebUsageCache(CONFIG_DIR);
+      const gwSafety = (() => {
+        try {
+          const sf = path.join(CONFIG_DIR, 'gemini-web-safety.json');
+          if (!fs.existsSync(sf)) return null;
+          const parsed = JSON.parse(fs.readFileSync(sf, 'utf8'));
+          return parsed && parsed.breaker && parsed.breaker.state === 'PAUSED_SAFETY' ? parsed.breaker : null;
+        } catch { return null; }
+      })();
       return {
         hideUpgradeBanner: gs.hideUpgradeBanner === true,
         hideClaudeQuota: gs.hideClaudeQuota === true,
         showChatGoogleLimits: gs.showChatGoogleLimits !== false,
+        showGeminiWebUsage: gs.showGeminiWebUsage !== false,
+        showProviderInModelNames: gs.showProviderInModelNames === true,
+        geminiWebEnabled: gwCfg.enabled === true,
+        geminiWebUsage: gwUsage,
+        geminiWebSafetyBreaker: gwSafety,
         uiSettings: {
           hideUpgradeBanner: gs.hideUpgradeBanner === true,
           hideClaudeQuota: gs.hideClaudeQuota === true,
           showChatGoogleLimits: gs.showChatGoogleLimits !== false,
+          showGeminiWebUsage: gs.showGeminiWebUsage !== false,
+          showProviderInModelNames: gs.showProviderInModelNames === true,
           routeHistoryLimit: gs.routeHistoryLimit === 'all' ? 'all' : (Number(gs.routeHistoryLimit) === 100 ? 100 : 25),
         },
       };
@@ -1332,13 +1368,272 @@ function rewriteGoogleModelBody(raw, headers, newModel) {
   return out;
 }
 
-async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOUD, genaiOrigin = GOOGLE_GENAI, aicodeOrigin = 'https://aicode.googleapis.com', baicodeOrigin = 'https://businessaicode.googleapis.com', onDiagnostic = () => {}, onUpstreamError = () => {}, googlePromptConfig = null, bypass = null, bypassConfig = null, orchestratorConfig = null, routeLogger = null, environment = process.env, uiTrigger = null, uiStatus = null, saveOrchestratorConfig = null, getPatchStatus = null, getLanguage = null, onOrchestratorSaved = null, saveModelSettings = null, saveUiSettings = null }) {
+function pickBrowserDialogPowerShell() {
+  if (process.platform !== 'win32') return Promise.resolve(null);
+  const psScript = `
+Add-Type -AssemblyName System.Windows.Forms
+$form = New-Object System.Windows.Forms.Form
+$form.TopMost = $true
+$form.StartPosition = 'CenterScreen'
+$form.Width = 1; $form.Height = 1
+$form.ShowInTaskbar = $false
+$dlg = New-Object System.Windows.Forms.OpenFileDialog
+$dlg.Title = 'Select Chromium browser executable'
+$dlg.Filter = 'Executable files (*.exe)|*.exe|All files (*.*)|*.*'
+$dlg.CheckFileExists = $true
+try {
+  $res = $dlg.ShowDialog($form)
+  if ($res -eq [System.Windows.Forms.DialogResult]::OK) {
+    [Console]::Out.WriteLine($dlg.FileName)
+  }
+} finally {
+  $form.Dispose()
+}
+`;
+  const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+  return new Promise(resolve => {
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
+      { windowsHide: true, timeout: 120000, encoding: 'utf8' },
+      (err, stdout) => {
+        if (err) { resolve(null); return; }
+        const chosen = String(stdout || '').trim().split(/\r?\n/)[0]?.trim() || '';
+        resolve(chosen || null);
+      },
+    );
+  });
+}
+
+const GWEB_RETRY_TTL_MS = 90000;
+const GWEB_RETRY_MAX_ENTRIES = 64;
+const geminiWebRecentFailures = new Map();
+
+function recordGeminiWebFailure(conversationId, now = Date.now()) {
+  const key = String(conversationId || 'default').trim();
+  for (const [k, v] of geminiWebRecentFailures) {
+    if (!v || now - v.lastAt > GWEB_RETRY_TTL_MS) geminiWebRecentFailures.delete(k);
+  }
+  while (geminiWebRecentFailures.size >= GWEB_RETRY_MAX_ENTRIES && !geminiWebRecentFailures.has(key)) {
+    const oldest = geminiWebRecentFailures.keys().next().value;
+    if (oldest === undefined) break;
+    geminiWebRecentFailures.delete(oldest);
+  }
+  const prev = geminiWebRecentFailures.get(key);
+  const next = prev && now - prev.lastAt <= GWEB_RETRY_TTL_MS
+    ? { count: prev.count + 1, lastAt: now }
+    : { count: 1, lastAt: now };
+  geminiWebRecentFailures.set(key, next);
+  return next.count;
+}
+
+function clearGeminiWebFailures(conversationId) {
+  geminiWebRecentFailures.delete(String(conversationId || 'default').trim());
+}
+
+async function forwardGeminiWeb(model, body, stream, res, controller, geminiWebBridge, onDiagnostic, onErrorState = () => {}, routeMeta = null) {
+  const startedAt = Date.now();
+  const convId = String(routeMeta?.conversationId || 'default');
+  const envelope = value => ({ response: value, traceId: '', metadata: {} });
+  const { payload: chat, names } = toChatRequest(body, model, stream);
+  const roleKey = routeMeta?.role === 'orchestrator' ? 'orchestrator' : (routeMeta?.role === 'executor' ? 'executor' : 'direct');
+  let sseStarted = false;
+  let heartbeatTimer = null;
+  const onClientAbort = () => {
+    try {
+      const { defaultLogger } = require('./logger.cjs');
+      defaultLogger().warn('gweb_client_disconnected', { module: 'gemini-web', conversationId: convId, waitedMs: Date.now() - startedAt });
+    } catch { /* ignore */ }
+  };
+  if (controller?.signal && typeof controller.signal.addEventListener === 'function') {
+    controller.signal.addEventListener('abort', onClientAbort, { once: true });
+  }
+  const ensureSse = () => {
+    if (sseStarted) return;
+    sseStarted = true;
+    if (stream && !res.headersSent && !res.writableEnded && !res.destroyed) {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' });
+    }
+  };
+  // Keep SSE connection alive while Chrome/Gemini Web is thinking or streaming.
+  // Pre-send safety/limit checks finish in <1s before the first heartbeat fires, so early 429/403 still return real HTTP status.
+  if (stream) {
+    heartbeatTimer = setInterval(() => {
+      try {
+        if (res.writableEnded || res.destroyed) return;
+        ensureSse();
+        res.write(': ping\n\n');
+      } catch { /* ignore */ }
+    }, 10000);
+    if (typeof heartbeatTimer.unref === 'function') heartbeatTimer.unref();
+  }
+  try {
+    const streamedChunks = [];
+    const completion = await geminiWebBridge.completeChat(chat, {
+      conversationId: convId,
+      roleKey,
+      webModelId: model.id,
+      webName: model.webName || model.label,
+      webLabel: model.label,
+      webEfforts: model.webEfforts,
+      effort: model.requestThinkingEffort || model.reasoningEffort || '',
+      signal: controller.signal,
+      timeoutMs: Math.max(Number(model.timeoutMs) || 0, 300000),
+      onTextChunk: stream ? delta => {
+        streamedChunks.push(delta);
+        const partial = {
+          candidates: [{ index: 0, content: { role: 'model', parts: [{ text: delta }] } }],
+        };
+        try {
+          ensureSse();
+          if (!res.writableEnded && !res.destroyed) {
+            res.write(`data: ${JSON.stringify(envelope(partial))}\n\n`);
+          }
+        } catch { /* ignore */ }
+      } : undefined,
+    });
+    clearGeminiWebFailures(convId);
+    const mapped = fromChatResponse(completion, names);
+    const usage = extractUsageFromGooglePayload(mapped) || (completion?.usage ? {
+      inputTokens: Number(completion.usage.prompt_tokens) || 0,
+      outputTokens: Number(completion.usage.completion_tokens) || 0,
+      cachedTokens: 0,
+      totalTokens: Number(completion.usage.total_tokens) || 0,
+      lastContextUsed: Number(completion.usage.prompt_tokens) || 0,
+    } : null);
+    if (usage && routeMeta?.conversationId) {
+      recordConversationUsage(routeMeta.conversationId, {
+        key: `gemini-web:${model.id || model.model}`,
+        label: model.label || model.model,
+        modelId: model.model || model.id,
+        source: 'gemini-web',
+        role: routeMeta.role || 'direct',
+        isGemini: false,
+        contextWindow: Number(model.contextWindow) || 1000000,
+        ...usage,
+      });
+    }
+    try { routeMeta?.onStatus?.(200); } catch { /* ignore */ }
+    if (stream) {
+      // Avoid duplicating text already emitted via onTextChunk when no tool calls occurred.
+      const msg = completion?.choices?.[0]?.message || {};
+      const hasTools = Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0;
+      const finalParts = [];
+      if (hasTools) {
+        const mappedCand = mapped?.candidates?.[0]?.content?.parts || [];
+        for (const p of mappedCand) {
+          if (p && p.functionCall) finalParts.push(p);
+        }
+      } else if (streamedChunks.length === 0 && msg.content) {
+        finalParts.push({ text: String(msg.content) });
+      }
+      const finalPayload = {
+        candidates: [{
+          index: 0,
+          finishReason: 'STOP',
+          content: { role: 'model', parts: finalParts },
+        }],
+        ...(mapped?.usageMetadata ? { usageMetadata: mapped.usageMetadata } : {}),
+      };
+      if (!res.writableEnded && !res.destroyed) {
+        ensureSse();
+        res.write(`data: ${JSON.stringify(envelope(finalPayload))}\n\n`);
+        res.end();
+      }
+    } else {
+      json(res, 200, envelope(mapped));
+    }
+    onErrorState(null);
+    try {
+      if (routeMeta?.routeLogEnabled !== false) {
+        routeMeta?.routeLogger?.log({
+          event: 'orchestrator_route',
+          routeKind: routeMeta?.routeKind || 'gemini_web_direct',
+          requestId: routeMeta?.hubRequestId,
+          requestedModel: routeMeta?.requestedModel,
+          targetModel: model.model || model.id,
+          role: routeMeta?.role,
+          roleSource: routeMeta?.roleSource,
+          resolvedModel: model.label || model.model,
+          displayName: routeMeta?.displayName,
+          effort: routeMeta?.effort,
+          providerName: 'Google Web',
+          targetType: 'gemini-web',
+          provider: 'Google Web',
+          stream,
+          status: 200,
+          durationMs: Date.now() - startedAt,
+        });
+      }
+    } catch { /* ignore */ }
+  } catch (error) {
+    const canceled = error?.name === 'AbortError';
+    const errCodeStr = String(error?.code || (canceled ? 'ECANCELED' : 'EGEMINIWEBERROR'));
+    let status = Number.isInteger(error?.statusCode) ? error.statusCode : (canceled ? 504 : 502);
+    let errMsg = String(error?.message || 'Google Web request failed.');
+    if (errCodeStr === 'EGEMINIWEBLOGIN') status = 401;
+    else if (errCodeStr === 'EGEMINIWEBSAFETY') status = 403;
+    else if (errCodeStr === 'EGEMINIWEBMODEL') status = 400;
+    else if (['EGEMINIWEBSTUCK', 'EGEMINIWEBEMPTY', 'EGEMINIWEBUPSTREAM', 'EGEMINIWEBUNSENT'].includes(errCodeStr)) {
+      const failCount = recordGeminiWebFailure(convId);
+      if (failCount >= 2) {
+        status = 400;
+        errMsg = `${errMsg} (Repeated failure x${failCount} — stopping automatic retries.)`;
+      }
+    }
+    try { routeMeta?.onError?.(Object.assign(error || new Error('Google Web error'), { statusCode: status })); } catch { /* ignore */ }
+    onDiagnostic(errMsg);
+    onErrorState({
+      timestamp: Date.now(),
+      providerName: 'Google Web',
+      modelId: String(model.model || model.id || ''),
+      status,
+      code: errCodeStr,
+      type: '',
+      message: errMsg,
+    });
+    const is429 = status === 429;
+    const errStatus = is429
+      ? 'RESOURCE_EXHAUSTED'
+      : status === 401
+        ? 'UNAUTHENTICATED'
+        : status === 403
+          ? 'PERMISSION_DENIED'
+          : status === 400
+            ? 'FAILED_PRECONDITION'
+            : (canceled ? 'DEADLINE_EXCEEDED' : 'INTERNAL');
+    const retryHeaders = Number(error?.retryAfterSec) > 0 ? { 'Retry-After': String(error.retryAfterSec) } : null;
+    if (res.headersSent && !res.writableEnded && !res.destroyed) {
+      res.end(`data: ${JSON.stringify({ error: { code: status, status: errStatus, reason: errCodeStr, message: errMsg } })}\n\n`);
+    } else if (!res.writableEnded && !res.destroyed) {
+      json(res, status, { error: { code: status, status: errStatus, reason: errCodeStr, message: errMsg, ...(error?.retryAfterSec ? { retryAfterSec: error.retryAfterSec } : {}) } }, retryHeaders);
+    }
+  } finally {
+    if (controller?.signal && typeof controller.signal.removeEventListener === 'function') {
+      controller.signal.removeEventListener('abort', onClientAbort);
+    }
+    if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
+  }
+}
+
+async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOUD, genaiOrigin = GOOGLE_GENAI, aicodeOrigin = 'https://aicode.googleapis.com', baicodeOrigin = 'https://businessaicode.googleapis.com', onDiagnostic = () => {}, onUpstreamError = () => {}, googlePromptConfig = null, bypass = null, bypassConfig = null, orchestratorConfig = null, geminiWebConfig = null, geminiWebBridge: injectedGeminiWebBridge = null, pickBrowserDialog = null, routeLogger = null, environment = process.env, uiTrigger = null, uiStatus = null, saveOrchestratorConfig = null, getPatchStatus = null, getLanguage = null, onOrchestratorSaved = null, saveModelSettings = null, saveUiSettings = null }) {
   const token = crypto.randomBytes(32).toString('hex');
   const prefix = `/bridge/${token}`;
   const triggerToken = uiTrigger && typeof uiTrigger.token === 'string' && /^[a-f0-9]{32,128}$/i.test(uiTrigger.token)
     ? uiTrigger.token : null;
   const triggerPath = triggerToken ? `/agava-ui/${triggerToken}` : null;
   const catalogSlots = new Map();
+  const resolveRoutableModels = () => {
+    const rawList = (loadModels() || []).map(m => m);
+    try {
+      const missingSlot = rawList.some(m => m && m.source === 'gemini-web' && !catalogSlots.has(m.id));
+      if (missingSlot) {
+        const assigned = allocateCatalogSlots(lastRawCatalogForCtx || { models: {} }, rawList);
+        for (const m of assigned) catalogSlots.set(m.id, { slot: m.slot, thinkingSlots: m.thinkingSlots });
+      }
+    } catch { /* fall back to model.slot */ }
+    return rawList.map(m => ({ ...m, ...(catalogSlots.get(m.id) || {}) }));
+  };
   const thinkingOverrides = new Map();
   const nativeModelSlots = new Map(); // native modelId -> MODEL_PLACEHOLDER_... slot string
   if (typeof getPatchStatus === 'function') setPatchStatusProvider(getPatchStatus);
@@ -1373,6 +1668,23 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
       if (orchestratorConfig && typeof orchestratorConfig === 'object') return orchestratorConfig;
       return readOrchestratorConfig(CONFIG_DIR);
     } catch { return validateOrchestratorSettings(undefined, { tolerant: true }); }
+  };
+  const readGeminiWeb = () => {
+    try {
+      if (typeof geminiWebConfig === 'function') return validateGeminiWebSettings(geminiWebConfig(), { tolerant: true });
+      if (geminiWebConfig && typeof geminiWebConfig === 'object') return validateGeminiWebSettings(geminiWebConfig, { tolerant: true });
+      return readGeminiWebConfig(CONFIG_DIR);
+    } catch { return validateGeminiWebSettings(undefined, { tolerant: true }); }
+  };
+  let geminiWebBridgeInstance = injectedGeminiWebBridge || null;
+  const getGeminiWebBridge = () => {
+    if (!geminiWebBridgeInstance) {
+      geminiWebBridgeInstance = new GeminiWebBridge({
+        dataDir: CONFIG_DIR,
+        getConfig: readGeminiWeb,
+      });
+    }
+    return geminiWebBridgeInstance;
   };
   const writeRouteLog = (orch, entry) => {
     try {
@@ -1490,7 +1802,7 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
           json(res, 403, { ok: false, error: 'Forbidden.' }, hubJsonHeaders);
           return;
         }
-        const match = /^\/agava-hub\/([^/]+)\/(state|orchestrator|mode|usage|model-settings|active-models|ui-settings|chat-stats|chat-quota|chat-deleted|chat-sync|active-chat)\/?$/.exec(String(req.url).split('?')[0]);
+        const match = /^\/agava-hub\/([^/]+)\/(state|orchestrator|mode|usage|model-settings|active-models|ui-settings|chat-stats|chat-quota|chat-deleted|chat-sync|active-chat|pick-browser|gemini-web\/status|gemini-web\/scan|gemini-web\/sync-models|gemini-web\/usage\/refresh|gemini-web\/action|gemini-web\/safety|gemini-web\/safety\/reset-breaker|gemini-web\/safety\/reset-counters)\/?$/.exec(String(req.url).split('?')[0]);
         if (!match) { json(res, 404, { ok: false, error: 'Not found.' }, hubJsonHeaders); return; }
         let tokenOk = false;
         try {
@@ -1527,7 +1839,13 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
           if (req.method !== 'GET') { json(res, 405, { ok: false, error: 'Method not allowed.' }, hubJsonHeaders); return; }
           let currentModels = [];
           try {
-            currentModels = (loadModels() || []).map(m => ({ ...m, ...(catalogSlots.get(m.id) || {}) }));
+            const rawList = loadModels() || [];
+            const missingSlot = rawList.some(m => m && m.source === 'gemini-web' && !catalogSlots.has(m.id));
+            if (missingSlot) {
+              const assigned = allocateCatalogSlots(lastRawCatalogForCtx || { models: {} }, rawList);
+              for (const m of assigned) catalogSlots.set(m.id, { slot: m.slot, thinkingSlots: m.thinkingSlots });
+            }
+            currentModels = rawList.map(m => ({ ...m, ...(catalogSlots.get(m.id) || {}) }));
             lastTelemetryModels = currentModels;
           } catch { currentModels = []; }
           const orch = validateOrchestratorSettings(readOrchestrator(), { tolerant: true });
@@ -1547,7 +1865,43 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
             }
             return 'en';
           })();
-          json(res, 200, buildHubStatePayload(currentModels, catalogSlots, orch, safeGetPatchStatus(), lang), hubJsonHeaders);
+          const stPayload = buildHubStatePayload(currentModels, catalogSlots, orch, safeGetPatchStatus(), lang);
+          try {
+            const liveGwCfg = readGeminiWeb();
+            stPayload.geminiWebEnabled = liveGwCfg && liveGwCfg.enabled === true;
+            const liveDataDir = process.env.AGAVA_DATA_DIR || CONFIG_DIR;
+            stPayload.geminiWebUsage = geminiWebBridgeInstance && typeof geminiWebBridgeInstance.getCachedUsage === 'function'
+              ? geminiWebBridgeInstance.getCachedUsage()
+              : readGeminiWebUsageCache(liveDataDir);
+            if (geminiWebBridgeInstance && typeof geminiWebBridgeInstance.getSafetyStatus === 'function') {
+              const s = geminiWebBridgeInstance.getSafetyStatus();
+              stPayload.geminiWebSafetyBreaker = s && s.breaker && s.breaker.state === 'PAUSED_SAFETY' ? s.breaker : null;
+            }
+          } catch { /* ignore */ }
+          json(res, 200, stPayload, hubJsonHeaders);
+          return;
+        }
+        if (match[2] === 'gemini-web/status') {
+          const bridge = getGeminiWebBridge();
+          const st = await bridge.status({ withUsage: false, manual: false });
+          json(res, 200, { ok: true, status: st, config: readGeminiWeb(), models: readGeminiWebModelsCache(CONFIG_DIR).models }, hubJsonHeaders);
+          return;
+        }
+        if (match[2] === 'gemini-web/scan') {
+          const browsers = scanChromiumBrowsers();
+          json(res, 200, { ok: true, browsers }, hubJsonHeaders);
+          return;
+        }
+        if (match[2] === 'gemini-web/safety') {
+          if (req.method !== 'GET') { json(res, 405, { ok: false, error: 'Method not allowed.' }, hubJsonHeaders); return; }
+          json(res, 200, { ok: true, safety: getGeminiWebBridge().getSafetyStatus() }, hubJsonHeaders);
+          return;
+        }
+        if (match[2] === 'pick-browser') {
+          if (req.method !== 'POST') { json(res, 405, { ok: false, error: 'Method not allowed.' }, hubJsonHeaders); return; }
+          const picked = typeof pickBrowserDialog === 'function' ? await pickBrowserDialog() : await pickBrowserDialogPowerShell();
+          const validation = picked ? validateBrowserExecutable(picked) : null;
+          json(res, 200, { ok: true, path: picked || null, canceled: !picked, validation }, hubJsonHeaders);
           return;
         }
         if (req.method !== 'POST') { json(res, 405, { ok: false, error: 'Method not allowed.' }, hubJsonHeaders); return; }
@@ -1565,16 +1919,78 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
           return;
         }
         if (tooLarge) { json(res, 413, { ok: false, error: 'Request body exceeds 64 KB limit.' }, hubJsonHeaders); return; }
+        if (match[2] === 'gemini-web/safety/reset-breaker' || match[2] === 'gemini-web/safety/reset-counters') {
+          try {
+            const bridge = getGeminiWebBridge();
+            const safety = match[2].endsWith('reset-breaker') ? bridge.resetSafetyBreaker() : bridge.resetSendCounters();
+            json(res, 200, { ok: true, safety }, hubJsonHeaders);
+          } catch (err) {
+            json(res, 400, { ok: false, error: String(err?.message || 'Google Web safety reset failed.') }, hubJsonHeaders);
+          }
+          return;
+        }
         let parsed;
         try { parsed = JSON.parse(rawBody); } catch { parsed = null; }
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
           json(res, 400, { ok: false, error: 'Body must be a JSON object.' }, hubJsonHeaders);
           return;
         }
+        if (match[2] === 'gemini-web/usage/refresh') {
+          try {
+            const bridge = getGeminiWebBridge();
+            const out = await bridge.refreshUsageManual({ force: parsed.force !== false });
+            json(res, 200, { ...out, ok: Boolean(out && out.ok) }, hubJsonHeaders);
+          } catch (err) {
+            json(res, 200, { ok: false, error: String(err?.message || 'Failed to refresh Google Web limits.') }, hubJsonHeaders);
+          }
+          return;
+        }
+        if (match[2] === 'gemini-web/sync-models') {
+          try {
+            const bridge = getGeminiWebBridge();
+            const synced = await bridge.syncModels();
+            if (!synced || synced.ok === false || !Array.isArray(synced.models) || synced.models.length === 0) {
+              json(res, 200, { ok: false, models: synced?.models || [], error: String(synced?.error || 'No Google Web models found. Sign in to Gemini Web and try again.') }, hubJsonHeaders);
+              return;
+            }
+            json(res, 200, { ok: true, ...synced }, hubJsonHeaders);
+          } catch (err) {
+            json(res, 200, { ok: false, error: String(err?.message || 'Failed to sync Google Web models.') }, hubJsonHeaders);
+          }
+          return;
+        }
+        if (match[2] === 'gemini-web/action') {
+          try {
+            const bridge = getGeminiWebBridge();
+            const act = String(parsed.action || '').trim();
+            let result;
+            if (act === 'show') result = await bridge.showBrowser();
+            else if (act === 'hide') result = await bridge.hideBrowser();
+            else if (act === 'stop') result = await bridge.stopGeneration();
+            else if (act === 'close') result = await bridge.close();
+            else if (act === 'sync-models') {
+              const synced = await bridge.syncModels();
+              result = (!synced || synced.ok === false || !Array.isArray(synced.models) || synced.models.length === 0)
+                ? { ok: false, models: synced?.models || [], error: String(synced?.error || 'No Google Web models found. Sign in to Gemini Web and try again.') }
+                : { ok: true, ...synced };
+            }
+            else if (act === 'set-model-enabled') result = bridge.setModelEnabled(parsed.modelId, parsed.enabled === true);
+            else if (act === 'usage') result = await bridge.browser.getUsage({ force: parsed.force === true, manual: true });
+            else if (act === 'safety') result = bridge.getSafetyStatus();
+            else if (act === 'reset-breaker') result = bridge.resetSafetyBreaker();
+            else if (act === 'reset-counters') result = bridge.resetSendCounters();
+            else result = await bridge.status({ withUsage: true, manual: parsed.manual !== false, forceUsage: parsed.force === true });
+            json(res, 200, (act === 'sync-models' && result?.ok === false) ? { ok: false, action: act, result, error: result.error } : { ok: true, action: act, result }, hubJsonHeaders);
+          } catch (err) {
+            json(res, 400, { ok: false, error: String(err?.message || 'Google Web action failed.') }, hubJsonHeaders);
+          }
+          return;
+        }
         if (match[2] === 'chat-deleted') {
           const chatId = String(parsed.chatId || parsed.conversationId || '').trim().slice(0, 256);
           if (!chatId) { json(res, 400, { ok: false, error: 'chatId is required.' }, hubJsonHeaders); return; }
           try { await getChatStatsStore()?.deleteChat(chatId); } catch { /* ignore */ }
+          try { geminiWebBridgeInstance?.deleteChat(chatId); } catch { /* ignore */ }
           clearConversationUsage(chatId);
           json(res, 200, { ok: true, deleted: chatId }, hubJsonHeaders);
           return;
@@ -1669,12 +2085,14 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
             if (typeof parsed.hideUpgradeBanner === 'boolean') patch.hideUpgradeBanner = parsed.hideUpgradeBanner;
             if (typeof parsed.hideClaudeQuota === 'boolean') patch.hideClaudeQuota = parsed.hideClaudeQuota;
             if (typeof parsed.showChatGoogleLimits === 'boolean') patch.showChatGoogleLimits = parsed.showChatGoogleLimits;
+            if (typeof parsed.showGeminiWebUsage === 'boolean') patch.showGeminiWebUsage = parsed.showGeminiWebUsage;
+            if (typeof parsed.showProviderInModelNames === 'boolean') patch.showProviderInModelNames = parsed.showProviderInModelNames;
             if (parsed.routeHistoryLimit !== undefined) {
               const rl = parsed.routeHistoryLimit === 'all' || parsed.routeHistoryLimit === '\u221e' ? 'all' : Number(parsed.routeHistoryLimit);
               if (rl === 25 || rl === 100 || rl === 'all') patch.routeHistoryLimit = rl;
             }
             const next = typeof saveUiSettings === 'function' ? saveUiSettings(patch) : st.saveGlobalSettings({ ...cur, ...patch });
-            json(res, 200, { ok: true, settings: { hideUpgradeBanner: next.hideUpgradeBanner === true, hideClaudeQuota: next.hideClaudeQuota === true, showChatGoogleLimits: next.showChatGoogleLimits !== false, routeHistoryLimit: next.routeHistoryLimit || 25 } }, hubJsonHeaders);
+            json(res, 200, { ok: true, settings: { hideUpgradeBanner: next.hideUpgradeBanner === true, hideClaudeQuota: next.hideClaudeQuota === true, showChatGoogleLimits: next.showChatGoogleLimits !== false, showGeminiWebUsage: next.showGeminiWebUsage !== false, showProviderInModelNames: next.showProviderInModelNames === true, routeHistoryLimit: next.routeHistoryLimit || 25 } }, hubJsonHeaders);
           } catch (error) {
             json(res, 400, { ok: false, error: String(error?.message || 'Invalid UI settings.').slice(0, 300) }, hubJsonHeaders);
           }
@@ -1795,7 +2213,7 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
       const isConfigFetchRoute = (lane === 'aicode' || lane === 'baicode') && req.method === 'POST' && /:fetchConfig$/i.test(route.split('?')[0]);
       const isListExperimentsRoute = lane === 'cloud' && req.method === 'POST' && /\/listExperiments$/i.test(route.split('?')[0]);
       const raw = await readLimited(req, 32 * 1024 * 1024);
-      const models = loadModels().map(m => ({ ...m, ...(catalogSlots.get(m.id) || {}) }));
+      const models = resolveRoutableModels();
       lastTelemetryModels = models;
       const generation = isGoogleGenerationRoute(route);
       if (req.method === 'POST' && raw.length) {
@@ -1823,10 +2241,32 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
         if (!conversationId && lastActiveHubChatId) conversationId = lastActiveHubChatId;
         const id = data.model || data.modelId || data.model_id;
         requestModelId = typeof id === 'string' ? id : requestModelId;
-        const model = models.find(m => matchesModel(m, id));
+        const findModelForRequest = (reqId) => {
+          if (!reqId) return null;
+          const direct = models.find(m => matchesModel(m, reqId));
+          if (direct) return direct;
+          // Also match model id / bridge-<id> / bridge-<id>-<effort> and catalogSlots placeholders explicitly.
+          const clean = String(reqId).replace(/^models\//, '');
+          const byRef = models.find(m => m && (m.id === clean || m.model === clean || slug(m) === clean || matchesModelReference(m, clean)));
+          if (byRef) return byRef;
+          const phMatch = /^(?:models\/)?MODEL_PLACEHOLDER_M(\d+)$/.exec(clean);
+          if (phMatch) {
+            const slotNum = Number(phMatch[1]);
+            const owner = models.find(m => m && (Number(m.slot) === slotNum || Object.values(m.thinkingSlots || {}).some(s => Number(s) === slotNum)));
+            if (owner) return owner;
+          }
+          return null;
+        };
+        const model = findModelForRequest(id);
         const nativeEffort = model ? thinkingEffortForModelId(model, id) : '';
-        const overrideEffort = model ? (thinkingOverrides.get(model.id) || '') : '';
-        const requestThinkingEffort = overrideEffort || nativeEffort;
+        const refSuffixEffort = model ? thinkingEffortFromModelId(String(id || '')) : '';
+        const validRefSuffix = refSuffixEffort && (
+          (Array.isArray(model.thinkingLevels) && model.thinkingLevels.includes(refSuffixEffort)) ||
+          (model.thinkingSlots && Object.prototype.hasOwnProperty.call(model.thinkingSlots, refSuffixEffort))
+        ) ? refSuffixEffort : '';
+        const explicitEffort = nativeEffort || validRefSuffix;
+        const overrideEffort = model && !explicitEffort ? (thinkingOverrides.get(model.id) || '') : '';
+        const requestThinkingEffort = explicitEffort || overrideEffort || (model?.requestThinkingEffort || '');
         const routedModel = model && requestThinkingEffort ? { ...model, requestThinkingEffort } : model;
         try {
           const promptNow = googlePrompt();
@@ -1845,13 +2285,15 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
 
         const makeLogMeta = ({ role, roleSource, requestedSlot, resolvedModel, targetType, providerName, effort, targetModel, matchedSlot }) => {
           const sp = splitDisplayEffort(resolvedModel, effort);
+          const resolvedType = targetType || 'native-google';
+          const defaultProv = resolvedType === 'gemini-web' ? 'Google Web' : (resolvedType === 'custom-api' ? 'Custom API' : 'Google Native');
           return {
             hubRequestId: requestId, requestId, role, roleSource,
             requestedSlot: String(requestedSlot || ''), requestedModel: String(requestedSlot || ''),
             targetModel: String(targetModel || ''), matchedSlot: matchedSlot || undefined,
             resolvedModel: String(resolvedModel || ''), displayName: sp.name || String(targetModel || ''), effort: sp.effort || effortDisplayLabel(effort),
-            providerName: providerName || (targetType === 'custom-api' ? 'Custom API' : 'Google Native'),
-            targetType: targetType || 'native-google', provider: targetType === 'custom-api' ? 'Custom API' : 'Google Native',
+            providerName: providerName || defaultProv,
+            targetType: resolvedType, provider: defaultProv,
             stream: route.includes('streamGenerateContent'),
           };
         };
@@ -1864,29 +2306,44 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
               cleanRef === `bridge-${routedModel.id}` || cleanRef === routedModel.id;
           };
           let directRole = { role: 'direct', roleSource: 'direct' };
-          let routeKindCustom = 'custom_direct';
+          let routeKindCustom = routedModel.source === 'gemini-web' ? 'gemini_web_direct' : 'custom_direct';
           if (inSlotOrchestratorMode) {
-            if (refMatches(orch.orchestratorModelId)) { directRole = { role: 'orchestrator', roleSource: 'planModel' }; routeKindCustom = 'custom_orchestrator_route'; }
+            if (refMatches(orch.orchestratorModelId)) { directRole = { role: 'orchestrator', roleSource: 'planModel' }; routeKindCustom = routedModel.source === 'gemini-web' ? 'gemini_web_orchestrator_route' : 'custom_orchestrator_route'; }
             else if (refMatches(orch.executorModelId) || (orch.executorSlot && parseExecutorSlots(orch.executorSlot).some(s => slotMatchesRequest(s, id)))) {
-              directRole = { role: 'executor', roleSource: 'executionModel' }; routeKindCustom = 'custom_executor_override';
+              directRole = { role: 'executor', roleSource: 'executionModel' }; routeKindCustom = routedModel.source === 'gemini-web' ? 'gemini_web_executor_override' : 'custom_executor_override';
             }
           }
+          const effForRole = explicitEffort || requestThinkingEffort;
           const targetEffortCustom = directRole.role === 'orchestrator'
-            ? (orch.orchestratorEffort || requestThinkingEffort)
-            : directRole.role === 'executor' ? (orch.executorEffort || orch.reasoningEffort || requestThinkingEffort) : requestThinkingEffort;
+            ? (explicitEffort || orch.orchestratorEffort || requestThinkingEffort)
+            : directRole.role === 'executor' ? (explicitEffort || orch.executorEffort || orch.reasoningEffort || requestThinkingEffort) : effForRole;
           const directCustomModel = directRole.role !== 'direct'
             ? { ...routedModel, ...(targetEffortCustom ? { requestThinkingEffort: targetEffortCustom } : {}), stripReasoningContent: orch.stripReasoningContent !== false }
             : routedModel;
+          const isWeb = routedModel.source === 'gemini-web';
           const logMeta = makeLogMeta({
             ...directRole,
             requestedSlot: typeof id === 'string' ? id : routedModel.model,
             resolvedModel: routedModel.label || routedModel.model,
-            targetType: 'custom-api', providerName: routedModel.profileName || 'Custom API',
+            targetType: isWeb ? 'gemini-web' : 'custom-api',
+            providerName: isWeb ? 'Google Web' : (routedModel.profileName || 'Custom API'),
             effort: targetEffortCustom, targetModel: routedModel.model,
           });
           telemetryHandle = createRouteTelemetry(logMeta);
           writeRouteLog(orch, { routeKind: routeKindCustom, ...logMeta, reason: directRole.role === 'direct' ? 'dispatch' : `role_${directRole.role}` });
-          clearTimeout(deadline); // forwardCustom owns the provider timeout.
+          clearTimeout(deadline); // forwardCustom / forwardGeminiWeb own the timeout.
+          if (isWeb) {
+            await forwardGeminiWeb(directCustomModel, data.request || data, route.includes('streamGenerateContent'), res, controller, getGeminiWebBridge(), onDiagnostic, setUpstreamError, {
+              routeKind: routeKindCustom, requestedModel: logMeta.requestedModel, requestedSlot: logMeta.requestedSlot,
+              conversationId,
+              role: logMeta.role, roleSource: logMeta.roleSource, displayName: logMeta.displayName, effort: logMeta.effort,
+              resolvedModel: logMeta.resolvedModel, providerName: 'Google Web', hubRequestId: requestId,
+              routeLogger: defaultRoutingLogger, routeLogEnabled: isRouteLoggingEnabled(orch),
+              onStatus: (code, meta) => telemetryHandle?.settle(code, undefined, meta),
+              onError: err => telemetryHandle?.settle(Number.isInteger(err?.statusCode) ? err.statusCode : 502, false),
+            });
+            return;
+          }
           await forwardCustom(directCustomModel, data.request || data, route.includes('streamGenerateContent'), res, controller, relayManager, onDiagnostic, setUpstreamError, {
             routeKind: routeKindCustom, requestedModel: logMeta.requestedModel, requestedSlot: logMeta.requestedSlot,
             conversationId,
@@ -1905,13 +2362,24 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
           return;
         }
 
-        // Orchestrator Model override on wire: route orchestrator-row requests to configured orchestratorModelId.
+        // Orchestrator Model override on wire: route orchestrator-row AND default native planner fallback requests
+        // to configured external (Custom API / Google Web) or native orchestratorModelId.
         const cleanReqId = typeof id === 'string' ? id.replace(/^models\//, '') : '';
         const onOrchestratorSlot = isOrchestratorModeSlot(cleanReqId);
-        if (inSlotOrchestratorMode && onOrchestratorSlot) {
-          const effOrchId = orch.orchestratorModelId || DEFAULT_ORCHESTRATOR_MODEL_ID;
-          const effOrchEffort = orch.orchestratorEffort || DEFAULT_ORCHESTRATOR_EFFORT;
-          const orchTarget = models.find(m => matchesModelReference(m, effOrchId));
+        const effOrchId = orch.orchestratorModelId || DEFAULT_ORCHESTRATOR_MODEL_ID;
+        const effOrchEffort = orch.orchestratorEffort || DEFAULT_ORCHESTRATOR_EFFORT;
+        const orchTarget = models.find(m => matchesModelReference(m, effOrchId));
+        const execRefEarly = orch.executorModelId ? String(orch.executorModelId).replace(/^models\//, '') : '';
+        const execNativeSlotEarly = execRefEarly ? (nativeModelSlots.get(execRefEarly) || '') : '';
+        const matchesExecEarly = Boolean(execRefEarly) && (
+          execRefEarly === cleanReqId || slotMatchesRequest(execRefEarly, cleanReqId) ||
+          (Boolean(execNativeSlotEarly) && (execNativeSlotEarly === cleanReqId || slotMatchesRequest(execNativeSlotEarly, cleanReqId))) ||
+          (orch.executorSlot && parseExecutorSlots(orch.executorSlot).some(s => slotMatchesRequest(s, cleanReqId)))
+        );
+        const shouldRouteAsOrchestrator =
+          (inSlotOrchestratorMode && onOrchestratorSlot) ||
+          (inOrchestratorMode && Boolean(orchTarget) && isModelAllowedForRole(orchTarget, 'orchestrator') && !matchesExecEarly && isDefaultPlannerFallbackSlot(cleanReqId, nativeModelSlots));
+        if (shouldRouteAsOrchestrator) {
           if (orchTarget && isModelAllowedForRole(orchTarget, 'orchestrator')) {
             const cleanOrch = String(effOrchId).replace(/^models\//, '');
             const targetEffort = effOrchEffort || thinkingEffortFromModelId(cleanReqId) || thinkingEffortFromModelId(cleanOrch) || '';
@@ -1920,12 +2388,32 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
               ...(targetEffort ? { requestThinkingEffort: targetEffort } : {}),
               stripReasoningContent: orch.stripReasoningContent !== false,
             };
-            const orchMeta = makeLogMeta({ role: 'orchestrator', roleSource: 'planModel', requestedSlot: cleanReqId, resolvedModel: orchTarget.label || orchTarget.model, targetType: 'custom-api', providerName: orchTarget.profileName || 'Custom API', effort: targetEffort, targetModel: orchTarget.model });
+            const isWebOrch = orchTarget.source === 'gemini-web';
+            const orchKind = isWebOrch ? 'gemini_web_orchestrator_route' : 'custom_orchestrator_route';
+            const orchMeta = makeLogMeta({
+              role: 'orchestrator', roleSource: 'planModel', requestedSlot: cleanReqId,
+              resolvedModel: orchTarget.label || orchTarget.model,
+              targetType: isWebOrch ? 'gemini-web' : 'custom-api',
+              providerName: isWebOrch ? 'Google Web' : (orchTarget.profileName || 'Custom API'),
+              effort: targetEffort, targetModel: orchTarget.model,
+            });
             telemetryHandle = createRouteTelemetry(orchMeta);
-            writeRouteLog(orch, { routeKind: 'custom_orchestrator_route', ...orchMeta, reason: 'orchestrator_model_id' });
+            writeRouteLog(orch, { routeKind: orchKind, ...orchMeta, reason: onOrchestratorSlot ? 'orchestrator_model_id' : 'orchestrator_planner_fallback' });
             clearTimeout(deadline);
+            if (isWebOrch) {
+              await forwardGeminiWeb(overrideTarget, data.request || data, route.includes('streamGenerateContent'), res, controller, getGeminiWebBridge(), onDiagnostic, setUpstreamError, {
+                routeKind: orchKind, requestedModel: cleanReqId, matchedSlot: cleanReqId,
+                conversationId,
+                role: 'orchestrator', roleSource: 'planModel', displayName: orchMeta.displayName, effort: orchMeta.effort,
+                resolvedModel: orchMeta.resolvedModel, providerName: 'Google Web', hubRequestId: requestId,
+                routeLogger: defaultRoutingLogger, routeLogEnabled: isRouteLoggingEnabled(orch),
+                onStatus: (code, meta) => telemetryHandle?.settle(code, undefined, meta),
+                onError: err => telemetryHandle?.settle(Number.isInteger(err?.statusCode) ? err.statusCode : 502, false),
+              });
+              return;
+            }
             await forwardCustom(overrideTarget, data.request || data, route.includes('streamGenerateContent'), res, controller, relayManager, onDiagnostic, setUpstreamError, {
-              routeKind: 'custom_orchestrator_route', requestedModel: cleanReqId, matchedSlot: cleanReqId,
+              routeKind: orchKind, requestedModel: cleanReqId, matchedSlot: cleanReqId,
               conversationId,
               role: 'orchestrator', roleSource: 'planModel', displayName: orchMeta.displayName, effort: orchMeta.effort,
               resolvedModel: orchMeta.resolvedModel, providerName: orchMeta.providerName, hubRequestId: requestId,
@@ -1980,17 +2468,32 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
           }
         } else if (decision.match && decision.model) {
           const target = decision.model;
+          const isWebExec = target.source === 'gemini-web';
+          const execKind = isWebExec ? 'gemini_web_executor_override' : 'custom_executor_override';
           const overrideModel = {
             ...target,
             ...(decision.effort ? { requestThinkingEffort: decision.effort } : {}),
             stripReasoningContent: orch.stripReasoningContent !== false,
           };
-          const ovMeta = makeLogMeta({ role: 'executor', roleSource: 'executionModel', requestedSlot: typeof id === 'string' ? id : decision.matchedSlot, resolvedModel: target.label || target.model, targetType: 'custom-api', providerName: target.profileName || 'Custom API', effort: decision.effort, targetModel: target.model });
-          writeRouteLog(orch, { routeKind: 'custom_executor_override', ...ovMeta, reason: 'override_dispatch' });
+          const ovMeta = makeLogMeta({ role: 'executor', roleSource: 'executionModel', requestedSlot: typeof id === 'string' ? id : decision.matchedSlot, resolvedModel: target.label || target.model, targetType: isWebExec ? 'gemini-web' : 'custom-api', providerName: isWebExec ? 'Google Web' : (target.profileName || 'Custom API'), effort: decision.effort, targetModel: target.model });
+          writeRouteLog(orch, { routeKind: execKind, ...ovMeta, reason: 'override_dispatch' });
           telemetryHandle = createRouteTelemetry(ovMeta);
-          clearTimeout(deadline); // forwardCustom owns the provider timeout.
+          clearTimeout(deadline); // forwardCustom / forwardGeminiWeb own the timeout.
+          if (isWebExec) {
+            await forwardGeminiWeb(overrideModel, data.request || data, route.includes('streamGenerateContent'), res, controller, getGeminiWebBridge(), onDiagnostic, setUpstreamError, {
+              routeKind: execKind, requestedModel: ovMeta.requestedModel,
+              conversationId,
+              matchedSlot: decision.matchedSlot, role: 'executor', roleSource: 'executionModel',
+              displayName: ovMeta.displayName, effort: ovMeta.effort, resolvedModel: ovMeta.resolvedModel,
+              providerName: 'Google Web', hubRequestId: requestId,
+              routeLogger: defaultRoutingLogger, routeLogEnabled: isRouteLoggingEnabled(orch),
+              onStatus: (code, meta) => telemetryHandle?.settle(code, undefined, meta),
+              onError: err => telemetryHandle?.settle(Number.isInteger(err?.statusCode) ? err.statusCode : 502, false),
+            });
+            return;
+          }
           await forwardCustom(overrideModel, data.request || data, route.includes('streamGenerateContent'), res, controller, relayManager, onDiagnostic, setUpstreamError, {
-            routeKind: 'custom_executor_override', requestedModel: ovMeta.requestedModel,
+            routeKind: execKind, requestedModel: ovMeta.requestedModel,
             conversationId,
             matchedSlot: decision.matchedSlot, role: 'executor', roleSource: 'executionModel',
             displayName: ovMeta.displayName, effort: ovMeta.effort, resolvedModel: ovMeta.resolvedModel,
@@ -2280,6 +2783,9 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
       if (Array.isArray(ids) && ids.length > 0 && store) {
         store.pruneOrphaned(ids).catch(() => {});
       }
+      if (Array.isArray(ids) && ids.length > 0 && geminiWebBridgeInstance) {
+        try { geminiWebBridgeInstance.pruneOrphaned(ids); } catch { /* ignore */ }
+      }
     } catch { /* Disk reconcile is strictly best-effort. */ }
   };
   const initialSweepTimer = setTimeout(runDiskReconcile, 15000);
@@ -2298,6 +2804,7 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
     clearRouteTelemetry: () => { clearRouteTelemetry(); return getRouteTelemetrySnapshot(); },
     setHubMode: patch => setHubMode(patch),
     getHubMode: () => getHubMode(),
+    getGeminiWebBridge: () => getGeminiWebBridge(),
     setThinkingOverride: (modelId, effort) => {
       if (typeof modelId !== 'string' || !modelId) return;
       const normalized = normalizeThinkingEffort(effort);
@@ -2310,8 +2817,22 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
       clearInterval(reconcileTimer);
       const closingStore = getChatStatsStore();
       try { closingStore?.flushAll(); } catch { /* ignore */ }
-      server.close(() => { try { closingStore?.close(); } catch { /* ignore */ } if (_chatStatsStore === closingStore) { _chatStatsStore = null; _chatStatsDirCached = ''; } resolve(); });
-      server.closeAllConnections();
+      const closingGweb = geminiWebBridgeInstance;
+      geminiWebBridgeInstance = null;
+      const finishClose = () => server.close(() => {
+        try { closingStore?.close(); } catch { /* ignore */ }
+        if (_chatStatsStore === closingStore) { _chatStatsStore = null; _chatStatsDirCached = ''; }
+        resolve();
+      });
+      if (closingGweb && typeof closingGweb.close === 'function') {
+        Promise.resolve(closingGweb.close()).catch(() => {}).finally(() => {
+          finishClose();
+          server.closeAllConnections();
+        });
+      } else {
+        finishClose();
+        server.closeAllConnections();
+      }
     }),
   };
 }
