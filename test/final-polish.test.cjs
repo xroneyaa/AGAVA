@@ -1017,7 +1017,7 @@ test('v3.0.0 uniform 6px gaps, adaptive Orchestrator height, unclipped Usage pop
   assert.ok(menuRtSrc.includes('var SUBPANEL_GAP_PX = 6;'), 'SUBPANEL_GAP_PX = 6 constant defined');
   assert.ok(menuRtSrc.includes('offset: SUBPANEL_RM_OFFSET'), 'SUBPANEL_RM_OFFSET applied to D.RM flyouts');
   assert.ok(menuRtSrc.includes('offset: ORCH_SUBPANEL_RM_OFFSET'), 'ORCH_SUBPANEL_RM_OFFSET applied to nested role effort');
-  assert.ok(menuRtSrc.includes("maxHeight: 'min(440px, calc(100dvh - 200px))'"), 'Orchestrator scroll list maxHeight ceiling raised to 440px');
+  assert.ok(menuRtSrc.includes('Math.min(440,'), 'Orchestrator scroll list maxHeight ceiling raised to 440px');
   assert.ok(menuRtSrc.includes('computeRoleListHeightPx'), 'Orchestrator scroll list uses fixed shared height across tabs');
   assert.equal(menuRtSrc.includes('flex-1 overflow-y-auto'), false, 'No flex-1 stretching on Orchestrator scroll list');
 

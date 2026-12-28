@@ -6,6 +6,16 @@
 
 ## English
 
+## [3.1.1] — 2026-12-28
+
+### Fixed
+- **`Google Web` tool-call JSON corruption by `gemini.google.com` Markdown renderer**:
+  - `GEMINI_INSPECT_EXPR` (`extractCleanText`) now preserves `<code-block>` and standalone `<pre><code>` verbatim via `codeElement.textContent` with a safe backtick fence length and language tag (stripping `Copy code` / `Копировать код` / `Фрагмент кода` UI noise), preventing Markdown from unescaping `\"`, eating `__name__`, or rewriting `OPS[type(node.op)](...)`.
+  - Switched `[AGAVA TOOL PROTOCOL]` (and `buildAttachmentComposerPrompt`) to require fenced ```` ```agava_tool_call ```` blocks containing strictly valid JSON for one call per block (no comments, no XML tags).
+  - Updated `parseAgavaToolCalls` and `createToolCallStreamFilter` to parse ```` ```agava_tool_call ```` first, strict-envelope unmarked ```` ``` ```` blocks (emitted when Gemini Web strips the unknown `agava_tool_call` language to `"Code snippet"` / `"Фрагмент кода"`), and backward-compatible bare `<agava_tool_call>...</agava_tool_call>` outside code blocks — while leaving ordinary ```` ```python ```` / ```` ```js ```` / unmarked ```` ```json ```` examples untouched.
+- **Micro-scroll in `Orchestrator` panel when all models fit**: `AgavaOrchestratorMenuItem` now measures actual rendered list height via `useLayoutEffect`/`ref`, keeps the maximum across `Orchestrator` and `Executor` tabs, and sets `overflowY: 'hidden'` + `scrollTop = 0` whenever `targetHeight <= Math.min(440, window.innerHeight - 200)` (`overflowY: 'auto'` only on genuine overflow). Outer `agava-orchestrator-submenu` also sets explicit `overflowX/overflowY: 'hidden'`, preserving `<= 1px` tab-switch stability and exact 1-to-1 width sync with the main `Model` menu.
+- Added `'3.1.0'` to `LEGACY_VERSIONS` in `patcher.cjs` for clean `3.1.0` → `3.1.1` `Safe Re-patch` upgrades.
+
 ## [3.1.0] — 2026-12-28
 
 ### Added
@@ -178,6 +188,16 @@
 ---
 
 ## Русский
+
+## [3.1.1] — 2026-12-28
+
+### Исправлено
+- **Порча JSON в tool-calls `Google Web` Markdown-рендерером `gemini.google.com`**:
+  - `GEMINI_INSPECT_EXPR` (`extractCleanText`) теперь извлекает `<code-block>` и отдельные `<pre><code>` дословно через `codeElement.textContent` с безопасным fenced-ограждением и тегом языка (без шума `Copy code` / `Копировать код` / `Фрагмент кода`), сохраняя `\"`, `__name__ == "__main__"` и `OPS[type(node.op)](...)` в исходном виде.
+  - `[AGAVA TOOL PROTOCOL]` и `buildAttachmentComposerPrompt` переведены на fenced-блоки ```` ```agava_tool_call ```` (строго валидный JSON на один вызов без комментариев и XML-обёрток).
+  - `parseAgavaToolCalls` и `createToolCallStreamFilter` поддерживают ```` ```agava_tool_call ````, безымянные ```` ``` ```` блоки со строгим конвертом вызова (когда Gemini Web заменяет неизвестный язык на `"Фрагмент кода"` / `"Code snippet"`) и обратную совместимость с голыми `<agava_tool_call>...</agava_tool_call>` вне код-блоков; обычные ```` ```python ```` / ```` ```js ```` / ```` ```json ```` не исполняются как инструменты.
+- **Микро-скролл в панели `Orchestrator`, когда все модели помещаются**: `AgavaOrchestratorMenuItem` измеряет реальную натуральную высоту списка через `useLayoutEffect`/`ref`, хранит максимум между вкладками `Orchestrator` и `Executor` и ставит `overflowY: 'hidden'` + `scrollTop = 0` при `targetHeight <= Math.min(440, window.innerHeight - 200)` (`overflowY: 'auto'` только при реальном переполнении). Внешний `agava-orchestrator-submenu` явно задаёт `overflowX/overflowY: 'hidden'`, сохраняя дельту `<= 1px` при переключении вкладок и точную ширину 1-в-1 с главным меню `Model`.
+- Добавлена версия `'3.1.0'` в `LEGACY_VERSIONS` (`patcher.cjs`) для чистого обновления `3.1.0` → `3.1.1` через `Safe Re-patch`.
 
 ## [3.1.0] — 2026-12-28
 

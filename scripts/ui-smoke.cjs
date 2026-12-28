@@ -1479,7 +1479,8 @@ async function nativeSmoke() {
           const scrollHAfter = scrollEl ? scrollEl.getBoundingClientRect().height : 0;
           const orchTabTopAfter = activeTabBtn ? activeTabBtn.getBoundingClientRect().top : 0;
           result.orchSmallScrollOk = Boolean(scrollEl)
-            && getComputedStyle(scrollEl).overflowY === 'auto'
+            && getComputedStyle(scrollEl).overflowY === 'hidden'
+            && scrollEl.scrollHeight <= scrollEl.clientHeight
             && scrollHBefore > 0
             && Math.abs(scrollHAfter - scrollHBefore) <= 1
             && Math.abs(orchTabTopAfter - orchTabTopBefore) <= 1;
@@ -1820,7 +1821,7 @@ async function nativeSmoke() {
               await new Promise((r) => setTimeout(r, 10));
             };
 
-            // Case A: 4 Stock + 3 Custom API (+1 Google Web = 8 models total) -> no scrollbar
+            // Case A: 4 Stock + 3 Custom API (+1 Google Web = 8 models total) -> no scrollbar, overflowY hidden, scrollTop stays 0
             await setupListScenario(4, 3, 1, 0);
             const noScrollHost = document.createElement('div');
             noScrollHost.style.cssText = 'position:fixed;left:120px;top:20px;width:336px;height:auto;overflow:visible;z-index:9999;';
@@ -1829,14 +1830,30 @@ async function nativeSmoke() {
               const ctl = mountPanelWithHooks(noScrollHost, 'orchestrator');
               const sl = noScrollHost.querySelector('[data-testid="agava-role-scroll-list"]');
               const pan = noScrollHost.querySelector('[data-testid="agava-orchestrator-submenu"]');
+              const oy = sl ? getComputedStyle(sl).overflowY : '';
+              const beforeScrollTop = sl ? sl.scrollTop : -1;
+              if (sl) sl.scrollTop = 50;
+              const afterScrollTop = sl ? sl.scrollTop : -1;
               result.noScrollCount8 = sl ? sl.querySelectorAll('[data-testid="agava-role-model-item"]').length : 0;
               result.noScroll8Ok = Boolean(sl && pan)
-                && sl.scrollHeight <= sl.clientHeight + 1
+                && oy === 'hidden'
+                && sl.scrollHeight <= sl.clientHeight
+                && pan.scrollHeight <= pan.clientHeight
+                && afterScrollTop === 0
                 && getComputedStyle(sl).overflowX === 'hidden';
-              result.noScroll8Geom = sl ? { scrollH: sl.scrollHeight, clientH: sl.clientHeight, rowH: sl.querySelector('[data-testid="agava-role-model-item"]')?.getBoundingClientRect().height } : null;
+              result.noScroll8Geom = sl ? {
+                overflowY: oy,
+                scrollH: sl.scrollHeight,
+                clientH: sl.clientHeight,
+                panelScrollH: pan.scrollHeight,
+                panelClientH: pan.clientHeight,
+                beforeScrollTop,
+                afterScrollTop,
+                rowH: sl.querySelector('[data-testid="agava-role-model-item"]')?.getBoundingClientRect().height,
+              } : null;
             } finally { if (noScrollHost.parentNode) noScrollHost.parentNode.removeChild(noScrollHost); }
 
-            // Case B: 16+ models -> scrollbar appears and panel stays in viewport, no right-edge clipping
+            // Case B: 18 models -> scrollbar appears, overflowY auto, scrollTop > 0, no right-edge clipping
             await setupListScenario(6, 8, 4, 0);
             const manyHost = document.createElement('div');
             manyHost.style.cssText = 'position:fixed;left:120px;top:16px;width:336px;height:auto;overflow:visible;z-index:9999;';
@@ -1846,12 +1863,15 @@ async function nativeSmoke() {
               const sl = manyHost.querySelector('[data-testid="agava-role-scroll-list"]');
               const pan = manyHost.querySelector('[data-testid="agava-orchestrator-submenu"]');
               const pr = pan.getBoundingClientRect();
+              if (sl) sl.scrollTop = 50;
+              const manyAfterScrollTop = sl ? sl.scrollTop : 0;
               result.manyModelCount = sl.querySelectorAll('[data-testid="agava-role-model-item"]').length;
               result.manyScrollOk = sl.scrollHeight > sl.clientHeight + 1
                 && getComputedStyle(sl).overflowY === 'auto'
+                && manyAfterScrollTop > 0
                 && pr.top >= -1 && pr.bottom <= window.innerHeight + 1 && pr.right <= window.innerWidth + 1
                 && sl.getBoundingClientRect().height <= Math.min(440, window.innerHeight - 200) + 1;
-              result.manyScrollGeom = { scrollH: sl.scrollHeight, clientH: sl.clientHeight, panelH: pr.height, panelBottom: pr.bottom, innerH: window.innerHeight };
+              result.manyScrollGeom = { overflowY: getComputedStyle(sl).overflowY, scrollH: sl.scrollHeight, clientH: sl.clientHeight, scrollTopAfter50: manyAfterScrollTop, panelH: pr.height, panelBottom: pr.bottom, innerH: window.innerHeight };
               const effLabels = manyHost.querySelectorAll('[data-testid="agava-role-effort-label"]');
               result.manyRightClipOk = Array.from(effLabels).every((el) => el.getBoundingClientRect().right <= pr.right)
                 && Array.from(manyHost.querySelectorAll('[data-testid="agava-native-chevron-sim"]')).every((el) => el.getBoundingClientRect().right <= pr.right);
@@ -1882,11 +1902,13 @@ async function nativeSmoke() {
               const panA = switchHost.querySelector('[data-testid="agava-orchestrator-submenu"]').getBoundingClientRect();
               const slA = switchHost.querySelector('[data-testid="agava-role-scroll-list"]');
               const rectSA = slA.getBoundingClientRect();
+              const overflowA = getComputedStyle(slA).overflowY;
               const rowsA = slA.querySelectorAll('[data-testid="agava-role-model-item"]').length;
               ctl.switchTab('executor');
               const panB = switchHost.querySelector('[data-testid="agava-orchestrator-submenu"]').getBoundingClientRect();
               const slB = switchHost.querySelector('[data-testid="agava-role-scroll-list"]');
               const rectSB = slB.getBoundingClientRect();
+              const overflowB = getComputedStyle(slB).overflowY;
               const rowsB = slB.querySelectorAll('[data-testid="agava-role-model-item"]').length;
               ctl.switchTab('orchestrator');
               const panA2 = switchHost.querySelector('[data-testid="agava-orchestrator-submenu"]').getBoundingClientRect();
@@ -1895,8 +1917,9 @@ async function nativeSmoke() {
               result.tabSwitchRows = { rowsA, rowsB };
               result.tabSwitchStable = Math.abs(panA.top - panB.top) <= 1 && Math.abs(panA.height - panB.height) <= 1
                 && Math.abs(rectSA.top - rectSB.top) <= 1 && Math.abs(rectSA.height - rectSB.height) <= 1
-                && Math.abs(panA2.height - panB.height) <= 1 && Math.abs(rectSA2.height - rectSB.height) <= 1;
-              result.tabSwitchMetrics = { topA: panA.top, topB: panB.top, hA: panA.height, hB: panB.height, shA: rectSA.height, shB: rectSB.height };
+                && Math.abs(panA2.height - panB.height) <= 1 && Math.abs(rectSA2.height - rectSB.height) <= 1
+                && overflowA === 'hidden' && overflowB === 'hidden';
+              result.tabSwitchMetrics = { topA: panA.top, topB: panB.top, hA: panA.height, hB: panB.height, shA: rectSA.height, shB: rectSB.height, overflowA, overflowB };
               const prB = switchHost.querySelector('[data-testid="agava-orchestrator-submenu"]').getBoundingClientRect();
               result.tabSwitchRightOk = Array.from(slB.querySelectorAll('[data-testid="agava-role-effort-label"]')).every((el) => el.getBoundingClientRect().right <= prB.right)
                 && Array.from(slB.querySelectorAll('[data-testid="agava-native-chevron-sim"]')).every((el) => el.getBoundingClientRect().right <= prB.right);
@@ -2384,6 +2407,9 @@ async function nativeSmoke() {
     assert.equal(computedChecks.manyScrollOk && computedChecks.manyRightClipOk, true, 'Scrollbar appears on 16+ models without viewport overflow or right-edge clipping: ' + JSON.stringify(computedChecks.manyScrollGeom));
     assert.ok(computedChecks.tabSwitchRows && computedChecks.tabSwitchRows.rowsA === 2 && computedChecks.tabSwitchRows.rowsB >= 7, 'Orchestrator vs Executor role-filtered rows match expected counts: ' + JSON.stringify(computedChecks.tabSwitchRows));
     assert.equal(computedChecks.tabSwitchStable && computedChecks.tabSwitchRightOk, true, 'Switching Orchestrator (2) <-> Executor (7) keeps panel top/height within 1px and right edge unclipped: ' + JSON.stringify(computedChecks.tabSwitchMetrics));
+    console.log('No-scroll 8 models:', JSON.stringify(computedChecks.noScroll8Geom));
+    console.log('Many-scroll 18 models:', JSON.stringify(computedChecks.manyScrollGeom));
+    console.log('Tab switch stability:', JSON.stringify(computedChecks.tabSwitchMetrics));
     assert.ok(computedChecks.widthSync288 && computedChecks.widthSync288.panelMatch && computedChecks.widthSync288.rowMatch && computedChecks.widthSync288.insideChecks, 'Exact 1-to-1 width sync at 288px main menu: ' + JSON.stringify(computedChecks.widthSync288));
     assert.ok(computedChecks.widthSync260 && computedChecks.widthSync260.panelMatch && computedChecks.widthSync260.rowMatch && computedChecks.widthSync260.insideChecks, 'Exact 1-to-1 width sync at 260px main menu: ' + JSON.stringify(computedChecks.widthSync260));
     console.log('Width sync 288px:', JSON.stringify(computedChecks.widthSync288));

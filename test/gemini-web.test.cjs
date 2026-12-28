@@ -2053,7 +2053,7 @@ test('Bug 2 prompt size: buildToolProtocolHeader compacts tool schemas while kee
   }];
   const header = buildToolProtocolHeader(tools);
   assert.ok(header.includes('[AGAVA TOOL PROTOCOL]') && header.includes('run_command'));
-  assert.ok(header.length < 900, `Compact header is small (${header.length} chars vs verbose schema >3000)`);
+  assert.ok(header.length < 1100, `Compact header is small (${header.length} chars vs verbose schema >3000)`);
   assert.equal(header.includes(longDesc), false, 'Verbose parameter descriptions stripped');
 });
 
@@ -2662,4 +2662,198 @@ test('Router exposes geminiWebUsage/showGeminiWebUsage in /state and POST /gemin
   assert.equal(refJson.ok, true);
   assert.equal(refreshCalls, 1);
   assert.equal(refJson.usage.windows[0].leftPct, 75);
+});
+
+test('GEMINI_INSPECT_EXPR preserves <code-block>/<pre><code> verbatim without Copy code noise or markdown mangling', () => {
+  const pythonSnippet = [
+    'import ast',
+    'OPS = {ast.Add: lambda a, b: a + b}',
+    'def _eval(node):',
+    '    return OPS[type(node.op)](_eval(node.left), _eval(node.right))',
+    'if __name__ == "__main__":',
+    '    expr = input("> ")',
+    '    print(eval(compile(expr, "<calc>", mode="eval")))',
+  ].join('\n');
+
+  const jsonPayload = JSON.stringify({
+    name: 'write_file',
+    arguments: { Path: 'D:/calculator.py', Overwrite: true, Content: pythonSnippet },
+  });
+
+  const makeEl = (tag, { cls = '', text = '', children = [], attrs = {} } = {}) => {
+    const el = {
+      tagName: tag.toUpperCase(),
+      className: cls,
+      children,
+      parentNode: null,
+      _text: text,
+      getAttribute: k => attrs[k] || null,
+      getBoundingClientRect: () => ({ width: 200, height: 100 }),
+      closest: sel => {
+        let cur = el;
+        while (cur) {
+          if (sel === 'code-block' && cur.tagName === 'CODE-BLOCK') return cur;
+          if (/button/.test(sel) && cur.tagName === 'BUTTON') return cur;
+          cur = cur.parentNode;
+        }
+        return null;
+      },
+      remove() {
+        if (this.parentNode) {
+          this.parentNode.children = this.parentNode.children.filter(c => c !== this);
+        }
+      },
+      replaceChild(newNode, oldNode) {
+        const idx = this.children.indexOf(oldNode);
+        if (idx !== -1) {
+          this.children[idx] = newNode;
+          newNode.parentNode = this;
+          oldNode.parentNode = null;
+        }
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = n => {
+          for (const ch of (n.children || [])) {
+            const match =
+              (sel.includes('code-block') && ch.tagName === 'CODE-BLOCK') ||
+              (sel.includes('pre') && ch.tagName === 'PRE') ||
+              (sel.includes('button') && ch.tagName === 'BUTTON') ||
+              (sel.includes('.code-block-decoration span') && ch.className === 'lang-label') ||
+              (sel.includes('message-content .markdown') && ch.className === 'markdown');
+            if (match) out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(this);
+        return out;
+      },
+      querySelector(sel) {
+        if (sel.includes('code[data-test-id="code-content"]') || sel.includes('pre code') || sel.includes('code')) {
+          const findCode = n => {
+            for (const ch of (n.children || [])) {
+              if (ch.tagName === 'CODE') return ch;
+              const nested = findCode(ch);
+              if (nested) return nested;
+            }
+            return null;
+          };
+          return findCode(this);
+        }
+        if (sel.includes('message-content .markdown')) {
+          return this.querySelectorAll(sel)[0] || null;
+        }
+        return null;
+      },
+      cloneNode() {
+        const clonedChildren = this.children.map(c => {
+          const cc = c.cloneNode ? c.cloneNode(true) : { ...c };
+          cc.parentNode = null;
+          return cc;
+        });
+        const copy = makeEl(this.tagName, { cls: this.className, text: this._text, children: clonedChildren, attrs: { ...attrs } });
+        for (const cc of clonedChildren) cc.parentNode = copy;
+        return copy;
+      },
+      get textContent() {
+        if (this.children.length === 0) return this._text;
+        return this.children.map(c => c.textContent).join('');
+      },
+      get innerText() {
+        return this.textContent;
+      },
+    };
+    for (const ch of children) ch.parentNode = el;
+    return el;
+  };
+
+  const langSpan = makeEl('span', { cls: 'lang-label', text: 'agava_tool_call' });
+  const copyBtn = makeEl('button', { text: 'Копировать код' });
+  const dec = makeEl('div', { cls: 'code-block-decoration', children: [langSpan, copyBtn] });
+  const codeEl = makeEl('code', { cls: 'language-agava_tool_call', text: jsonPayload, attrs: { 'data-test-id': 'code-content' } });
+  const preEl = makeEl('pre', { children: [codeEl] });
+  const codeBlock = makeEl('code-block', { children: [dec, preEl] });
+  const intro = makeEl('p', { text: 'Сейчас сохраню файл.' });
+  const markdown = makeEl('div', { cls: 'markdown', children: [intro, codeBlock] });
+  const resp = makeEl('model-response', { children: [markdown] });
+
+  const document = {
+    body: { innerText: '' },
+    createTextNode: txt => ({ tagName: '#text', children: [], textContent: String(txt), cloneNode() { return { ...this }; } }),
+    querySelector: () => null,
+    querySelectorAll: sel => {
+      if (sel.includes('model-response')) return [resp];
+      return [];
+    },
+  };
+  const res = require('node:vm').runInNewContext(GEMINI_INSPECT_EXPR, {
+    document,
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+    location: { href: 'https://gemini.google.com/app/test123' },
+    RegExp,
+  });
+
+  assert.equal(res.lastText.includes('Копировать код'), false, 'Copy button noise must be stripped');
+  assert.equal(res.lastText.includes('```agava_tool_call'), true, 'Fence language must be preserved');
+  assert.equal(res.lastText.includes('\\"__main__\\"'), true, 'Escaped quotes must stay intact');
+
+  const parsed = parseAgavaToolCalls(res.lastText, ['write_file']);
+  assert.equal(parsed.toolCalls.length, 1);
+  assert.equal(parsed.toolCalls[0].function.name, 'write_file');
+  const args = JSON.parse(parsed.toolCalls[0].function.arguments);
+  assert.equal(args.Path, 'D:/calculator.py');
+  assert.equal(args.Overwrite, true);
+  assert.equal(args.Content, pythonSnippet);
+  assert.equal(parsed.visibleText.includes('agava_tool_call'), false);
+});
+
+test('parseAgavaToolCalls & createToolCallStreamFilter support fenced agava_tool_call, ignore plain python/json fences, and keep XML compatibility', () => {
+  const pyCode = [
+    'OPS = {ast.Add: operator.add}',
+    'def _eval(node):',
+    '    return OPS[type(node.op)](_eval(node.left), _eval(node.right))',
+    'if __name__ == "__main__":',
+    '    print(eval("1+2", {"__builtins__": {}}, {}))',
+  ].join('\n');
+
+  const fencedCall = JSON.stringify({
+    name: 'write_file',
+    arguments: { Path: 'D:/calculator.py', Overwrite: true, Content: pyCode },
+  });
+
+  const sample = [
+    'Пример кода (НЕ должен вызываться как тул):',
+    '```python',
+    pyCode,
+    '```',
+    'Пример обычного JSON (НЕ должен вызываться как тул):',
+    '```json',
+    '{"name":"write_file","arguments":{"Path":"D:/fake.py","Overwrite":true,"Content":"fake"}}',
+    '```',
+    'Настоящий fenced-вызов:',
+    '```agava_tool_call',
+    fencedCall,
+    '```',
+    'Совместимый XML-вызов вне код-блоков:',
+    '<agava_tool_call>{"name":"read_file","arguments":{"Path":"D:/calculator.py"}}</agava_tool_call>',
+  ].join('\n');
+
+  const parsed = parseAgavaToolCalls(sample, ['write_file', 'read_file']);
+  assert.equal(parsed.toolCalls.length, 2);
+  assert.deepEqual(parsed.toolCalls.map(c => c.function.name), ['write_file', 'read_file']);
+  const wfArgs = JSON.parse(parsed.toolCalls[0].function.arguments);
+  assert.equal(wfArgs.Content, pyCode);
+  assert.ok(parsed.visibleText.includes('D:/fake.py'), 'Plain json fence must remain visible text');
+  assert.equal(parsed.visibleText.includes('agava_tool_call'), false, 'Tool call fences/tags must be stripped');
+
+  const filter = createToolCallStreamFilter();
+  let streamed = '';
+  for (const part of ['Intro\n', '```py', 'thon\nprint("ok")\n```\n', '```agava_', 'tool_call\n', fencedCall + '\n', '```\n', 'After <agava_', 'tool_call>{"name":"read_file","arguments":{}}</agava_tool_call> done']) {
+    streamed += filter.push(part);
+  }
+  streamed += filter.end();
+  assert.equal(streamed.includes('print("ok")'), true, 'Regular python fence passes through stream');
+  assert.equal(streamed.includes('agava_tool_call'), false, 'Fenced and XML tool calls suppressed in stream');
+  assert.equal(streamed.includes('D:/calculator.py'), false, 'Tool payload suppressed in stream');
+  assert.equal(streamed.includes('After  done'), true);
 });

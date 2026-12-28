@@ -2131,29 +2131,100 @@ function AgavaRoleModelItem(props) {
     );
 
     var role = activeTab === 'executor' ? 'executor' : 'orchestrator';
+    var otherRole = role === 'executor' ? 'orchestrator' : 'executor';
     var stateForGroups = stateCache || { customModels: [], orchestrator: {} };
     var orchLists = buildRoleModelGroups('orchestrator', modelOptions, stateForGroups, groupedModels);
     var execLists = buildRoleModelGroups('executor', modelOptions, stateForGroups, groupedModels);
     var lists = role === 'executor' ? execLists : orchLists;
+    var otherLists = role === 'executor' ? orchLists : execLists;
 
-    function computeRoleListHeightPx(grps) {
-      // Calibrated to compact 3.0.0 geometry: heading=20px (pt-0.5/pb-0.5, 11px), row=28px (py-1, 14px/20px),
-      // divider margin-box=7px (my-1 + 1px line with 1px flex gap), plus 3px subpixel/border headroom.
+    function listKeySig(grps) {
+      var s = [];
+      var secs = [grps && grps.stock, grps && grps.custom, grps && grps.web];
+      for (var si = 0; si < secs.length; si++) {
+        var arr = Array.isArray(secs[si]) ? secs[si] : [];
+        s.push(arr.length + ':' + arr.map(function (it) { return it && it.key; }).join(','));
+      }
+      return s.join('|');
+    }
+    var listSig = listKeySig(orchLists) + '||' + listKeySig(execLists);
+
+    function computeRoleListHeightPx(grps, rowH, headingH, dividerH) {
+      var rh = rowH > 0 ? rowH : 28;
+      var hh = headingH > 0 ? headingH : 20;
+      var dh = dividerH > 0 ? dividerH : 7;
       var sections = [grps && grps.stock, grps && grps.custom, grps && grps.web];
       var childCount = 0;
       var h = 0;
       for (var si = 0; si < sections.length; si++) {
         var sec = Array.isArray(sections[si]) ? sections[si] : [];
         if (sec.length === 0) continue;
-        if (childCount > 0) { h += 7; childCount += 1; }
-        h += 20; childCount += 1;
-        h += sec.length * 28; childCount += sec.length;
+        if (childCount > 0) { h += dh; childCount += 1; }
+        h += hh; childCount += 1;
+        h += sec.length * rh; childCount += sec.length;
       }
       if (childCount === 0) { h += 26; childCount = 1; }
       if (childCount > 1) h += (childCount - 1) * 1;
-      return h + 3;
+      return Math.ceil(h);
     }
+    var maxAllowedHeight = Math.max(120, Math.min(440, (typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 900) - 200));
     var fixedListHeightPx = Math.max(computeRoleListHeightPx(orchLists), computeRoleListHeightPx(execLists));
+    var initialFits = fixedListHeightPx <= maxAllowedHeight;
+
+    var scrollListRef = typeof ReactLib.useRef === 'function' ? ReactLib.useRef(null) : { current: null };
+    var measuredHeightsRef = typeof ReactLib.useRef === 'function'
+      ? ReactLib.useRef({ sig: '', orchestrator: 0, executor: 0 })
+      : { current: { sig: '', orchestrator: 0, executor: 0 } };
+
+    function syncRoleListLayout(node) {
+      if (!node || !node.isConnected) return;
+      safeCall(function () {
+        var mh = measuredHeightsRef.current;
+        if (mh.sig !== listSig) {
+          mh.sig = listSig;
+          mh.orchestrator = 0;
+          mh.executor = 0;
+        }
+        var prevH = node.style.height;
+        var prevMaxH = node.style.maxHeight;
+        var prevOy = node.style.overflowY;
+        node.style.height = 'auto';
+        node.style.maxHeight = 'none';
+        node.style.overflowY = 'visible';
+        var realCur = Math.ceil(Math.max(node.scrollHeight || 0, node.getBoundingClientRect ? node.getBoundingClientRect().height : 0));
+        var sampleRow = node.querySelector && node.querySelector('[data-testid="agava-role-model-item"]');
+        var sampleHead = node.querySelector && node.querySelector('[data-testid^="agava-orch-"][data-testid$="-heading"]');
+        var sampleSep = node.querySelector && node.querySelector('hr, [role="separator"]');
+        var rowH = sampleRow && sampleRow.getBoundingClientRect ? Math.ceil(sampleRow.getBoundingClientRect().height) : 28;
+        var headH = sampleHead && sampleHead.getBoundingClientRect ? Math.ceil(sampleHead.getBoundingClientRect().height) : 20;
+        var sepH = sampleSep && sampleSep.getBoundingClientRect ? Math.ceil(sampleSep.getBoundingClientRect().height) + 6 : 7;
+        node.style.height = prevH;
+        node.style.maxHeight = prevMaxH;
+        node.style.overflowY = prevOy;
+        if (realCur > 0) mh[role] = realCur;
+        var otherEst = computeRoleListHeightPx(otherLists, rowH, headH, sepH);
+        var otherH = mh[otherRole] > 0 ? mh[otherRole] : otherEst;
+        var targetHeight = Math.ceil(Math.max(mh[role] || realCur || 0, otherH));
+        var maxH = Math.max(120, Math.min(440, (typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 900) - 200));
+        if (targetHeight <= maxH) {
+          node.style.height = targetHeight + 'px';
+          node.style.maxHeight = maxH + 'px';
+          node.style.overflowY = 'hidden';
+          node.scrollTop = 0;
+        } else {
+          node.style.height = maxH + 'px';
+          node.style.maxHeight = maxH + 'px';
+          node.style.overflowY = 'auto';
+        }
+      });
+    }
+
+    var layoutHook = typeof ReactLib.useLayoutEffect === 'function' ? ReactLib.useLayoutEffect : ReactLib.useEffect;
+    if (typeof layoutHook === 'function') {
+      layoutHook(function () {
+        if (scrollListRef.current) syncRoleListLayout(scrollListRef.current);
+      }, [activeTab, listSig]);
+    }
 
     function makeHeaderButton(tabId, title, subtitle, testId) {
       var isActive = activeTab === tabId;
@@ -2254,16 +2325,25 @@ function AgavaRoleModelItem(props) {
     var scrollList = ReactLib.createElement('div', {
       key: 'agava-role-scroll-list',
       'data-testid': 'agava-role-scroll-list',
-      className: 'overflow-y-auto overflow-x-hidden min-h-0 flex flex-col',
+      ref: function (node) {
+        scrollListRef.current = node;
+        if (!node) return;
+        if (node.isConnected) {
+          syncRoleListLayout(node);
+        } else if (typeof queueMicrotask === 'function') {
+          queueMicrotask(function () { if (scrollListRef.current === node) syncRoleListLayout(node); });
+        }
+      },
+      className: 'overflow-x-hidden min-h-0 flex flex-col',
       style: {
-        height: 'min(' + fixedListHeightPx + 'px, 440px, calc(100dvh - 200px))',
+        height: (initialFits ? fixedListHeightPx : maxAllowedHeight) + 'px',
         minHeight: 0,
-        maxHeight: 'min(440px, calc(100dvh - 200px))',
+        maxHeight: maxAllowedHeight + 'px',
         width: '100%',
         maxWidth: '100%',
         boxSizing: 'border-box',
         overflowX: 'hidden',
-        overflowY: 'auto',
+        overflowY: initialFits ? 'hidden' : 'auto',
         gap: '1px',
         flex: '0 1 auto'
       }
@@ -2372,6 +2452,8 @@ function AgavaRoleModelItem(props) {
         minHeight: 0,
         maxHeight: 'min(640px, var(--available-height, calc(100dvh - 16px)), calc(100dvh - 16px))',
         overflow: 'hidden',
+        overflowX: 'hidden',
+        overflowY: 'hidden',
         boxSizing: 'border-box',
         paddingTop: '4px',
         paddingBottom: '4px',

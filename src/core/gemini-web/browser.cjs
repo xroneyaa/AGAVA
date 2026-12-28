@@ -740,6 +740,7 @@ const GEMINI_INSPECT_EXPR = `(() => {
   );
   const stopBtn = stopCandidates[0] || iconStop || null;
   const NOISE_SEL = 'button, gem-icon-button, [role="toolbar"], [role="menu"], svg, style, script, mat-icon, model-thoughts, .model-thoughts, [data-test-id*="thought" i], [class*="thought-container" i], [class*="thoughts-panel" i], thinking-overlay, .thinking-overlay, thinking-dots-animation, .gpi-static-text-loader, sources-list, response-info-line, .response-footer, .source-inline-chips';
+  const PRE_NOISE_SEL = 'model-thoughts, .model-thoughts, [data-test-id*="thought" i], [class*="thought-container" i], [class*="thoughts-panel" i], thinking-overlay, .thinking-overlay, thinking-dots-animation, .gpi-static-text-loader, sources-list, response-info-line, .response-footer, .source-inline-chips, style, script';
   const extractCleanText = (el) => {
     if (!el) return "";
     const directMd = Array.from(el.querySelectorAll('message-content .markdown, .markdown-main-panel, message-content')).filter((m) => !m.closest('model-thoughts, .model-thoughts, [data-test-id*="thought" i]'));
@@ -751,7 +752,53 @@ const GEMINI_INSPECT_EXPR = `(() => {
     const targets = uniqueMd.length ? uniqueMd.slice(-1) : [el];
     const parts = targets.map((tEl) => {
       const clone = tEl.cloneNode(true);
-      clone.querySelectorAll(NOISE_SEL).forEach((n) => n.remove());
+      if (typeof clone.querySelectorAll === 'function') {
+        clone.querySelectorAll(PRE_NOISE_SEL).forEach((n) => n.remove());
+      }
+      const codeBlocks = [];
+      if (typeof clone.querySelectorAll === 'function' && typeof document !== 'undefined' && typeof document.createTextNode === 'function') {
+        const rawBlocks = Array.from(clone.querySelectorAll('code-block, pre')).filter((blk) => {
+          if (!blk || !blk.parentNode) return false;
+          if (blk.tagName === 'PRE' && typeof blk.closest === 'function' && blk.closest('code-block')) return false;
+          return true;
+        });
+        for (const blk of rawBlocks) {
+          const codeEl = (typeof blk.querySelector === 'function' && (
+            blk.querySelector('code[data-test-id="code-content"], pre code, code') ||
+            blk.querySelector('pre')
+          )) || (blk.tagName === 'PRE' ? blk : null);
+          if (!codeEl) continue;
+          const codeText = String(codeEl.textContent || '').replace(/\\r\\n/g, '\\n').replace(/\\n$/, '');
+          let lang = '';
+          const clsMatch = /\\b(?:language|lang)-([a-z0-9_+-]+)\\b/i.exec(String(codeEl.className || ''));
+          if (clsMatch) {
+            lang = clsMatch[1];
+          } else if (typeof blk.querySelectorAll === 'function') {
+            const langNodes = Array.from(blk.querySelectorAll('.code-block-decoration span, .code-block-decoration .language, [class*="code-block-decoration"] span, .header span'));
+            for (const ln of langNodes) {
+              if (typeof ln.closest === 'function' && ln.closest('button, gem-icon-button')) continue;
+              const cand = String(ln.textContent || '').trim();
+              if (/^[a-z0-9_+-]{1,32}$/i.test(cand) && !/^(copy|copied|копировать|скопировано|code|код)$/i.test(cand)) {
+                lang = cand;
+                break;
+              }
+            }
+          }
+          let maxTicks = 0;
+          const tickRe = /\`+/g;
+          let tm;
+          while ((tm = tickRe.exec(codeText)) !== null) {
+            if (tm[0].length > maxTicks) maxTicks = tm[0].length;
+          }
+          const fence = '\`'.repeat(Math.max(3, maxTicks + 1));
+          const token = '__AGAVA_CB_' + codeBlocks.length + '__';
+          codeBlocks.push(fence + lang + '\\n' + codeText + '\\n' + fence);
+          blk.parentNode.replaceChild(document.createTextNode('\\n' + token + '\\n'), blk);
+        }
+      }
+      if (typeof clone.querySelectorAll === 'function') {
+        clone.querySelectorAll(NOISE_SEL).forEach((n) => n.remove());
+      }
       const raw = (clone.innerText || clone.textContent || "");
       const cleanedLines = raw.split(/\\r?\\n/).filter((ln) => {
         const tr = ln.trim();
@@ -760,7 +807,11 @@ const GEMINI_INSPECT_EXPR = `(() => {
         if (/^(ответ gemini|gemini ответил|gemini response|gemini says)$/i.test(tr)) return false;
         return true;
       });
-      return cleanedLines.join("\\n").replace(/\\n{3,}/g, "\\n\\n").trim();
+      let out = cleanedLines.join("\\n").replace(/\\n{3,}/g, "\\n\\n").trim();
+      for (let ci = 0; ci < codeBlocks.length; ci += 1) {
+        out = out.replace('__AGAVA_CB_' + ci + '__', () => codeBlocks[ci]);
+      }
+      return out.trim();
     }).filter(Boolean);
     return parts.join("\\n\\n").trim();
   };
@@ -1029,7 +1080,7 @@ function buildAttachmentComposerPrompt(fileName, fullText) {
   const markerIdx = fullText.lastIndexOf('\n\n');
   const tail = (markerIdx > 0 ? fullText.slice(markerIdx + 2) : fullText).replace(/\s+/g, ' ').trim().slice(0, 700);
   const toolLine = fullText.includes('[AGAVA TOOL PROTOCOL]')
-    ? '[AGAVA TOOL PROTOCOL] Tools: call only when needed via <agava_tool_call>{"name":"TOOL","arguments":{...}}</agava_tool_call>; otherwise answer directly in plain text. Full tool schemas are in the attached .txt file. [/AGAVA TOOL PROTOCOL]\n\n'
+    ? '[AGAVA TOOL PROTOCOL] To call a tool, output a fenced code block with language agava_tool_call containing strictly valid JSON for ONE call (```agava_tool_call\\n{"name":"TOOL","arguments":{...}}\\n```). Otherwise answer directly. Full tool schemas are in the attached .txt file. [/AGAVA TOOL PROTOCOL]\\n\\n'
     : '';
   return toolLine +
     `Прочитай целиком прикреплённый текстовый файл ${fileName} (в чипе он отображается как ${baseNoExt}): в нём полные инструкции, описание инструментов и контекст диалога. Следуй инструкциям из этого файла и выполни последний запрос пользователя из него.` +

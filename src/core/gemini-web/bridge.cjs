@@ -245,13 +245,130 @@ function maskMarkdownCode(input) {
   return out.join('');
 }
 
+function tryParseToolJson(rawJson, allowed) {
+  let parsed;
+  try {
+    parsed = JSON.parse(String(rawJson || '').trim());
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const name = typeof parsed.name === 'string' ? parsed.name.trim() : '';
+  if (!name || (allowed && !allowed.has(name))) return null;
+  let argsObj = parsed.arguments !== undefined ? parsed.arguments : {};
+  if (typeof argsObj === 'string') {
+    try { argsObj = JSON.parse(argsObj); } catch { return null; }
+  }
+  if (!argsObj || typeof argsObj !== 'object' || Array.isArray(argsObj)) return null;
+  return { name, arguments: argsObj };
+}
+
+function scanFencedCodeBlocks(source) {
+  const blocks = [];
+  const text = String(source || '');
+  let i = 0;
+  while (i < text.length) {
+    if (i === 0 || text[i - 1] === '\n') {
+      let lead = 0;
+      while (i + lead < text.length && (text[i + lead] === ' ' || text[i + lead] === '\t') && lead < 4) lead += 1;
+      const ch = text[i + lead];
+      if (ch === '`' || ch === '~') {
+        let len = 0;
+        while (i + lead + len < text.length && text[i + lead + len] === ch) len += 1;
+        if (len >= 3) {
+          const openNl = text.indexOf('\n', i + lead + len);
+          if (openNl === -1) break;
+          const info = text.slice(i + lead + len, openNl).replace(/\r$/, '').trim();
+          const bodyStart = openNl + 1;
+          let scan = bodyStart;
+          let closeStart = -1;
+          let closeEnd = -1;
+          while (scan < text.length) {
+            const nl = text.indexOf('\n', scan);
+            const lineEnd = nl === -1 ? text.length : nl;
+            const line = text.slice(scan, lineEnd).replace(/\r$/, '');
+            const closeRe = ch === '`' ? /^ {0,3}`{3,}[ \t]*$/ : /^ {0,3}~{3,}[ \t]*$/;
+            const trimmedLead = line.replace(/^ {0,3}/, '');
+            if (closeRe.test(line)) {
+              let cLen = 0;
+              while (cLen < trimmedLead.length && trimmedLead[cLen] === ch) cLen += 1;
+              if (cLen >= len) {
+                closeStart = scan;
+                closeEnd = nl === -1 ? text.length : nl + 1;
+                break;
+              }
+            }
+            if (nl === -1) break;
+            scan = nl + 1;
+          }
+          if (closeStart !== -1) {
+            blocks.push({
+              start: i,
+              end: closeEnd,
+              lang: info.split(/\s+/)[0].toLowerCase(),
+              info,
+              body: text.slice(bodyStart, closeStart),
+            });
+            i = closeEnd;
+            continue;
+          }
+        }
+      }
+    }
+    const nextNl = text.indexOf('\n', i);
+    if (nextNl === -1) break;
+    i = nextNl + 1;
+  }
+  return blocks;
+}
+
 function parseAgavaToolCalls(rawText, allowedToolNames = null) {
   const source = String(rawText || '');
-  const masked = maskMarkdownCode(source);
   const allowed = allowedToolNames ? new Set([...allowedToolNames].map(n => String(n))) : null;
-  const toolCalls = [];
-  const removeRanges = [];
+  const matched = [];
+  const consumedRanges = [];
 
+  // Pass 1 (Priority): fenced ```agava_tool_call blocks (plus unmarked ``` blocks emitted by Gemini Web
+  // when it strips the unknown `agava_tool_call` fence language to "Code snippet"/"Фрагмент кода").
+  // Plain ```python / ```js / unmarked ```json examples NEVER execute as tools.
+  const fences = scanFencedCodeBlocks(source);
+  for (const blk of fences) {
+    const bodyTrim = blk.body.trim();
+    if (!bodyTrim) continue;
+    let payload = '';
+    let requireStrictEnvelope = false;
+    if (blk.lang === 'agava_tool_call') {
+      const xmlMatch = /^<agava_tool_call>([\s\S]*)<\/agava_tool_call>$/i.exec(bodyTrim);
+      payload = xmlMatch ? xmlMatch[1].trim() : bodyTrim;
+    } else if (blk.lang === '' || blk.lang === 'json' || blk.lang === 'jsonc') {
+      const xmlMatch = /<agava_tool_call>([\s\S]*?)<\/agava_tool_call>/i.exec(bodyTrim);
+      const markerMatch = /^agava_tool_call\s*\r?\n([\s\S]+)$/i.exec(bodyTrim);
+      if (xmlMatch) {
+        payload = xmlMatch[1].trim();
+      } else if (markerMatch) {
+        payload = markerMatch[1].trim();
+      } else if (blk.lang === '' && allowed && allowed.size > 0 && bodyTrim.startsWith('{') && bodyTrim.endsWith('}')) {
+        payload = bodyTrim;
+        requireStrictEnvelope = true;
+      }
+    }
+    if (!payload) continue;
+    if (requireStrictEnvelope) {
+      let rawObj;
+      try { rawObj = JSON.parse(payload); } catch { continue; }
+      if (!rawObj || typeof rawObj !== 'object' || Array.isArray(rawObj)) continue;
+      const keys = Object.keys(rawObj);
+      if (!keys.includes('name') || !keys.includes('arguments')) continue;
+      if (!keys.every(k => k === 'name' || k === 'arguments' || k === 'agava_tool_call')) continue;
+    }
+    const ok = tryParseToolJson(payload, allowed);
+    if (!ok) continue;
+    matched.push({ start: blk.start, end: blk.end, parsed: ok });
+    consumedRanges.push([blk.start, blk.end]);
+  }
+
+  // Pass 2 (Backward compatibility): bare <agava_tool_call>...</agava_tool_call> outside code fences/inline code.
+  const masked = maskMarkdownCode(source);
   let cursor = 0;
   while (cursor < masked.length) {
     const start = masked.indexOf(TOOL_OPEN, cursor);
@@ -260,57 +377,64 @@ function parseAgavaToolCalls(rawText, allowedToolNames = null) {
     const end = masked.indexOf(TOOL_CLOSE, bodyStart);
     if (end === -1) break;
     const rawJson = source.slice(bodyStart, end).trim();
-    cursor = end + TOOL_CLOSE.length;
+    const fullEnd = end + TOOL_CLOSE.length;
+    cursor = fullEnd;
 
-    let parsed;
-    try {
-      parsed = JSON.parse(rawJson);
-    } catch {
-      continue;
-    }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
-    const name = typeof parsed.name === 'string' ? parsed.name.trim() : '';
-    if (!name || (allowed && !allowed.has(name))) continue;
-    let argsObj = parsed.arguments !== undefined ? parsed.arguments : {};
-    if (typeof argsObj === 'string') {
-      try { argsObj = JSON.parse(argsObj); } catch { continue; }
-    }
-    if (!argsObj || typeof argsObj !== 'object' || Array.isArray(argsObj)) continue;
+    if (consumedRanges.some(([s, e]) => start < e && fullEnd > s)) continue;
+    const ok = tryParseToolJson(rawJson, allowed);
+    if (!ok) continue;
+    matched.push({ start, end: fullEnd, parsed: ok });
+    consumedRanges.push([start, fullEnd]);
+  }
 
+  if (!matched.length) return { visibleText: source, toolCalls: [] };
+  matched.sort((a, b) => a.start - b.start);
+
+  const toolCalls = [];
+  let visible = '';
+  let last = 0;
+  for (const m of matched) {
+    if (m.start < last) continue;
     toolCalls.push({
       id: `call_gweb_${crypto.randomBytes(6).toString('hex')}`,
       type: 'function',
       function: {
-        name,
-        arguments: JSON.stringify(argsObj),
+        name: m.parsed.name,
+        arguments: JSON.stringify(m.parsed.arguments),
       },
     });
-    removeRanges.push([start, end + TOOL_CLOSE.length]);
-  }
-
-  if (!removeRanges.length) return { visibleText: source, toolCalls: [] };
-  let visible = '';
-  let last = 0;
-  for (const [s, e] of removeRanges) {
-    visible += source.slice(last, s);
-    last = e;
+    visible += source.slice(last, m.start);
+    last = m.end;
   }
   visible += source.slice(last);
   visible = visible.replace(/\n{3,}/g, '\n\n').trim();
   return { visibleText: visible, toolCalls };
 }
 
-function createToolCallStreamFilter() {
+function createToolCallStreamFilter(allowedToolNames = null) {
+  const allowed = allowedToolNames ? new Set([...allowedToolNames].map(n => String(n))) : null;
   let buffer = '';
-  let insideTool = false;
-  let inFence = false;
-  let fenceMarker = '';
+  let mode = 'text'; // 'text' | 'xml_tool' | 'tool_fence' | 'maybe_tool_fence' | 'other_fence'
+  let fenceChar = '';
+  let fenceLen = 0;
   let lineStart = true;
+  let maybeFenceOpen = '';
+  let maybeFenceBody = '';
+
+  const isClosingFenceLine = (line) => {
+    const clean = line.replace(/\r?\n$/, '');
+    const re = fenceChar === '`' ? /^ {0,3}`{3,}[ \t]*$/ : /^ {0,3}~{3,}[ \t]*$/;
+    if (!re.test(clean)) return false;
+    const trimmed = clean.replace(/^ {0,3}/, '');
+    let cLen = 0;
+    while (cLen < trimmed.length && trimmed[cLen] === fenceChar) cLen += 1;
+    return cLen >= fenceLen;
+  };
 
   const flushSafe = (final = false) => {
     let out = '';
     while (buffer.length > 0) {
-      if (insideTool) {
+      if (mode === 'xml_tool') {
         const closeIdx = buffer.indexOf(TOOL_CLOSE);
         if (closeIdx === -1) {
           if (final) {
@@ -320,19 +444,141 @@ function createToolCallStreamFilter() {
           break;
         }
         buffer = buffer.slice(closeIdx + TOOL_CLOSE.length);
-        insideTool = false;
+        mode = 'text';
+        lineStart = false;
         continue;
+      }
+
+      if (mode === 'tool_fence') {
+        const nl = buffer.indexOf('\n');
+        if (nl === -1) {
+          if (final && isClosingFenceLine(buffer)) {
+            buffer = '';
+            mode = 'text';
+            lineStart = true;
+          }
+          break;
+        }
+        const line = buffer.slice(0, nl + 1);
+        buffer = buffer.slice(nl + 1);
+        if (isClosingFenceLine(line)) {
+          mode = 'text';
+          fenceChar = '';
+          fenceLen = 0;
+        }
+        lineStart = true;
+        continue;
+      }
+
+      if (mode === 'maybe_tool_fence') {
+        const nl = buffer.indexOf('\n');
+        const chunk = nl === -1 ? buffer : buffer.slice(0, nl + 1);
+        if (nl === -1 && !final) break;
+        buffer = buffer.slice(chunk.length);
+        if (isClosingFenceLine(chunk)) {
+          const bodyTrim = maybeFenceBody.trim();
+          let isToolCall = false;
+          if (bodyTrim.startsWith('{') && bodyTrim.endsWith('}')) {
+            try {
+              const rawObj = JSON.parse(bodyTrim);
+              if (rawObj && typeof rawObj === 'object' && !Array.isArray(rawObj)) {
+                const keys = Object.keys(rawObj);
+                const validKeys = keys.includes('name') && keys.includes('arguments') && keys.every(k => k === 'name' || k === 'arguments' || k === 'agava_tool_call');
+                if (validKeys && tryParseToolJson(bodyTrim, allowed)) isToolCall = true;
+              }
+            } catch { /* not a tool call */ }
+          }
+          if (!isToolCall) out += maybeFenceOpen + maybeFenceBody + chunk;
+          maybeFenceOpen = '';
+          maybeFenceBody = '';
+          mode = 'text';
+          fenceChar = '';
+          fenceLen = 0;
+          lineStart = chunk.endsWith('\n');
+          continue;
+        }
+        maybeFenceBody += chunk;
+        lineStart = chunk.endsWith('\n');
+        if (final) {
+          out += maybeFenceOpen + maybeFenceBody;
+          maybeFenceOpen = '';
+          maybeFenceBody = '';
+          mode = 'text';
+        }
+        continue;
+      }
+
+      if (mode === 'other_fence') {
+        const nl = buffer.indexOf('\n');
+        const chunk = nl === -1 ? buffer : buffer.slice(0, nl + 1);
+        if (nl === -1 && !final) break;
+        out += chunk;
+        buffer = buffer.slice(chunk.length);
+        if (isClosingFenceLine(chunk)) {
+          mode = 'text';
+          fenceChar = '';
+          fenceLen = 0;
+        }
+        lineStart = chunk.endsWith('\n');
+        continue;
+      }
+
+      // mode === 'text'
+      if (lineStart) {
+        const fenceStartMatch = /^( {0,3})(`{3,}|~{3,})/.exec(buffer);
+        if (fenceStartMatch) {
+          const nl = buffer.indexOf('\n');
+          if (nl === -1 && !final) break; // wait for complete opening fence info line
+          const openLine = nl === -1 ? buffer : buffer.slice(0, nl + 1);
+          const ch = fenceStartMatch[2][0];
+          const len = fenceStartMatch[2].length;
+          const info = openLine.slice(fenceStartMatch[0].length).replace(/\r?\n$/, '').trim();
+          const lang = info.split(/\s+/)[0].toLowerCase();
+          fenceChar = ch;
+          fenceLen = len;
+          if (lang === 'agava_tool_call') {
+            mode = 'tool_fence';
+            buffer = buffer.slice(openLine.length);
+            lineStart = openLine.endsWith('\n');
+            continue;
+          }
+          if (lang === '' && allowed && allowed.size > 0) {
+            mode = 'maybe_tool_fence';
+            maybeFenceOpen = openLine;
+            maybeFenceBody = '';
+            buffer = buffer.slice(openLine.length);
+            lineStart = openLine.endsWith('\n');
+            continue;
+          }
+          mode = 'other_fence';
+          out += openLine;
+          buffer = buffer.slice(openLine.length);
+          lineStart = openLine.endsWith('\n');
+          continue;
+        }
+        if (!final && /^( {0,3})(`{1,2}|~{1,2})$/.test(buffer)) {
+          break; // hold possible start of fenced code block
+        }
       }
 
       const openIdx = buffer.indexOf(TOOL_OPEN);
-      if (openIdx !== -1 && !inFence) {
+      const nlIdx = buffer.indexOf('\n');
+      if (openIdx !== -1 && (nlIdx === -1 || openIdx < nlIdx)) {
         out += buffer.slice(0, openIdx);
         buffer = buffer.slice(openIdx + TOOL_OPEN.length);
-        insideTool = true;
+        mode = 'xml_tool';
+        lineStart = false;
         continue;
       }
 
-      if (!final && !inFence) {
+      if (nlIdx !== -1) {
+        out += buffer.slice(0, nlIdx + 1);
+        buffer = buffer.slice(nlIdx + 1);
+        lineStart = true;
+        continue;
+      }
+
+      if (!final) {
         let hold = 0;
         const maxHold = Math.min(buffer.length, TOOL_OPEN.length - 1);
         for (let k = maxHold; k >= 1; k -= 1) {
@@ -342,39 +588,17 @@ function createToolCallStreamFilter() {
           }
         }
         const safe = buffer.slice(0, buffer.length - hold);
-        for (let i = 0; i < safe.length; i += 1) {
-          const ch = safe[i];
-          if (lineStart && (ch === '`' || ch === '~')) {
-            const rest = safe.slice(i);
-            const m = /^(`{3,}|~{3,})/.exec(rest);
-            if (m) {
-              inFence = true;
-              fenceMarker = m[1][0];
-            }
-          }
-          lineStart = ch === '\n';
+        if (safe) {
+          out += safe;
+          lineStart = false;
+          buffer = buffer.slice(safe.length);
         }
-        out += safe;
-        buffer = buffer.slice(buffer.length - hold);
         break;
-      }
-
-      if (inFence) {
-        const nl = buffer.indexOf('\n');
-        const chunk = nl === -1 ? buffer : buffer.slice(0, nl + 1);
-        if (lineStart && new RegExp(`^\\s{0,3}${fenceMarker}{3,}`).test(chunk)) {
-          inFence = false;
-          fenceMarker = '';
-        }
-        out += chunk;
-        lineStart = chunk.endsWith('\n');
-        buffer = buffer.slice(chunk.length);
-        if (nl === -1) break;
-        continue;
       }
 
       out += buffer;
       buffer = '';
+      lineStart = false;
     }
     return out;
   };
@@ -430,7 +654,11 @@ function buildToolProtocolHeader(tools) {
   if (!compact.length) return '';
   return [
     '[AGAVA TOOL PROTOCOL]',
-    'Call tools via <agava_tool_call>{"name":"TOOL","arguments":{...}}</agava_tool_call> (no markdown fences). Never simulate tool results. If no tool is needed, answer directly.',
+    'To call a tool, output a fenced code block with language agava_tool_call containing strictly valid JSON for ONE tool call (one block per call, no comments, no XML tags):',
+    '```agava_tool_call',
+    '{"name":"TOOL","arguments":{...}}',
+    '```',
+    'Never simulate tool results. If no tool is needed, answer directly.',
     JSON.stringify(compact),
     '[/AGAVA TOOL PROTOCOL]',
   ].join('\n');
@@ -750,7 +978,7 @@ class GeminiWebBridge {
         promptMode = 'attachment';
       }
 
-      const streamFilter = onTextChunk ? createToolCallStreamFilter() : null;
+      const streamFilter = onTextChunk ? createToolCallStreamFilter(allowedToolNames) : null;
       const stageLog = (event, data = {}) => {
         try {
           const { defaultLogger } = require('../logger.cjs');
@@ -827,7 +1055,7 @@ class GeminiWebBridge {
         }
         if (streamFilter) {
           const tail = streamFilter.end();
-          if (tail && !/<agava_tool_call>/.test(tail)) onTextChunk(tail);
+          if (tail && !/<agava_tool_call>|(?:`{3,}|~{3,})\s*agava_tool_call/i.test(tail)) onTextChunk(tail);
         }
         const rawText = String(replyRes?.text ?? replyRes?.reply ?? '');
         this._lastReplyChars = rawText.length;

@@ -76,7 +76,7 @@ test('model-menu-runtime has RU/EN i18n, fixed flyout height, native row layout,
   assert.equal(rt.includes("Применится в новом чате"), false);
   assert.ok(rt.includes("matchCm && matchCm.cm ? Number(matchCm.cm.contextWindow)"));
   assert.ok(rt.includes("sticky: 'always'"));
-  assert.ok(rt.includes("min(440px"));
+  assert.ok(rt.includes("Math.min(440,"));
 });
 
 test('embedded model popover isolates click, focusout, and typing events from parent Antigravity menu', () => {
