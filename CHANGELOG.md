@@ -6,6 +6,25 @@
 
 ## English
 
+## [3.2.0] — 2026-12-28
+
+### Fixed
+- **`Google Web` hangs & retry loops on heavy `Orchestrator` prompts**:
+  - Compacted `buildToolProtocolHeader` into single-line tool signatures (`name(req: type, opt?: type) — short description`) instead of verbose JSON Schemas, cutting typical Orchestrator headers by 3–5× while keeping the `3.1.1` fenced ```` ```agava_tool_call ```` protocol untouched.
+  - Raised default inline prompt threshold from `32,000` to `80,000` chars with 12K-char chunked `Input.insertText` insertion (25ms yield between chunks) so Quill never freezes on large prompts.
+  - Hardened `_uploadFilesCdp` to wait up to 15s until all upload spinners disappear, the file chip is visible, and the Send button is enabled before clicking Send.
+  - Raised `GWEB_RETRY_TTL_MS` in `router.cjs` from `90s` to `420s` (7 min, strictly larger than `300s` timeout / `150s` stall) so repeated failures always trip the non-retryable HTTP `400 FAILED_PRECONDITION` breaker instead of looping infinitely.
+  - Added per-thread in-flight tracking (`_inFlightByThread`) in `GeminiWebBridge` to stop stale generations (`superseded_retry`) when a newer retry arrives for the same `(conversationId, roleKey)`.
+- **`Orchestrator` panel shrinks bottom-up with hard top anchor & zero flicker**:
+  - Replaced unforwarded `alignOffset`/`sticky` props with a virtual `anchor` object passed to native `RM`, locking `top` once on open (or window resize) using the taller tab height and setting `bottom: 'auto'`, so `Orchestrator` / `Executor` tab switches keep both `panel.top` and `tabs.top` completely stationary (`delta === 0px`).
+  - Replaced layout-thrashing `height: 'auto'; overflowY: 'visible'` toggling with direct child height summation and per-tab height caching in `useLayoutEffect`, sizing `agava-role-scroll-list` strictly to the **active tab's** height (`overflowY: 'hidden'`, `scrollTop = 0` when fitting; `overflowY: 'auto'` on genuine overflow) with zero flicker.
+- **Unified right-aligned reasoning/effort column in main `Model` menu**: Injected a scoped CSS rule (`order: 99; margin-left: auto`) for stock rows and aligned `AgavaCustomModelMenuItem` (`flex: 0 1 auto` name + `margin-left: auto` effort) so Stock, `Custom API`, and `Google Web` rows all display `Low` / `Medium` / `High` / `Extra High` in one crisp right-aligned column right before `>`.
+- **`Google Web` auto-start & auto-hide on Antigravity startup**: Added `autoStart` (default `false`) and `autoHide` (default `true`) to `geminiWeb` config, `/__agava_hub__/state`, and two instant-save RU/EN toggles inside the `Google Web` card. Non-blocking `maybeAutoStart()` runs 1.8s after embedded router startup (skipped in tests, standalone launcher, missing browser, or `PAUSED_SAFETY`), attaches to an existing CDP port without spawning duplicates, hides via `SW_HIDE` retry loop without stealing focus, respects manual `Show browser`, and never triggers `getUsage()` or `discoverModels()`.
+- **Localized `Google Web` metrics in `Usage` (`Weekly limit` → `5h limit`, EN/RU)**:
+  - Renamed `Current usage` → `5h limit` (`Лимит 5ч`) and ordered `Weekly limit` (`Недельный лимит`) first, matching native `Gemini Models`.
+  - Added `parseUsageResetTime(rawText, refNowMs)` (RU & EN time-only, date+time with all 12 months + year rollover, and relative durations) and dynamic client-side countdown (`Resets in Xd Yh` / `Сброс через Xд Yч`, `Reset due — click ↻` / `Лимит сброшен — нажмите ↻`, `Resets at HH:MM` fallback) so raw website strings in another language never leak into the UI.
+- Added `'3.1.1'` to `LEGACY_VERSIONS` in `patcher.cjs` for clean `3.1.1` → `3.2.0` `Safe Re-patch` upgrades.
+
 ## [3.1.1] — 2026-12-28
 
 ### Fixed
@@ -188,6 +207,21 @@
 ---
 
 ## Русский
+
+## [3.2.0] — 2026-12-28
+
+### Исправлено
+- **Зависания и бесконечные повторы `Google Web` на тяжёлых промптах `Orchestrator`**:
+  - `buildToolProtocolHeader` сжат до однострочных сигнатур (`name(req: type, opt?: type) — краткое описание`) вместо развёрнутых JSON Schema — заголовок Оркестратора стал в 3–5 раз компактнее при полном сохранении fenced-протокола ```` ```agava_tool_call ```` из `3.1.1`.
+  - Порог inline-вставки поднят с `32 000` до `80 000` символов, вставка длинных текстов идёт чанками по `12 000` символов с паузой 25 мс, чтобы Quill не подвисал.
+  - `_uploadFilesCdp` теперь ждёт до 15 с, пока исчезнут все спиннеры загрузки, появится чип файла и кнопка Send станет активной перед кликом.
+  - `GWEB_RETRY_TTL_MS` в `router.cjs` поднят с `90 с` до `420 с` (7 мин, больше `300 с` таймаута и `150 с` watchdog), чтобы повторный сбой гарантированно гасился кодом HTTP `400 FAILED_PRECONDITION`.
+  - Добавлено отслеживание активного запроса на тред (`_inFlightByThread`) в `GeminiWebBridge`: новый ретрай для того же `(conversationId, roleKey)` останавливает предыдущую генерацию (`superseded_retry`).
+- **Сужение панели `Orchestrator` снизу вверх (верхние табы неподвижны)**: высота `agava-role-scroll-list` теперь подбирается строго по реальной высоте **активной вкладки** (`overflowY: 'hidden'` и `scrollTop = 0`, когда всё помещается) — без пустой чёрной дыры под короткой вкладкой. Верхний край (`alignOffset` / `top`) фиксируется при открытии (и сбрасывается только при `resize`) с учётом более высокой вкладки.
+- **Локализация метрик `Google Web` в `Usage` (`Недельный лимит` → `Лимит 5ч`, EN/RU)**:
+  - `Current usage` заменён на `5h limit` (`Лимит 5ч`), порядок строго как у `Gemini Models`: сначала `Weekly limit` (`Недельный лимит`), ниже `5h limit` (`Лимит 5ч`).
+  - Добавлен `parseUsageResetTime` (все RU и EN форматы времени, даты с переходом года и относительные интервалы) и динамический отсчёт `Resets in ...` / `Сброс через ...` (`Reset due — click ↻` / `Лимит сброшен — нажмите ↻`) — сырые строки сайта на чужом языке больше не попадают в UI.
+- Добавлена версия `'3.1.1'` в `LEGACY_VERSIONS` (`patcher.cjs`) для чистого обновления `3.1.1` → `3.2.0` через `Safe Re-patch`.
 
 ## [3.1.1] — 2026-12-28
 

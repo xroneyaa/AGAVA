@@ -1323,6 +1323,13 @@ function buildHubStatePayload(models, catalogSlots, orch, patchStatus, language 
         showGeminiWebUsage: gs.showGeminiWebUsage !== false,
         showProviderInModelNames: gs.showProviderInModelNames === true,
         geminiWebEnabled: gwCfg.enabled === true,
+        geminiWebAutoStart: gwCfg.autoStart === true,
+        geminiWebAutoHide: gwCfg.autoHide !== false,
+        geminiWeb: {
+          enabled: gwCfg.enabled === true,
+          autoStart: gwCfg.autoStart === true,
+          autoHide: gwCfg.autoHide !== false,
+        },
         geminiWebUsage: gwUsage,
         geminiWebSafetyBreaker: gwSafety,
         uiSettings: {
@@ -1405,7 +1412,7 @@ try {
   });
 }
 
-const GWEB_RETRY_TTL_MS = 90000;
+const GWEB_RETRY_TTL_MS = 420000;
 const GWEB_RETRY_MAX_ENTRIES = 64;
 const geminiWebRecentFailures = new Map();
 
@@ -2792,6 +2799,19 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
   if (initialSweepTimer.unref) initialSweepTimer.unref();
   const reconcileTimer = setInterval(runDiskReconcile, 5 * 60 * 1000);
   if (reconcileTimer.unref) reconcileTimer.unref();
+  let gwebAutoStartTimer = null;
+  const gwebAutoStartBlocked = environment.NODE_ENV === 'test' || environment.AGAVA_DISABLE_GWEB_AUTOSTART === '1' || Boolean(environment.NODE_TEST_CONTEXT);
+  if (!gwebAutoStartBlocked) {
+    gwebAutoStartTimer = setTimeout(() => {
+      try {
+        const bridge = getGeminiWebBridge();
+        if (bridge && typeof bridge.maybeAutoStart === 'function') {
+          bridge.maybeAutoStart({ env: environment }).catch(() => {});
+        }
+      } catch { /* Auto-start must never break router startup. */ }
+    }, 1800);
+    if (gwebAutoStartTimer.unref) gwebAutoStartTimer.unref();
+  }
   return {
     cloudUrl: `${base}/cloud`, genaiUrl: `${base}/genai`,
     aicodeUrl: `${base}/aicode`, baicodeUrl: `${base}/baicode`,
@@ -2815,6 +2835,7 @@ async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOU
     close: () => new Promise(resolve => {
       clearTimeout(initialSweepTimer);
       clearInterval(reconcileTimer);
+      if (gwebAutoStartTimer) { clearTimeout(gwebAutoStartTimer); gwebAutoStartTimer = null; }
       const closingStore = getChatStatsStore();
       try { closingStore?.flushAll(); } catch { /* ignore */ }
       const closingGweb = geminiWebBridgeInstance;

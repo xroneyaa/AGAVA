@@ -14,6 +14,8 @@ const {
   isNonModelMenuItem,
   isGeminiSpecificChatUrl,
   buildAttachmentComposerPrompt,
+  DEFAULT_MAX_INLINE_CHARS,
+  parseUsageResetTime,
 } = require('./browser.cjs');
 const { GeminiWebSafetyManager, detectSafetySignal } = require('./safety.cjs');
 
@@ -24,21 +26,48 @@ const MODELS_CACHE_FILENAME = 'gemini-web-models.json';
 const USAGE_CACHE_FILENAME = 'gemini-web-usage.json';
 const MANUAL_USAGE_COOLDOWN_MS = 15000;
 
-function normalizeUsageWindows(usage) {
+function normalizeUsageWindowKind(raw) {
+  const id = String(raw?.id || '').toLowerCase().trim();
+  const lbl = String(raw?.label || '').toLowerCase().trim();
+  if (id === 'weekly' || /weekly|недельн/.test(lbl)) return 'weekly';
+  if (id === '5h' || id === 'current' || /5[- ]?h|current|текущ/.test(lbl)) return '5h';
+  return id || 'window';
+}
+
+function normalizeUsageWindows(usage, referenceNowMs = 0) {
   if (!usage || typeof usage !== 'object') return [];
+  const refMs = Number(referenceNowMs || usage.checkedAt || usage.fetchedAt) || Date.now();
   const rawList = Array.isArray(usage.windows) && usage.windows.length
     ? usage.windows
     : [
-        ...(usage.current && (usage.current.found || Number.isFinite(Number(usage.current.leftPct))) ? [{ id: 'current', label: 'Current usage', ...usage.current }] : []),
-        ...(usage.weekly && (usage.weekly.found || Number.isFinite(Number(usage.weekly.leftPct))) ? [{ id: 'weekly', label: 'Weekly limit', ...usage.weekly }] : []),
+        ...(usage.weekly && (usage.weekly.found || Number.isFinite(Number(usage.weekly.leftPct))) ? [{ id: 'weekly', kind: 'weekly', label: 'Weekly limit', ...usage.weekly }] : []),
+        ...(usage.current && (usage.current.found || Number.isFinite(Number(usage.current.leftPct))) ? [{ id: '5h', kind: '5h', label: '5h limit', ...usage.current }] : []),
       ];
-  return rawList.filter(w => w && Number.isFinite(Number(w.leftPct))).map(w => ({
-    id: String(w.id || 'window').slice(0, 32),
-    label: String(w.label || w.id || 'Limit').slice(0, 64),
-    usedPct: Math.max(0, Math.min(100, Number.isFinite(Number(w.usedPct)) ? Number(w.usedPct) : (100 - Number(w.leftPct)))),
-    leftPct: Math.max(0, Math.min(100, Number(w.leftPct))),
-    resetText: String(w.resetText || '').slice(0, 120),
-  }));
+  const mapped = rawList.filter(w => w && Number.isFinite(Number(w.leftPct))).map(w => {
+    const kind = normalizeUsageWindowKind(w);
+    const label = kind === 'weekly' ? 'Weekly limit' : (kind === '5h' ? '5h limit' : String(w.label || w.id || 'Limit').slice(0, 64));
+    const resetText = String(w.resetText || '').slice(0, 120);
+    let resetAt = Number.isFinite(Number(w.resetAt)) && Number(w.resetAt) > 0 ? Number(w.resetAt) : null;
+    let fallbackHHMM = typeof w.fallbackHHMM === 'string' && /^\d{2}:\d{2}$/.test(w.fallbackHHMM) ? w.fallbackHHMM : '';
+    if (!resetAt && resetText) {
+      const parsed = parseUsageResetTime(resetText, refMs);
+      resetAt = parsed.resetAt;
+      if (!fallbackHHMM && parsed.fallbackHHMM) fallbackHHMM = parsed.fallbackHHMM;
+    }
+    return {
+      id: kind,
+      kind,
+      label,
+      usedPct: Math.max(0, Math.min(100, Number.isFinite(Number(w.usedPct)) ? Number(w.usedPct) : (100 - Number(w.leftPct)))),
+      leftPct: Math.max(0, Math.min(100, Number(w.leftPct))),
+      resetAt,
+      fallbackHHMM,
+      resetText,
+    };
+  });
+  const rank = k => (k === 'weekly' ? 0 : (k === '5h' ? 1 : 2));
+  mapped.sort((a, b) => rank(a.kind) - rank(b.kind));
+  return mapped;
 }
 
 function readGeminiWebUsageCache(dataDir, { fsImpl = fs } = {}) {
@@ -614,44 +643,48 @@ function createToolCallStreamFilter(allowedToolNames = null) {
   };
 }
 
-function compactToolSchema(schema, depth = 0) {
-  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return schema;
-  const out = {};
-  if (schema.type) out.type = schema.type;
-  if (Array.isArray(schema.enum) && schema.enum.length <= 30) out.enum = schema.enum;
-  if (Array.isArray(schema.required) && schema.required.length) out.required = schema.required;
-  if (schema.properties && typeof schema.properties === 'object') {
-    out.properties = {};
-    for (const [k, v] of Object.entries(schema.properties)) {
-      out.properties[k] = compactToolSchema(v, depth + 1);
+function formatCompactType(schema, depth = 0) {
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return 'any';
+  if (Array.isArray(schema.enum) && schema.enum.length > 0 && schema.enum.length <= 10) {
+    return schema.enum.map(v => JSON.stringify(v)).join('|');
+  }
+  const t = String(schema.type || '');
+  if (t === 'array') {
+    const it = schema.items ? formatCompactType(schema.items, depth + 1) : 'any';
+    return `${it}[]`;
+  }
+  if (t === 'object') {
+    if (depth < 1 && schema.properties && typeof schema.properties === 'object') {
+      const req = new Set(Array.isArray(schema.required) ? schema.required : []);
+      const fields = Object.entries(schema.properties).slice(0, 8).map(([k, v]) => `${k}${req.has(k) ? '' : '?'}: ${formatCompactType(v, depth + 1)}`);
+      return fields.length ? `{${fields.join(', ')}}` : 'object';
     }
+    return 'object';
   }
-  if (schema.items) out.items = compactToolSchema(schema.items, depth + 1);
-  for (const comb of ['anyOf', 'oneOf', 'allOf']) {
-    if (Array.isArray(schema[comb]) && schema[comb].length) {
-      out[comb] = schema[comb].slice(0, 8).map(s => compactToolSchema(s, depth + 1));
-    }
+  if (t) return t;
+  if (Array.isArray(schema.anyOf) && schema.anyOf.length) {
+    return schema.anyOf.slice(0, 4).map(s => formatCompactType(s, depth + 1)).join('|');
   }
-  // Keep only shallow field descriptions (top 2 levels, short), drop deep verbose descriptions.
-  if (schema.description && depth <= 1) {
-    out.description = String(schema.description).replace(/\s+/g, ' ').slice(0, depth === 0 ? 120 : 60);
+  if (Array.isArray(schema.oneOf) && schema.oneOf.length) {
+    return schema.oneOf.slice(0, 4).map(s => formatCompactType(s, depth + 1)).join('|');
   }
-  if (!out.type && !out.properties && !out.enum && !out.anyOf && !out.oneOf) return {};
-  return out;
+  return 'any';
 }
 
 function buildToolProtocolHeader(tools) {
   if (!Array.isArray(tools) || !tools.length) return '';
-  const compact = tools.map(t => {
+  const lines = [];
+  for (const t of tools) {
     const fn = t?.function || t;
-    if (!fn || !fn.name) return null;
-    return {
-      name: fn.name,
-      description: String(fn.description || '').replace(/\s+/g, ' ').slice(0, 96),
-      parameters: compactToolSchema(fn.parameters || { type: 'object', properties: {} }),
-    };
-  }).filter(Boolean);
-  if (!compact.length) return '';
+    if (!fn || !fn.name) continue;
+    const params = fn.parameters || {};
+    const props = params.properties && typeof params.properties === 'object' ? Object.entries(params.properties) : [];
+    const req = new Set(Array.isArray(params.required) ? params.required : []);
+    const sigArgs = props.map(([k, v]) => `${k}${req.has(k) ? '' : '?'}: ${formatCompactType(v, 1)}`).join(', ');
+    const desc = String(fn.description || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    lines.push(`${fn.name}(${sigArgs})${desc ? ` — ${desc}` : ''}`);
+  }
+  if (!lines.length) return '';
   return [
     '[AGAVA TOOL PROTOCOL]',
     'To call a tool, output a fenced code block with language agava_tool_call containing strictly valid JSON for ONE tool call (one block per call, no comments, no XML tags):',
@@ -659,7 +692,8 @@ function buildToolProtocolHeader(tools) {
     '{"name":"TOOL","arguments":{...}}',
     '```',
     'Never simulate tool results. If no tool is needed, answer directly.',
-    JSON.stringify(compact),
+    'Tools:',
+    ...lines,
     '[/AGAVA TOOL PROTOCOL]',
   ].join('\n');
 }
@@ -743,11 +777,14 @@ class GeminiWebBridge {
     this._lastReplyChars = 0;
     this._chats = this._loadChats();
     this._queue = Promise.resolve();
+    this._inFlightByThread = new Map();
     this._autoSynced = false;
     this._lastCompletedAt = 0;
     this._recentToolTurnTimestamps = [];
     this._errorCooldownUntil = 0;
     this._lastManualUsageAt = 0;
+    this._manuallyShown = false;
+    this._autoStartInFlight = null;
   }
 
   _randBetween(minMs, maxMs) {
@@ -930,8 +967,22 @@ class GeminiWebBridge {
     // Enforce persistent circuit breaker and sliding-window rate caps BEFORE any browser work.
     this.safety.checkBeforeSend(safetyCfg);
 
+    const threadKey = this._threadKey(conversationId, roleKey);
+    const prevInFlight = this._inFlightByThread.get(threadKey);
+    if (prevInFlight && !prevInFlight.done) {
+      prevInFlight.superseded = true;
+      try { if (this.browser && typeof this.browser.stop === 'function') void this.browser.stop('superseded_retry').catch(() => {}); } catch { /* ignore */ }
+    }
+    const flightToken = { done: false, superseded: false };
+    this._inFlightByThread.set(threadKey, flightToken);
+
     const safeMode = cfg.safeMode !== false;
     return this._enqueue(async () => {
+      if (flightToken.superseded) {
+        const err = new Error('Request superseded by a newer retry.');
+        err.name = 'AbortError';
+        throw err;
+      }
       if (this.safety && typeof this.safety.waitPreSendSchedule === 'function') {
         await this.safety.waitPreSendSchedule(safetyCfg, {
           signal,
@@ -964,7 +1015,7 @@ class GeminiWebBridge {
         ? Number(options.promptAttachmentThresholdChars)
         : (Number.isFinite(Number(cfg.promptAttachmentThresholdChars)) && Number(cfg.promptAttachmentThresholdChars) > 0
           ? Number(cfg.promptAttachmentThresholdChars)
-          : 32000);
+          : DEFAULT_MAX_INLINE_CHARS);
       let prompt = fullPrompt;
       let attachmentFiles = createdFiles;
       let promptMode = 'inline';
@@ -1103,6 +1154,8 @@ class GeminiWebBridge {
           webUrl,
         };
       } finally {
+        flightToken.done = true;
+        if (this._inFlightByThread.get(threadKey) === flightToken) this._inFlightByThread.delete(threadKey);
         for (const f of createdFiles) {
           try { if (fs.existsSync(f)) fs.unlinkSync(f); } catch { /* ignore */ }
         }
@@ -1205,14 +1258,73 @@ class GeminiWebBridge {
   }
 
   async showBrowser() {
+    this._manuallyShown = true;
     this.syncBrowserConfig();
     return this.browser.launch({ visible: true });
   }
 
   async hideBrowser() {
+    this._manuallyShown = false;
     this.syncBrowserConfig();
     await this.browser.setWindowVisible(false);
     return this.status();
+  }
+
+  async maybeAutoStart({ env = process.env } = {}) {
+    if (this._autoStartInFlight) return this._autoStartInFlight;
+    const run = async () => {
+      const e = env || {};
+      if (e.NODE_ENV === 'test' || e.AGAVA_DISABLE_GWEB_AUTOSTART === '1' || Boolean(e.NODE_TEST_CONTEXT)) {
+        return { skipped: true, reason: 'test_env' };
+      }
+      const cfg = this.getConfig() || {};
+      if (cfg.enabled !== true || cfg.autoStart !== true) {
+        return { skipped: true, reason: 'disabled' };
+      }
+      this.syncBrowserConfig();
+      const fsImpl = this.browser.fsImpl || fs;
+      let binPath = '';
+      try { binPath = this.browser.resolveBrowserBinary(); } catch { binPath = ''; }
+      if (!binPath || !fsImpl.existsSync(binPath)) {
+        return { skipped: true, reason: 'no_browser' };
+      }
+      const safety = this.getSafetyStatus();
+      if (safety && safety.breaker && safety.breaker.state === 'PAUSED_SAFETY') {
+        try {
+          const { defaultLogger } = require('../logger.cjs');
+          defaultLogger().info('gweb_autostart_skipped_safety', { module: 'gemini-web', reason: safety.breaker.reason || 'PAUSED_SAFETY' });
+        } catch { /* ignore */ }
+        return { skipped: true, reason: 'paused_safety' };
+      }
+      const autoHide = cfg.autoHide !== false;
+      const shouldCancelHide = () => this._manuallyShown === true;
+      const alreadyAlive = await this.browser.cdpAlive().catch(() => false);
+      if (alreadyAlive) {
+        await this.browser.ensureGeminiPage().catch(() => {});
+        if (autoHide && !this._manuallyShown) {
+          if (typeof this.browser.hideWindowWithRetry === 'function') {
+            await this.browser.hideWindowWithRetry({ shouldAbort: shouldCancelHide }).catch(() => {});
+          } else {
+            await this.browser.setWindowVisible(false).catch(() => {});
+          }
+        }
+      } else {
+        await this.browser.launch({
+          visible: !autoHide || this._manuallyShown,
+          shouldCancelHide,
+        });
+      }
+      const st = await this.browser.status().catch(() => ({ running: false }));
+      if (st && st.isLogin) {
+        try {
+          const { defaultLogger } = require('../logger.cjs');
+          defaultLogger().info('gweb_autostart_login_required', { module: 'gemini-web' });
+        } catch { /* ignore */ }
+      }
+      return { skipped: false, attached: alreadyAlive, status: st };
+    };
+    this._autoStartInFlight = run().finally(() => { this._autoStartInFlight = null; });
+    return this._autoStartInFlight;
   }
 
   async stopGeneration() {
@@ -1230,6 +1342,8 @@ module.exports = {
   MODELS_CACHE_FILENAME,
   USAGE_CACHE_FILENAME,
   MANUAL_USAGE_COOLDOWN_MS,
+  parseUsageResetTime,
+  normalizeUsageWindows,
   readGeminiWebModelsCache,
   readGeminiWebUsageCache,
   saveGeminiWebUsageCache,

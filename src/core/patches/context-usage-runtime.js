@@ -906,12 +906,95 @@
 
   function localizeWebWindowLabel(w) {
     if (!w) return '';
-    var id = String(w.id || '').toLowerCase();
+    var id = String(w.kind || w.id || '').toLowerCase();
     var lbl = String(w.label || '').trim();
     if (id === 'weekly' || /weekly|недельн/i.test(lbl)) return tr('Weekly limit', 'Недельный лимит');
-    if (id === '5h' || /5[- ]?h/i.test(lbl)) return tr('5h limit', '5-часовой лимит');
-    if (id === 'current' || /current|текущ/i.test(lbl)) return tr('Current usage', 'Текущее использование');
-    return lbl || id;
+    if (id === '5h' || id === 'current' || /5[- ]?h|current|текущ/i.test(lbl)) return tr('5h limit', 'Лимит 5ч');
+    return tr('Limit', 'Лимит');
+  }
+
+  function parseUsageResetTimeClient(rawText, refNowMs) {
+    var text = String(rawText || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!text) return { resetAt: null, fallbackHHMM: '' };
+    var refMs = Number(refNowMs) > 0 ? Number(refNowMs) : Date.now();
+    var ref = new Date(refMs);
+    var relD = /(\d+)\s*(?:d(?:ays?)?|д(?:н(?:ей|я|\.)?|ней)?)(?=\s|$|[.,])/i.exec(text);
+    var relH = /(\d+)\s*(?:h(?:ours?|rs?)?|ч(?:ас(?:а|ов)?|\.)?)(?=\s|$|[.,])/i.exec(text);
+    var relM = /(\d+)\s*(?:m(?:in(?:utes?|s)?)?|мин(?:ут[ыа]?|\.)?)(?=\s|$|[.,])/i.exec(text);
+    if ((/(?:\bin\b|через)/i.test(text)) && (relD || relH || relM)) {
+      var delta = (((relD ? Number(relD[1]) : 0) * 24 + (relH ? Number(relH[1]) : 0)) * 60 + (relM ? Number(relM[1]) : 0)) * 60000;
+      if (delta > 0) return { resetAt: refMs + delta, fallbackHHMM: '' };
+    }
+    var months = {
+      янв: 0, фев: 1, мар: 2, апр: 3, май: 4, мая: 4, маю: 4, мае: 4, июн: 5, июл: 6, авг: 7, сен: 8, окт: 9, ноя: 10, дек: 11,
+      jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, sept: 8, oct: 9, nov: 10, dec: 11,
+    };
+    var findM = function (s) {
+      var c = String(s || '').toLowerCase().replace(/\.$/, '').trim();
+      for (var k in months) { if (Object.prototype.hasOwnProperty.call(months, k) && (c === k || c.indexOf(k) === 0)) return months[k]; }
+      return -1;
+    };
+    var parseClock = function (hh, mm, ap) {
+      var h = Number(hh); var m = Number(mm);
+      if (!isFinite(h) || !isFinite(m) || m < 0 || m > 59) return null;
+      var a = String(ap || '').toLowerCase().replace(/\./g, '').trim();
+      if (a === 'pm' && h < 12) h += 12; else if (a === 'am' && h === 12) h = 0;
+      if (h < 0 || h > 23) return null;
+      return { h: h, m: m, fmt: (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m };
+    };
+    var ruDt = /(\d{1,2})\s+([а-яё]+\.?)(?:\s+(\d{4}))?\s+(?:в\s+)?(\d{1,2}):(\d{2})(?:\s*(am|pm))?/i.exec(text);
+    if (ruDt) {
+      var rm = findM(ruDt[2]); var rCl = parseClock(ruDt[4], ruDt[5], ruDt[6]);
+      if (rm >= 0 && rCl) {
+        var rDt = new Date(ruDt[3] ? Number(ruDt[3]) : ref.getFullYear(), rm, Number(ruDt[1]), rCl.h, rCl.m, 0, 0);
+        if (!ruDt[3] && rDt.getTime() < refMs - 12 * 3600000) rDt = new Date(ref.getFullYear() + 1, rm, Number(ruDt[1]), rCl.h, rCl.m, 0, 0);
+        return { resetAt: rDt.getTime(), fallbackHHMM: rCl.fmt };
+      }
+    }
+    var enDt = /([a-z]{3,9}\.?)\s+(\d{1,2})(?:,?\s+(\d{4}))?(?:,|\s+at)?\s+(\d{1,2}):(\d{2})\s*(am|pm)?/i.exec(text);
+    if (enDt) {
+      var em = findM(enDt[1]); var eCl = parseClock(enDt[4], enDt[5], enDt[6]);
+      if (em >= 0 && eCl) {
+        var eDt = new Date(enDt[3] ? Number(enDt[3]) : ref.getFullYear(), em, Number(enDt[2]), eCl.h, eCl.m, 0, 0);
+        if (!enDt[3] && eDt.getTime() < refMs - 12 * 3600000) eDt = new Date(ref.getFullYear() + 1, em, Number(enDt[2]), eCl.h, eCl.m, 0, 0);
+        return { resetAt: eDt.getTime(), fallbackHHMM: eCl.fmt };
+      }
+    }
+    var tm = /(\d{1,2}):(\d{2})\s*(am|pm)?/i.exec(text);
+    if (tm) {
+      var tCl = parseClock(tm[1], tm[2], tm[3]);
+      if (tCl) {
+        var tDt = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate(), tCl.h, tCl.m, 0, 0);
+        if (tDt.getTime() <= refMs) tDt.setDate(tDt.getDate() + 1);
+        return { resetAt: tDt.getTime(), fallbackHHMM: tCl.fmt };
+      }
+    }
+    return { resetAt: null, fallbackHHMM: '' };
+  }
+
+  function formatLocalizedResetSubtext(w, checkedAt, nowMs) {
+    if (!w) return '';
+    var now = Number(nowMs) > 0 ? Number(nowMs) : Date.now();
+    var resetAt = Number(w.resetAt) > 0 ? Number(w.resetAt) : null;
+    var fallbackHHMM = (typeof w.fallbackHHMM === 'string' && /^\d{2}:\d{2}$/.test(w.fallbackHHMM)) ? w.fallbackHHMM : '';
+    if (!resetAt && w.resetText) {
+      var parsed = parseUsageResetTimeClient(w.resetText, Number(checkedAt) > 0 ? Number(checkedAt) : now);
+      resetAt = parsed.resetAt;
+      if (!fallbackHHMM) fallbackHHMM = parsed.fallbackHHMM;
+    }
+    if (resetAt !== null && isFinite(resetAt)) {
+      var diffMs = resetAt - now;
+      if (diffMs <= 0) return tr('Reset due — click ↻', 'Лимит сброшен — нажмите ↻');
+      var totalMins = Math.max(1, Math.ceil(diffMs / 60000));
+      var days = Math.floor(totalMins / 1440);
+      var hrs = Math.floor((totalMins % 1440) / 60);
+      var mins = totalMins % 60;
+      if (days > 0) return tr('Resets in ' + days + 'd ' + hrs + 'h', 'Сброс через ' + days + 'д ' + hrs + 'ч');
+      if (hrs > 0) return tr('Resets in ' + hrs + 'h ' + mins + 'm', 'Сброс через ' + hrs + 'ч ' + mins + 'м');
+      return tr('Resets in ' + mins + 'm', 'Сброс через ' + mins + 'м');
+    }
+    if (fallbackHHMM) return tr('Resets at ' + fallbackHHMM, 'Сброс в ' + fallbackHHMM);
+    return '';
   }
 
   function QuotaProgressRing(props) {
@@ -974,16 +1057,26 @@
     var usage = localUsage || st.geminiWebUsage || null;
     var breaker = st.geminiWebSafetyBreaker || null;
     var isPaused = Boolean(breaker && breaker.state === 'PAUSED_SAFETY');
-    var windows = (usage && Array.isArray(usage.windows) && usage.windows.length)
+    var rawWindows = (usage && Array.isArray(usage.windows) && usage.windows.length)
       ? usage.windows
       : [
-          usage && usage.current && Number.isFinite(Number(usage.current.leftPct))
-            ? { id: 'current', label: 'Current usage', leftPct: Number(usage.current.leftPct), usedPct: Number(usage.current.usedPct) || (100 - Number(usage.current.leftPct)), resetText: usage.current.resetText || '' }
-            : null,
           usage && usage.weekly && Number.isFinite(Number(usage.weekly.leftPct))
-            ? { id: 'weekly', label: 'Weekly limit', leftPct: Number(usage.weekly.leftPct), usedPct: Number(usage.weekly.usedPct) || (100 - Number(usage.weekly.leftPct)), resetText: usage.weekly.resetText || '' }
+            ? { id: 'weekly', kind: 'weekly', label: 'Weekly limit', leftPct: Number(usage.weekly.leftPct), usedPct: Number(usage.weekly.usedPct) || (100 - Number(usage.weekly.leftPct)), resetAt: usage.weekly.resetAt || null, fallbackHHMM: usage.weekly.fallbackHHMM || '', resetText: usage.weekly.resetText || '' }
+            : null,
+          usage && usage.current && Number.isFinite(Number(usage.current.leftPct))
+            ? { id: '5h', kind: '5h', label: '5h limit', leftPct: Number(usage.current.leftPct), usedPct: Number(usage.current.usedPct) || (100 - Number(usage.current.leftPct)), resetAt: usage.current.resetAt || null, fallbackHHMM: usage.current.fallbackHHMM || '', resetText: usage.current.resetText || '' }
             : null,
         ].filter(Boolean);
+    var windows = rawWindows.slice().sort(function (a, b) {
+      var rank = function (x) {
+        var k = String((x && (x.kind || x.id)) || '').toLowerCase();
+        var l = String((x && x.label) || '').toLowerCase();
+        if (k === 'weekly' || /weekly|недельн/.test(l)) return 0;
+        if (k === '5h' || k === 'current' || /5[- ]?h|current|текущ/.test(l)) return 1;
+        return 2;
+      };
+      return rank(a) - rank(b);
+    });
     var checkedAt = usage && (usage.checkedAt || usage.fetchedAt) ? Number(usage.checkedAt || usage.fetchedAt) : 0;
 
     var onRefreshClick = function (e) {
@@ -1083,16 +1176,18 @@
         var w = windows[wi];
         var leftPct = Math.round(Math.max(0, Math.min(100, Number(w.leftPct) || 0)));
         var isLow = leftPct <= 20;
-        var leftLabel = tr(leftPct + '% left', leftPct + '% осталось');
+        var leftLabel = tr(leftPct + '% left', 'осталось ' + leftPct + '%');
+        var resetSubtext = formatLocalizedResetSubtext(w, checkedAt);
         bodyNodes.push(ReactLib.createElement('div', {
           key: 'gw-win-' + (w.id || wi),
           'data-testid': 'agava-gweb-usage-row',
+          'data-window-kind': String(w.kind || w.id || ''),
           className: 'grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 px-2 py-1 rounded-md text-sm',
           style: { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) auto', alignItems: 'center', columnGap: '12px', padding: '4px 8px' },
         },
           ReactLib.createElement('div', { className: 'flex flex-col min-w-0', style: { display: 'flex', flexDirection: 'column', minWidth: 0 } },
             ReactLib.createElement('span', { className: 'truncate text-muted-foreground text-xs', style: { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, localizeWebWindowLabel(w)),
-            w.resetText ? ReactLib.createElement('span', { className: 'truncate text-[11px] text-muted-foreground/75', style: { fontSize: '11px', opacity: 0.72, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, w.resetText) : null
+            resetSubtext ? ReactLib.createElement('span', { 'data-testid': 'agava-gweb-usage-reset', className: 'truncate text-[11px] text-muted-foreground/75', style: { fontSize: '11px', opacity: 0.72, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, resetSubtext) : null
           ),
           ReactLib.createElement('span', {
             className: 'flex items-center justify-end gap-1.5 shrink-0',
@@ -1646,6 +1741,7 @@
     _shouldShowChatGoogleLimits: shouldShowChatGoogleLimits,
     _shouldShowGeminiWebUsage: shouldShowGeminiWebUsage,
     _formatRelativeCheckedTime: formatRelativeCheckedTime,
+    _formatLocalizedResetSubtext: formatLocalizedResetSubtext,
     _GeminiWebUsageSection: GeminiWebUsageSection,
     renderPopoverContent: function (props) {
       if (props && props.conversationId) lastActiveConversationId = props.conversationId;

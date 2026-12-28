@@ -2183,7 +2183,7 @@ test('Google Web large prompt attachment: routes oversized context via .txt file
     },
   };
   const bridge = new GeminiWebBridge({ dataDir: dir, browser: fakeBrowser, getConfig: () => ({ enabled: true, safeMode: false, cdpPort: 9333 }) });
-  const bigSystem = 'You are a helpful coding assistant with strict instructions.\n\n'.repeat(650); // ~37KB (>32KB threshold)
+  const bigSystem = 'You are a helpful coding assistant with strict instructions.\n\n'.repeat(1500); // ~85KB (>80KB inline threshold)
   const res = await bridge.completeChat({
     messages: [{ role: 'system', content: bigSystem }, { role: 'user', content: 'Summarize the plan briefly.' }],
   }, { conversationId: 'c-big' });
@@ -2582,7 +2582,10 @@ test('Google Web Usage cache: atomic disk persistence, RU/EN DOM parsing, manual
   const disk = readGeminiWebUsageCache(dir);
   assert.equal(disk.checkedAt, now);
   assert.equal(disk.windows.length, 2);
-  assert.equal(disk.windows[0].leftPct, 58);
+  assert.equal(disk.windows[0].id, 'weekly');
+  assert.equal(disk.windows[0].leftPct, 33);
+  assert.equal(disk.windows[1].id, '5h');
+  assert.equal(disk.windows[1].leftPct, 58);
 
   // Rapid second click within 15s is throttled (no browser hit)
   now += 5000;
@@ -2856,4 +2859,238 @@ test('parseAgavaToolCalls & createToolCallStreamFilter support fenced agava_tool
   assert.equal(streamed.includes('agava_tool_call'), false, 'Fenced and XML tool calls suppressed in stream');
   assert.equal(streamed.includes('D:/calculator.py'), false, 'Tool payload suppressed in stream');
   assert.equal(streamed.includes('After  done'), true);
+});
+
+test('3.2.0: compact tool signatures, 7-min retry TTL, and superseded in-flight retry stop', async t => {
+  const tools = Array.from({ length: 16 }, (_, i) => ({
+    type: 'function',
+    function: {
+      name: `tool_${i}`,
+      description: `Detailed tool ${i} description. `.repeat(10),
+      parameters: {
+        type: 'object',
+        required: ['Path'],
+        properties: {
+          Path: { type: 'string', description: 'Absolute file path. '.repeat(8) },
+          Mode: { type: 'string', enum: ['read', 'write'], description: 'Operation mode. '.repeat(8) },
+        },
+      },
+    },
+  }));
+  const header = buildToolProtocolHeader(tools);
+  assert.ok(header.includes('```agava_tool_call'), 'Keeps 3.1.1 fenced agava_tool_call protocol');
+  assert.ok(header.includes('tool_0(Path: string, Mode?: "read"|"write")'), 'Single-line compact signature');
+  assert.ok(header.length < 3200, `16 verbose tools fit in <3200 chars (got ${header.length})`);
+
+  const routerSrc = fs.readFileSync(path.join(__dirname, '../src/core/router.cjs'), 'utf8');
+  assert.ok(routerSrc.includes('const GWEB_RETRY_TTL_MS = 420000;'), 'Retry TTL raised to 420s (>300s timeout)');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agava-gweb-supersede-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const stops = [];
+  let releaseFirst;
+  const firstGate = new Promise(r => { releaseFirst = r; });
+  let sendCount = 0;
+  const bridge = new GeminiWebBridge({
+    dataDir: dir,
+    getConfig: () => ({ enabled: true, safeMode: false, safety: { profile: 'fast' } }),
+    browser: {
+      configure() {},
+      async newChat() {},
+      async navigateToChat() {},
+      async selectModel() { return { ok: true, verified: true }; },
+      async stop(reason) { stops.push(reason); return { ok: true }; },
+      async sendAndWait() {
+        sendCount += 1;
+        if (sendCount === 1) await firstGate;
+        return { text: 'ok-' + sendCount, url: 'https://gemini.google.com/app/thread1' };
+      },
+    },
+  });
+  const p1 = bridge.completeChat({ model: 'gemini-web-neon', messages: [{ role: 'user', content: 'first' }] }, { conversationId: 'c1', roleKey: 'orchestrator' });
+  await new Promise(r => setTimeout(r, 20));
+  const p2 = bridge.completeChat({ model: 'gemini-web-neon', messages: [{ role: 'user', content: 'retry' }] }, { conversationId: 'c1', roleKey: 'orchestrator' });
+  assert.ok(stops.includes('superseded_retry'), 'New retry stops stale in-flight generation');
+  releaseFirst();
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(r1.choices[0].message.content, 'ok-1');
+  assert.equal(r2.choices[0].message.content, 'ok-2');
+});
+
+test('3.2.0: parseUsageResetTime handles RU/EN times, dates, year rollover, and relative durations', () => {
+  const { parseUsageResetTime, normalizeUsageWindows } = require('../src/core/gemini-web/bridge.cjs');
+  const ref = new Date(2026, 11, 28, 12, 44, 0, 0).getTime(); // 2026-12-28 12:44 local
+
+  const ruTime = parseUsageResetTime('Лимит сбросится в 15:08', ref);
+  const ruTimeDt = new Date(ruTime.resetAt);
+  assert.equal(ruTimeDt.getDate(), 28);
+  assert.equal(ruTimeDt.getHours(), 15);
+  assert.equal(ruTimeDt.getMinutes(), 8);
+
+  const ruPast = parseUsageResetTime('Сбросится в 09:00', ref);
+  assert.equal(new Date(ruPast.resetAt).getDate(), 29, 'Past time rolls to tomorrow');
+
+  const ruDate = parseUsageResetTime('Лимит сбросится 29 дек. в 2:08', ref);
+  const ruDateDt = new Date(ruDate.resetAt);
+  assert.equal(ruDateDt.getFullYear(), 2026);
+  assert.equal(ruDateDt.getMonth(), 11);
+  assert.equal(ruDateDt.getDate(), 29);
+  assert.equal(ruDateDt.getHours(), 2);
+  assert.equal(ruDateDt.getMinutes(), 8);
+
+  const ruYear = parseUsageResetTime('Лимит сбросится 2 янв. в 14:30', ref);
+  const ruYearDt = new Date(ruYear.resetAt);
+  assert.equal(ruYearDt.getFullYear(), 2027, 'Jan rolls over to next year from Dec');
+  assert.equal(ruYearDt.getMonth(), 0);
+  assert.equal(ruYearDt.getDate(), 2);
+
+  const enTime = parseUsageResetTime('Resets at 3:08 PM', ref);
+  assert.equal(new Date(enTime.resetAt).getHours(), 15);
+  assert.equal(new Date(enTime.resetAt).getMinutes(), 8);
+
+  const enDate = parseUsageResetTime('Resets Dec 29, 2:08 AM', ref);
+  assert.equal(new Date(enDate.resetAt).getMonth(), 11);
+  assert.equal(new Date(enDate.resetAt).getDate(), 29);
+  assert.equal(new Date(enDate.resetAt).getHours(), 2);
+
+  const enRel = parseUsageResetTime('Resets in 2h 24m', ref);
+  assert.equal(Math.round((enRel.resetAt - ref) / 60000), 144);
+
+  const ruRel = parseUsageResetTime('через 6 дн. 2 ч', ref);
+  assert.equal(Math.round((ruRel.resetAt - ref) / 3600000), 146);
+
+  const wins = normalizeUsageWindows({
+    checkedAt: ref,
+    windows: [
+      { id: 'current', label: 'Current usage', usedPct: 42, leftPct: 58, resetText: 'Лимит сбросится в 15:08' },
+      { id: 'weekly', label: 'Weekly limit', usedPct: 67, leftPct: 33, resetText: 'Лимит сбросится 29 дек. в 2:08' },
+    ],
+  });
+  assert.deepEqual(wins.map(w => w.id), ['weekly', '5h'], 'Weekly limit must come before 5h limit');
+  assert.deepEqual(wins.map(w => w.label), ['Weekly limit', '5h limit']);
+  assert.ok(wins[0].resetAt > ref && wins[1].resetAt > ref);
+});
+
+test('3.2.0: autoStart/autoHide config defaults, validation, and ConfigStore persistence', t => {
+  const def = validateGeminiWebSettings(undefined, { tolerant: true });
+  assert.equal(def.autoStart, false, 'autoStart defaults to false');
+  assert.equal(def.autoHide, true, 'autoHide defaults to true');
+
+  const legacy = validateGeminiWebSettings({ enabled: true, cdpPort: 9333 }, { tolerant: true });
+  assert.equal(legacy.autoStart, false, 'Legacy config without autoStart defaults to false');
+  assert.equal(legacy.autoHide, true, 'Legacy config without autoHide defaults to true');
+
+  assert.throws(() => validateGeminiWebSettings({ autoStart: 'yes' }), /autoStart must be a boolean/);
+  assert.throws(() => validateGeminiWebSettings({ autoHide: 1 }), /autoHide must be a boolean/);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agava-gweb-autostart-cfg-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new ConfigStore(
+    { isEncryptionAvailable: () => true, encryptString: s => Buffer.from(s), decryptString: b => Buffer.from(b).toString() },
+    dir
+  );
+  store.saveGeminiWeb({ enabled: true, autoStart: true, autoHide: false });
+  const saved = store.readGeminiWeb();
+  assert.equal(saved.enabled, true);
+  assert.equal(saved.autoStart, true);
+  assert.equal(saved.autoHide, false);
+  store.saveGeminiWeb({ autoHide: true });
+  const saved2 = store.readGeminiWeb();
+  assert.equal(saved2.autoStart, true, 'Partial save preserves autoStart');
+  assert.equal(saved2.autoHide, true);
+});
+
+test('3.2.0: GeminiWebBridge.maybeAutoStart skips properly, attaches without duplicate spawn, respects manual showBrowser, and never calls getUsage/discoverModels', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agava-gweb-autostart-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const fakeExe = path.join(dir, 'chrome.exe');
+  fs.writeFileSync(fakeExe, 'stub');
+
+  const makeMockBrowser = (initialAlive = false) => {
+    const calls = { launch: [], ensurePage: 0, hide: 0, hideRetry: 0, status: 0, getUsage: 0, discoverModels: 0 };
+    let alive = initialAlive;
+    return {
+      calls,
+      fsImpl: fs,
+      resolveBrowserBinary: () => fakeExe,
+      cdpAlive: async () => alive,
+      ensureGeminiPage: async () => { calls.ensurePage += 1; return { id: 'p1', url: 'https://gemini.google.com/app' }; },
+      setWindowVisible: async visible => { if (!visible) calls.hide += 1; },
+      hideWindowWithRetry: async ({ shouldAbort } = {}) => {
+        if (typeof shouldAbort === 'function' && shouldAbort()) return false;
+        calls.hideRetry += 1;
+        return true;
+      },
+      launch: async opts => {
+        calls.launch.push(opts);
+        alive = true;
+        return { running: true, visible: Boolean(opts && opts.visible), isLogin: false };
+      },
+      status: async () => { calls.status += 1; return { running: alive, visible: false, isLogin: false }; },
+      getUsage: async () => { calls.getUsage += 1; throw new Error('must not be called'); },
+      discoverModels: async () => { calls.discoverModels += 1; throw new Error('must not be called'); },
+      close: async () => {},
+    };
+  };
+
+  // 1) Test env skips immediately.
+  const b1 = makeMockBrowser(false);
+  const br1 = new GeminiWebBridge({ dataDir: dir, browser: b1, getConfig: () => ({ enabled: true, autoStart: true, autoHide: true, chromePath: fakeExe }) });
+  const rTest = await br1.maybeAutoStart({ env: { NODE_ENV: 'test' } });
+  assert.equal(rTest.skipped, true);
+  assert.equal(rTest.reason, 'test_env');
+  assert.equal(b1.calls.launch.length, 0);
+
+  const rFlag = await br1.maybeAutoStart({ env: { AGAVA_DISABLE_GWEB_AUTOSTART: '1' } });
+  assert.equal(rFlag.skipped, true);
+  assert.equal(rFlag.reason, 'test_env');
+
+  // 2) Disabled or autoStart=false skips.
+  const brDisabled = new GeminiWebBridge({ dataDir: dir, browser: b1, getConfig: () => ({ enabled: true, autoStart: false, autoHide: true, chromePath: fakeExe }) });
+  assert.equal((await brDisabled.maybeAutoStart({ env: {} })).reason, 'disabled');
+  assert.equal(b1.calls.launch.length, 0);
+
+  // 3) Missing browser binary skips quietly.
+  const bNoBin = makeMockBrowser(false);
+  bNoBin.resolveBrowserBinary = () => path.join(dir, 'missing.exe');
+  const brNoBin = new GeminiWebBridge({ dataDir: dir, browser: bNoBin, getConfig: () => ({ enabled: true, autoStart: true, autoHide: true }) });
+  assert.equal((await brNoBin.maybeAutoStart({ env: {} })).reason, 'no_browser');
+
+  // 4) PAUSED_SAFETY skips quietly without showing browser.
+  const bSafe = makeMockBrowser(false);
+  const brSafe = new GeminiWebBridge({ dataDir: dir, browser: bSafe, getConfig: () => ({ enabled: true, autoStart: true, autoHide: true, chromePath: fakeExe }) });
+  brSafe.safety.tripBreaker('captcha', 'Captcha detected', { profile: 'balanced', circuitBreakerEnabled: true });
+  assert.equal((await brSafe.maybeAutoStart({ env: {} })).reason, 'paused_safety');
+  assert.equal(bSafe.calls.launch.length, 0);
+
+  // 5) Fresh launch with autoHide: true launches hidden, never calls getUsage/discoverModels.
+  const bLaunch = makeMockBrowser(false);
+  const brLaunch = new GeminiWebBridge({ dataDir: dir, browser: bLaunch, getConfig: () => ({ enabled: true, autoStart: true, autoHide: true, chromePath: fakeExe }) });
+  brLaunch.safety.resetSafetyBreaker();
+  const rLaunch = await brLaunch.maybeAutoStart({ env: {} });
+  assert.equal(rLaunch.skipped, false);
+  assert.equal(rLaunch.attached, false);
+  assert.equal(bLaunch.calls.launch.length, 1);
+  assert.equal(bLaunch.calls.launch[0].visible, false);
+  assert.equal(bLaunch.calls.getUsage, 0);
+  assert.equal(bLaunch.calls.discoverModels, 0);
+
+  // 6) Already alive CDP attaches WITHOUT spawning a second browser and hides when autoHide=true.
+  const bAlive = makeMockBrowser(true);
+  const brAlive = new GeminiWebBridge({ dataDir: dir, browser: bAlive, getConfig: () => ({ enabled: true, autoStart: true, autoHide: true, chromePath: fakeExe }) });
+  const rAlive = await brAlive.maybeAutoStart({ env: {} });
+  assert.equal(rAlive.skipped, false);
+  assert.equal(rAlive.attached, true);
+  assert.equal(bAlive.calls.launch.length, 0, 'Must NOT spawn a second browser when CDP is already alive');
+  assert.equal(bAlive.calls.ensurePage, 1);
+  assert.equal(bAlive.calls.hideRetry, 1);
+
+  // 7) Manual showBrowser() overrides auto-hide.
+  const bManual = makeMockBrowser(true);
+  const brManual = new GeminiWebBridge({ dataDir: dir, browser: bManual, getConfig: () => ({ enabled: true, autoStart: true, autoHide: true, chromePath: fakeExe }) });
+  await brManual.showBrowser();
+  const rManual = await brManual.maybeAutoStart({ env: {} });
+  assert.equal(rManual.attached, true);
+  assert.equal(bManual.calls.hideRetry, 0, 'Manual showBrowser() prevents auto-hide');
+  assert.equal(bManual.calls.hide, 0);
 });

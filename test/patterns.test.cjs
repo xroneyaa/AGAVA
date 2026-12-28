@@ -20,7 +20,7 @@ function embeddedDoc() {
 test('embedded patterns.json passes strict schema validation and includes sidebar anchors', () => {
   const doc = patterns.loadEmbeddedPatterns();
   assert.equal(doc.schemaVersion, 1);
-  assert.equal(doc.version, '3.1.1');
+  assert.equal(doc.version, '3.2.0');
   assert.ok(doc.appAsar.anchors.length >= 5);
   assert.ok(doc.appAsar.anchors.some(anchor => anchor.id === 'start-language-server' && anchor.type === 'literal'));
   assert.ok(doc.appAsar.anchors.some(anchor => anchor.id === 'ls-cloud-code-endpoint' && anchor.type === 'regex'));

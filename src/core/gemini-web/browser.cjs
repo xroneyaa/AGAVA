@@ -27,7 +27,8 @@ const DEFAULT_NO_START_TIMEOUT_MS = 120000;
 const DEFAULT_THINKING_STALL_TIMEOUT_MS = 150000;
 const DEFAULT_EMPTY_GRACE_MS = 3500;
 const DEFAULT_UNSENT_TIMEOUT_MS = 25000;
-const DEFAULT_MAX_INLINE_CHARS = 32000;
+const DEFAULT_MAX_INLINE_CHARS = 80000;
+const INLINE_CHUNK_CHARS = 12000;
 const GEMINI_USAGE_URL = 'https://gemini.google.com/usage';
 const DEFAULT_CDP_PORT = 9333;
 const SAFE_MODE_USAGE_CACHE_MS = 10 * 60 * 1000;
@@ -1075,6 +1076,135 @@ const CLICK_STOP_EXPR = `/*agava:click-stop*/(() => {
   return false;
 })()`;
 
+const RU_MONTHS_MAP = Object.freeze({
+  янв: 0, январ: 0,
+  фев: 1, феврал: 1,
+  мар: 2, март: 2,
+  апр: 3, апрел: 3,
+  май: 4, мая: 4, маю: 4, мае: 4,
+  июн: 5, июнч: 5, июня: 5,
+  июл: 6, июля: 6,
+  авг: 7, август: 7,
+  сен: 8, сент: 8, сентябр: 8,
+  окт: 9, октябр: 9,
+  ноя: 10, нояб: 10, ноябр: 10,
+  дек: 11, декабр: 11,
+});
+
+const EN_MONTHS_MAP = Object.freeze({
+  jan: 0, january: 0,
+  feb: 1, february: 1,
+  mar: 2, march: 2,
+  apr: 3, april: 3,
+  may: 4,
+  jun: 5, june: 5,
+  jul: 6, july: 6,
+  aug: 7, august: 7,
+  sep: 8, sept: 8, september: 8,
+  oct: 9, october: 9,
+  nov: 10, november: 10,
+  dec: 11, december: 11,
+});
+
+function lookupUsageMonth(rawMonth) {
+  const clean = String(rawMonth || '').toLowerCase().replace(/\.$/, '').trim();
+  if (!clean) return -1;
+  if (Object.prototype.hasOwnProperty.call(EN_MONTHS_MAP, clean)) return EN_MONTHS_MAP[clean];
+  for (const [k, v] of Object.entries(RU_MONTHS_MAP)) {
+    if (clean === k || clean.startsWith(k)) return v;
+  }
+  return -1;
+}
+
+function parseClockHHMM(hourRaw, minRaw, ampmRaw) {
+  let h = Number(hourRaw);
+  const m = Number(minRaw);
+  if (!Number.isInteger(h) || !Number.isInteger(m) || m < 0 || m > 59) return null;
+  const ap = String(ampmRaw || '').toLowerCase().replace(/\./g, '').trim();
+  if (ap === 'pm' && h < 12) h += 12;
+  else if (ap === 'am' && h === 12) h = 0;
+  if (h < 0 || h > 23) return null;
+  return { h, m, formatted: `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}` };
+}
+
+function parseUsageResetTime(rawText, referenceNowMs = Date.now()) {
+  const text = String(rawText || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!text) return { resetAt: null, fallbackHHMM: '' };
+  const refMs = Number.isFinite(Number(referenceNowMs)) && Number(referenceNowMs) > 0 ? Number(referenceNowMs) : Date.now();
+  const ref = new Date(refMs);
+
+  // 1. Relative EN/RU: "Resets in 2h 24m", "Resets in 6d 2h", "через 2 ч 24 мин", "через 6 дн. 2 ч"
+  const relDays = /(\d+)\s*(?:d(?:ays?)?|д(?:н(?:ей|я|\.)?|ней)?)(?=\s|$|[.,])/i.exec(text);
+  const relHours = /(\d+)\s*(?:h(?:ours?|rs?)?|ч(?:ас(?:а|ов)?|\.)?)(?=\s|$|[.,])/i.exec(text);
+  const relMins = /(\d+)\s*(?:m(?:in(?:utes?|s)?)?|мин(?:ут[ыа]?|\.)?)(?=\s|$|[.,])/i.exec(text);
+  if ((/(?:\bin\b|через)/i.test(text)) && (relDays || relHours || relMins)) {
+    const d = relDays ? Number(relDays[1]) : 0;
+    const h = relHours ? Number(relHours[1]) : 0;
+    const m = relMins ? Number(relMins[1]) : 0;
+    const deltaMs = ((d * 24 + h) * 60 + m) * 60 * 1000;
+    if (deltaMs > 0) return { resetAt: refMs + deltaMs, fallbackHHMM: '' };
+  }
+
+  // 2. RU date + time: "Лимит сбросится 29 дек. в 2:08", "29 декабря в 02:08", "3 янв. в 14:30"
+  const ruDateMatch = /(\d{1,2})\s+([а-яё]+\.?)(?:\s+(\d{4}))?\s+(?:в\s+)?(\d{1,2}):(\d{2})(?:\s*(am|pm))?/i.exec(text);
+  if (ruDateMatch) {
+    const day = Number(ruDateMatch[1]);
+    const month = lookupUsageMonth(ruDateMatch[2]);
+    const clock = parseClockHHMM(ruDateMatch[4], ruDateMatch[5], ruDateMatch[6]);
+    if (month >= 0 && day >= 1 && day <= 31 && clock) {
+      let year = ruDateMatch[3] ? Number(ruDateMatch[3]) : ref.getFullYear();
+      let dt = new Date(year, month, day, clock.h, clock.m, 0, 0);
+      if (!ruDateMatch[3] && dt.getTime() < refMs - 12 * 3600 * 1000) {
+        dt = new Date(year + 1, month, day, clock.h, clock.m, 0, 0);
+      }
+      return { resetAt: dt.getTime(), fallbackHHMM: clock.formatted };
+    }
+  }
+
+  // 3. EN date + time: "Resets Dec 29, 2:08 AM", "Resets Jan 3 at 14:30", "Resets 29 Dec at 2:08 PM"
+  const enMonthFirst = /([a-z]{3,9}\.?)\s+(\d{1,2})(?:,?\s+(\d{4}))?(?:,|\s+at)?\s+(\d{1,2}):(\d{2})\s*(am|pm)?/i.exec(text);
+  if (enMonthFirst) {
+    const month = lookupUsageMonth(enMonthFirst[1]);
+    const day = Number(enMonthFirst[2]);
+    const clock = parseClockHHMM(enMonthFirst[4], enMonthFirst[5], enMonthFirst[6]);
+    if (month >= 0 && day >= 1 && day <= 31 && clock) {
+      let year = enMonthFirst[3] ? Number(enMonthFirst[3]) : ref.getFullYear();
+      let dt = new Date(year, month, day, clock.h, clock.m, 0, 0);
+      if (!enMonthFirst[3] && dt.getTime() < refMs - 12 * 3600 * 1000) {
+        dt = new Date(year + 1, month, day, clock.h, clock.m, 0, 0);
+      }
+      return { resetAt: dt.getTime(), fallbackHHMM: clock.formatted };
+    }
+  }
+  const enDayFirst = /(\d{1,2})\s+([a-z]{3,9}\.?)(?:\s+(\d{4}))?(?:,|\s+at)?\s+(\d{1,2}):(\d{2})\s*(am|pm)?/i.exec(text);
+  if (enDayFirst) {
+    const day = Number(enDayFirst[1]);
+    const month = lookupUsageMonth(enDayFirst[2]);
+    const clock = parseClockHHMM(enDayFirst[4], enDayFirst[5], enDayFirst[6]);
+    if (month >= 0 && day >= 1 && day <= 31 && clock) {
+      let year = enDayFirst[3] ? Number(enDayFirst[3]) : ref.getFullYear();
+      let dt = new Date(year, month, day, clock.h, clock.m, 0, 0);
+      if (!enDayFirst[3] && dt.getTime() < refMs - 12 * 3600 * 1000) {
+        dt = new Date(year + 1, month, day, clock.h, clock.m, 0, 0);
+      }
+      return { resetAt: dt.getTime(), fallbackHHMM: clock.formatted };
+    }
+  }
+
+  // 4. Time-only RU/EN: "Лимит сбросится в 15:08", "Resets at 3:08 PM", "Resets at 15:08"
+  const timeOnly = /(\d{1,2}):(\d{2})\s*(am|pm)?/i.exec(text);
+  if (timeOnly) {
+    const clock = parseClockHHMM(timeOnly[1], timeOnly[2], timeOnly[3]);
+    if (clock) {
+      const dt = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate(), clock.h, clock.m, 0, 0);
+      if (dt.getTime() <= refMs) dt.setDate(dt.getDate() + 1);
+      return { resetAt: dt.getTime(), fallbackHHMM: clock.formatted };
+    }
+  }
+
+  return { resetAt: null, fallbackHHMM: '' };
+}
+
 function buildAttachmentComposerPrompt(fileName, fullText) {
   const baseNoExt = fileName.replace(/\.txt$/i, '');
   const markerIdx = fullText.lastIndexOf('\n\n');
@@ -1307,7 +1437,22 @@ class GeminiBrowser {
     }
   }
 
-  async launch({ visible = false, bounds = null } = {}) {
+  async hideWindowWithRetry({ maxWaitMs = 4500, intervalMs = 300, shouldAbort = null } = {}) {
+    const deadline = this.nowImpl() + Math.max(0, Number(maxWaitMs) || 0);
+    const step = Math.max(50, Number(intervalMs) || 300);
+    for (;;) {
+      if (typeof shouldAbort === 'function' && shouldAbort()) return false;
+      try {
+        await this.setWindowVisible(false);
+        return true;
+      } catch {
+        if (this.nowImpl() >= deadline) return false;
+        await this._sleep(step);
+      }
+    }
+  }
+
+  async launch({ visible = false, bounds = null, shouldCancelHide = null } = {}) {
     let alive = await this.cdpAlive();
     if (alive) {
       const pages = await this.listPages().catch(() => []);
@@ -1317,7 +1462,11 @@ class GeminiBrowser {
       }
     }
     if (alive) {
-      await this.setWindowVisible(visible, bounds).catch(() => {});
+      if (visible) {
+        await this.setWindowVisible(true, bounds).catch(() => {});
+      } else {
+        await this.hideWindowWithRetry({ shouldAbort: shouldCancelHide }).catch(() => {});
+      }
       return this.status();
     }
 
@@ -1360,11 +1509,15 @@ class GeminiBrowser {
     if (!(await this.cdpAlive())) {
       throw new Error(`Failed to start Chromium browser with CDP on 127.0.0.1:${this.port}.`);
     }
-    try {
-      await this.setWindowVisible(visible, bounds);
-    } catch {
-      await this._sleep(700);
-      await this.setWindowVisible(visible, bounds).catch(() => {});
+    if (visible) {
+      try {
+        await this.setWindowVisible(true, bounds);
+      } catch {
+        await this._sleep(700);
+        await this.setWindowVisible(true, bounds).catch(() => {});
+      }
+    } else {
+      await this.hideWindowWithRetry({ shouldAbort: shouldCancelHide }).catch(() => {});
     }
     return this.status();
   }
@@ -2078,18 +2231,24 @@ class GeminiBrowser {
       await send('DOM.setFileInputFiles', { nodeId, files: group.items });
       await this._sleep(600);
       const bases = group.items.map(f => path.basename(f, path.extname(f)).toLowerCase());
-      for (let w = 0; w < 20; w += 1) {
+      for (let w = 0; w < 50; w += 1) {
         const st = await send('Runtime.evaluate', {
           expression: `(() => {
-            const vis = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-            const busy = Array.from(document.querySelectorAll('[role="progressbar"], mat-progress-spinner, .upload-progress')).some(vis);
-            const chips = Array.from(document.querySelectorAll('.file-preview-chip, attachment-preview-wrapper, .attachment-container')).filter(vis).map(c => String(c.innerText || c.textContent || '').toLowerCase());
-            return { busy, chips };
+            const vis = el => { if (!el || !el.getBoundingClientRect) return false; const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); return r.width > 0 && r.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden'; };
+            const busy = Array.from(document.querySelectorAll('[role="progressbar"], mat-progress-spinner, .upload-progress, .loading-spinner, [aria-busy="true"]')).some(el => vis(el) && !el.closest('model-response, pending-response'));
+            const chips = Array.from(document.querySelectorAll('.file-preview-chip, attachment-preview-wrapper, .attachment-container, [data-test-id*="file-preview" i]')).filter(vis).map(c => String(c.innerText || c.textContent || '').toLowerCase());
+            const sendBtns = Array.from(document.querySelectorAll('button[data-test-id="send-button"], button[data-testid="send-button"], button.send-button, gem-icon-button.send-button:not(.stop) button'));
+            const sendReady = sendBtns.some(b => vis(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true');
+            return { busy, chips, sendReady };
           })()`,
           returnByValue: true,
         }).then(r => r?.result?.value || null).catch(() => null);
-        if (st && !st.busy && (w >= 3 || group.wantImage || bases.some(b => (st.chips || []).some(c => c.includes(b))))) break;
-        if (!st && w >= 3) break;
+        const chipFound = group.wantImage
+          ? (st && Array.isArray(st.chips) && st.chips.length > 0)
+          : (st && Array.isArray(st.chips) && bases.some(b => st.chips.some(c => c.includes(b))));
+        if (st && !st.busy && chipFound && (st.sendReady || w >= 12)) break;
+        if (st && !st.busy && !chipFound && w >= 20 && st.sendReady) break;
+        if (!st && w >= 5) break;
         await this._sleep(300);
       }
     }
@@ -2247,6 +2406,14 @@ class GeminiBrowser {
               pos = end;
               if (pos < text.length) {
                 await sleepWithAbort(humanDelay(35, 110, this.rng), signal, this.sleepImpl);
+              }
+            }
+          } else if (text.length > INLINE_CHUNK_CHARS) {
+            for (let pos = 0; pos < text.length; pos += INLINE_CHUNK_CHARS) {
+              if (this._stopRequested || (signal && signal.aborted)) throw makeAbortError();
+              await send('Input.insertText', { text: text.slice(pos, pos + INLINE_CHUNK_CHARS) });
+              if (pos + INLINE_CHUNK_CHARS < text.length) {
+                await sleepWithAbort(25, signal, this.sleepImpl);
               }
             }
           } else {
@@ -2553,6 +2720,8 @@ module.exports = {
   GEMINI_URL,
   GEMINI_USAGE_URL,
   DEFAULT_CDP_PORT,
+  DEFAULT_MAX_INLINE_CHARS,
+  parseUsageResetTime,
   SAFE_MODE_USAGE_CACHE_MS,
   FAST_MODE_USAGE_CACHE_MS,
   SAFE_MODE_ERROR_COOLDOWN_MS,

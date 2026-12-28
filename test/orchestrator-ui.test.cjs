@@ -75,7 +75,8 @@ test('model-menu-runtime has RU/EN i18n, fixed flyout height, native row layout,
   assert.equal(rt.includes("Applies to new chats"), false);
   assert.equal(rt.includes("Применится в новом чате"), false);
   assert.ok(rt.includes("matchCm && matchCm.cm ? Number(matchCm.cm.contextWindow)"));
-  assert.ok(rt.includes("sticky: 'always'"));
+  assert.ok(rt.includes("anchor: virtualAnchorRef.current"));
+  assert.ok(rt.includes("bottom: 'auto'"));
   assert.ok(rt.includes("Math.min(440,"));
 });
 

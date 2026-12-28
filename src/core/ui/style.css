@@ -663,6 +663,7 @@ main > section > header h1[tabindex="-1"]:focus, main > section > header h1[tabi
 .gweb-browser-row label.grow { flex: 1 1 260px; min-width: 200px; }
 .gweb-port-field { flex: 0 0 96px; min-width: 84px; }
 .gweb-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+.gweb-autostart-row { gap: 16px; margin-top: 8px; align-items: center; }
 .gweb-browser-pill, .gweb-pill-btn { min-height: 28px; padding: 4px 10px; font-size: 12px; border-radius: 999px; background: var(--surface-inset); border: 1px solid var(--outline); color: var(--fg, #f2f2f5); cursor: pointer; }
 .gweb-browser-pill:hover, .gweb-pill-btn:hover { background: var(--button-hover); border-color: var(--outline-strong); }
 .gweb-browser-pill.is-active, .gweb-pill-btn.is-active { background: color-mix(in srgb, var(--primary, var(--accent)) 16%, transparent); border-color: var(--primary, var(--accent)); color: var(--fg, #f2f2f5); }

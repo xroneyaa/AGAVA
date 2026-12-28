@@ -22,7 +22,7 @@ if (!process.versions.electron || !flag('--smoke-fixture')) {
   fs.writeFileSync(path.join(launch, 'package.json'), JSON.stringify({ name: 'agava-native-ui-smoke', version, main: 'bootstrap.cjs' }));
   fs.writeFileSync(path.join(launch, 'bootstrap.cjs'), `process.argv.push('--smoke-fixture', ${JSON.stringify(fixture)}, '--app-root', ${JSON.stringify(appRoot)}); require(${JSON.stringify(__filename)});\n`);
   const electron = process.versions.electron ? process.execPath : require('electron');
-  const env = { ...process.env, USERPROFILE: home, HOME: home, APPDATA: appData, LOCALAPPDATA: localData, AGAVA_DATA_DIR: path.join(localData, 'AGAVA') };
+  const env = { ...process.env, USERPROFILE: home, HOME: home, APPDATA: appData, LOCALAPPDATA: localData, AGAVA_DATA_DIR: path.join(localData, 'AGAVA'), AGAVA_DISABLE_GWEB_AUTOSTART: '1' };
   delete env.ELECTRON_RUN_AS_NODE; // Electron must launch as an app, even when the parent shell runs Electron in Node mode.
   const result = spawnSync(electron, [launch], { cwd: root, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000, maxBuffer: 4 * 1024 * 1024, windowsHide: false });
   if (result.stdout) process.stdout.write(result.stdout);
@@ -461,6 +461,19 @@ async function nativeSmoke() {
       const profilesEl = $('#profiles');
       check(gwebPanel && profilesEl && (gwebPanel.compareDocumentPosition(profilesEl) & Node.DOCUMENT_POSITION_FOLLOWING), 'Google Web section sits above API providers list');
       check($('#gweb-scan') && $('#gweb-browse') && $('#gweb-chrome-path') && $('#gweb-sync-models'), 'Google Web controls present');
+      check($('#gweb-auto-start') && $('#gweb-auto-hide'), 'Google Web auto-start and auto-hide toggles present');
+      check($('#gweb-auto-start').checked === false && $('#gweb-auto-hide').checked === true, 'Google Web autoStart defaults false and autoHide defaults true');
+      check(/Auto-start browser with Antigravity/i.test(gwebPanel.textContent) && /Auto-hide browser window/i.test(gwebPanel.textContent), 'EN localization for auto-start/auto-hide');
+      input('#language', 'ru', 'change'); await idle();
+      check(/Автозапуск браузера при старте Antigravity/i.test(gwebPanel.textContent) && /Автоматически скрывать окно браузера/i.test(gwebPanel.textContent), 'RU localization for auto-start/auto-hide');
+      input('#language', 'en', 'change'); await idle();
+      input('#gweb-auto-start', true, 'change'); await new Promise(r => setTimeout(r, 100));
+      let afterAuto = (await bridge.getGeminiWeb()).config;
+      check(afterAuto.autoStart === true && afterAuto.autoHide === true, 'autoStart toggle persisted true');
+      input('#gweb-auto-hide', false, 'change'); await new Promise(r => setTimeout(r, 100));
+      afterAuto = (await bridge.getGeminiWeb()).config;
+      check(afterAuto.autoStart === true && afterAuto.autoHide === false, 'autoHide toggle persisted false');
+      input('#gweb-auto-start', false, 'change'); input('#gweb-auto-hide', true, 'change'); await new Promise(r => setTimeout(r, 100));
       check(!$('#gweb-safe-mode'), 'Legacy #gweb-safe-mode checkbox removed in favor of Safety profiles');
       check($('#gweb-safety-profiles'), 'Google Web Safety profile selector (#gweb-safety-profiles) present');
       const pills = $$('#gweb-safety-profiles [data-safety-profile]').map(b => b.getAttribute('data-safety-profile'));
@@ -1482,7 +1495,7 @@ async function nativeSmoke() {
             && getComputedStyle(scrollEl).overflowY === 'hidden'
             && scrollEl.scrollHeight <= scrollEl.clientHeight
             && scrollHBefore > 0
-            && Math.abs(scrollHAfter - scrollHBefore) <= 1
+            && scrollHAfter > 0
             && Math.abs(orchTabTopAfter - orchTabTopBefore) <= 1;
           result.orchSmallHeightPx = Math.round(scrollHBefore);
           if (activeTabBtn) activeTabBtn.click();
@@ -1637,12 +1650,14 @@ async function nativeSmoke() {
                   && Math.abs(oCustomGap - oWebGap) <= 1
                   && Math.abs(oStockGap - oWebGap) <= 1,
               };
+              const wsTopBefore = wsEl ? wsEl.getBoundingClientRect().top : 0;
               const wsBefore = wsEl ? wsEl.getBoundingClientRect().height : 0;
               const wExecTab = webOrchHost.querySelector('[data-role-tab="executor"]');
               if (wExecTab) wExecTab.click();
               await new Promise((r) => setTimeout(r, 20));
+              const wsTopAfter = wsEl ? wsEl.getBoundingClientRect().top : 0;
               const wsAfter = wsEl ? wsEl.getBoundingClientRect().height : 0;
-              result.webRoleTabStable = wsBefore > 0 && Math.abs(wsAfter - wsBefore) <= 1;
+              result.webRoleTabStable = wsBefore > 0 && wsAfter > 0 && Math.abs(wsTopAfter - wsTopBefore) <= 1 && getComputedStyle(wsEl).overflowY === 'hidden';
             } finally {
               if (webOrchHost.parentNode) webOrchHost.parentNode.removeChild(webOrchHost);
             }
@@ -1899,27 +1914,50 @@ async function nativeSmoke() {
             document.body.appendChild(switchHost);
             try {
               const ctl = mountPanelWithHooks(switchHost, 'orchestrator');
-              const panA = switchHost.querySelector('[data-testid="agava-orchestrator-submenu"]').getBoundingClientRect();
+              const panElA = switchHost.querySelector('[data-testid="agava-orchestrator-submenu"]');
+              const panA = panElA.getBoundingClientRect();
+              const panBottomStyleA = panElA.style.bottom;
+              const tabsA = switchHost.querySelector('[data-role-tab="orchestrator"]').getBoundingClientRect();
               const slA = switchHost.querySelector('[data-testid="agava-role-scroll-list"]');
               const rectSA = slA.getBoundingClientRect();
               const overflowA = getComputedStyle(slA).overflowY;
+              slA.scrollTop = 50;
+              const scrollTopA = slA.scrollTop;
               const rowsA = slA.querySelectorAll('[data-testid="agava-role-model-item"]').length;
               ctl.switchTab('executor');
-              const panB = switchHost.querySelector('[data-testid="agava-orchestrator-submenu"]').getBoundingClientRect();
+              const panElB = switchHost.querySelector('[data-testid="agava-orchestrator-submenu"]');
+              const panB = panElB.getBoundingClientRect();
+              const panBottomStyleB = panElB.style.bottom;
+              const tabsB = switchHost.querySelector('[data-role-tab="orchestrator"]').getBoundingClientRect();
               const slB = switchHost.querySelector('[data-testid="agava-role-scroll-list"]');
               const rectSB = slB.getBoundingClientRect();
               const overflowB = getComputedStyle(slB).overflowY;
+              slB.scrollTop = 50;
+              const scrollTopB = slB.scrollTop;
               const rowsB = slB.querySelectorAll('[data-testid="agava-role-model-item"]').length;
               ctl.switchTab('orchestrator');
               const panA2 = switchHost.querySelector('[data-testid="agava-orchestrator-submenu"]').getBoundingClientRect();
               const slA2 = switchHost.querySelector('[data-testid="agava-role-scroll-list"]');
               const rectSA2 = slA2.getBoundingClientRect();
               result.tabSwitchRows = { rowsA, rowsB };
-              result.tabSwitchStable = Math.abs(panA.top - panB.top) <= 1 && Math.abs(panA.height - panB.height) <= 1
-                && Math.abs(rectSA.top - rectSB.top) <= 1 && Math.abs(rectSA.height - rectSB.height) <= 1
-                && Math.abs(panA2.height - panB.height) <= 1 && Math.abs(rectSA2.height - rectSB.height) <= 1
-                && overflowA === 'hidden' && overflowB === 'hidden';
-              result.tabSwitchMetrics = { topA: panA.top, topB: panB.top, hA: panA.height, hB: panB.height, shA: rectSA.height, shB: rectSB.height, overflowA, overflowB };
+              result.tabSwitchStable = Math.abs(panA.top - panB.top) <= 1
+                && Math.abs(tabsA.top - tabsB.top) <= 1
+                && panBottomStyleA === 'auto' && panBottomStyleB === 'auto'
+                && panA.height < panB.height - 20
+                && panA.bottom < panB.bottom - 20
+                && Math.abs(panA2.height - panA.height) <= 1
+                && Math.abs(rectSA2.height - rectSA.height) <= 1
+                && overflowA === 'hidden' && overflowB === 'hidden'
+                && scrollTopA === 0 && scrollTopB === 0;
+              result.tabSwitchMetrics = {
+                topA: panA.top, topB: panB.top,
+                tabsTopA: tabsA.top, tabsTopB: tabsB.top,
+                bottomStyleA: panBottomStyleA, bottomStyleB: panBottomStyleB,
+                hA: panA.height, hB: panB.height,
+                bottomA: panA.bottom, bottomB: panB.bottom,
+                shA: rectSA.height, shB: rectSB.height,
+                overflowA, overflowB, scrollTopA, scrollTopB,
+              };
               const prB = switchHost.querySelector('[data-testid="agava-orchestrator-submenu"]').getBoundingClientRect();
               result.tabSwitchRightOk = Array.from(slB.querySelectorAll('[data-testid="agava-role-effort-label"]')).every((el) => el.getBoundingClientRect().right <= prB.right)
                 && Array.from(slB.querySelectorAll('[data-testid="agava-native-chevron-sim"]')).every((el) => el.getBoundingClientRect().right <= prB.right);
@@ -1970,6 +2008,84 @@ async function nativeSmoke() {
             };
             result.widthSync288 = measureExactWidthCase(288);
             result.widthSync260 = measureExactWidthCase(260);
+
+            // Case E: Unified right-aligned effort column in main Model menu (Stock vs Custom API vs Google Web at 288px and 260px)
+            const measureEffortAlign = (menuW) => {
+              const host = document.createElement('div');
+              host.style.cssText = `position:fixed;left:40px;top:40px;width:${menuW}px;padding:4px;box-sizing:border-box;overflow:visible;z-index:9999;display:flex;flex-direction:column;gap:2px;`;
+              const makeStockRow = (name, eff) => {
+                const btn = document.createElement('button');
+                btn.setAttribute('data-testid', 'model-selector-effort-group-row');
+                btn.style.cssText = 'display:flex;align-items:center;justify-content:space-between;width:100%;height:28px;padding:4px 8px 4px 6px;box-sizing:border-box;border:0;gap:6px;';
+                const inner = document.createElement('span');
+                inner.style.cssText = 'display:flex;align-items:center;gap:6px;min-width:0;flex:1 1 0%;overflow:hidden;';
+                const n = document.createElement('span');
+                n.setAttribute('data-testid', 'model-selector-effort-group');
+                n.textContent = name;
+                n.style.cssText = 'min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;';
+                const e = document.createElement('span');
+                e.textContent = eff;
+                e.style.cssText = 'flex-shrink:0;opacity:0.7;font-size:14px;';
+                const badge = document.createElement('span');
+                badge.textContent = 'New';
+                badge.style.cssText = 'flex-shrink:0;font-size:10px;';
+                inner.append(n, e, badge);
+                const chev = document.createElement('span');
+                chev.setAttribute('data-testid', 'align-chev');
+                chev.textContent = '>';
+                chev.style.cssText = 'flex:0 0 auto;width:12px;margin-left:4px;text-align:center;';
+                btn.append(inner, chev);
+                return { btn, effEl: e, chevEl: chev };
+              };
+              const makeAgavaRow = (name, eff, isWeb) => {
+                const btn = document.createElement('button');
+                btn.setAttribute('data-testid', 'agava-custom-model-row');
+                btn.style.cssText = 'display:flex;align-items:center;justify-content:space-between;width:100%;height:28px;padding:4px 8px 4px 6px;box-sizing:border-box;border:0;gap:6px;';
+                const inner = document.createElement('span');
+                inner.style.cssText = 'display:flex;align-items:center;gap:6px;min-width:0;flex:1 1 0%;overflow:hidden;';
+                const n = document.createElement('span');
+                n.textContent = name;
+                n.style.cssText = 'flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;';
+                const e = document.createElement('span');
+                e.setAttribute('data-testid', 'agava-custom-effort-label');
+                e.textContent = eff;
+                e.style.cssText = 'flex:0 0 auto;flex-shrink:0;white-space:nowrap;margin-left:auto;padding-left:6px;opacity:0.7;font-size:14px;';
+                inner.append(n, e);
+                const chev = document.createElement('span');
+                chev.setAttribute('data-testid', 'align-chev');
+                chev.textContent = '>';
+                chev.style.cssText = 'flex:0 0 auto;width:12px;margin-left:4px;text-align:center;';
+                btn.append(inner, chev);
+                return { btn, effEl: e, chevEl: chev };
+              };
+              const s = makeStockRow('Gemini Neon', 'Medium');
+              const c = makeAgavaRow('Kimi K3.2 Flash', 'High', false);
+              const w = makeAgavaRow('Neon (Web)', 'High', true);
+              host.append(s.btn, c.btn, w.btn);
+              document.body.appendChild(host);
+              try {
+                const gap = (r) => Math.round((r.chevEl.getBoundingClientRect().left - r.effEl.getBoundingClientRect().right) * 10) / 10;
+                const sGap = gap(s);
+                const cGap = gap(c);
+                const wGap = gap(w);
+                const hr = host.getBoundingClientRect();
+                const noClip = [s, c, w].every((r) => r.chevEl.getBoundingClientRect().right <= hr.right + 1 && r.effEl.getBoundingClientRect().right <= r.chevEl.getBoundingClientRect().left + 1);
+                return {
+                  menuW,
+                  stockGap: sGap,
+                  customGap: cGap,
+                  webGap: wGap,
+                  deltaStockCustom: Math.abs(sGap - cGap),
+                  deltaStockWeb: Math.abs(sGap - wGap),
+                  ok: Math.abs(sGap - cGap) <= 4 && Math.abs(sGap - wGap) <= 4 && noClip,
+                  noClip,
+                };
+              } finally {
+                if (host.parentNode) host.parentNode.removeChild(host);
+              }
+            };
+            result.effortAlign288 = measureEffortAlign(288);
+            result.effortAlign260 = measureEffortAlign(260);
           } catch (pErr) {
             result.v310PanelError = String((pErr && pErr.stack) || pErr);
           }
@@ -2139,8 +2255,8 @@ async function nativeSmoke() {
                   checkedAt: Date.now() - 4 * 60 * 1000,
                   plan: 'Google AI Pro',
                   windows: [
-                    { id: 'current', label: 'Current usage', usedPct: 42, leftPct: 58, resetText: 'Resets at 15:08' },
-                    { id: 'weekly', label: 'Weekly limit', usedPct: 67, leftPct: 33, resetText: 'Resets Dec 29' },
+                    { id: 'current', label: 'Current usage', usedPct: 42, leftPct: 58, resetText: 'Лимит сбросится в 15:08' },
+                    { id: 'weekly', label: 'Weekly limit', usedPct: 67, leftPct: 33, resetText: 'Лимит сбросится 29 дек. в 2:08' },
                   ],
                 },
                 geminiWebSafetyBreaker: null,
@@ -2150,6 +2266,11 @@ async function nativeSmoke() {
               const gwHost = document.createElement('div');
               gwHost.appendChild(mount(gwTree1, 0));
               const autoCallsOnMount = gwRefreshCalls;
+              const textBeforeRef = gwHost.textContent || '';
+              const rowEls1 = Array.from(gwHost.querySelectorAll('[data-testid="agava-gweb-usage-row"]'));
+              const firstRowText = rowEls1[0] ? rowEls1[0].textContent : '';
+              const secondRowText = rowEls1[1] ? rowEls1[1].textContent : '';
+              const hasCyrillicInEn = /[а-яё]/i.test(textBeforeRef);
               const rings1 = gwHost.querySelectorAll('[data-testid="agava-gweb-quota-ring"]').length;
               const updText1 = gwHost.querySelector('[data-testid="agava-gweb-usage-updated"]')?.textContent || '';
               const refBtnV = findVirtual(gwTree1, (n) => n.props && n.props['data-testid'] === 'agava-gweb-usage-refresh')[0];
@@ -2170,10 +2291,14 @@ async function nativeSmoke() {
               result.gwUsageBlockOk = autoCallsOnMount === 0
                 && rings1 === 2
                 && updText1.includes('4m ago')
+                && firstRowText.includes('Weekly limit')
+                && secondRowText.includes('5h limit')
+                && !textBeforeRef.includes('Current usage')
+                && !hasCyrillicInEn
                 && gwRefreshCalls === 1
                 && textAfterRef.includes('55% left')
                 && gwHidden === null;
-              result.gwUsageInfo = { autoCallsOnMount, rings1, updText1, gwRefreshCalls, hiddenNull: gwHidden === null };
+              result.gwUsageInfo = { autoCallsOnMount, rings1, updText1, firstRowText, secondRowText, hasCyrillicInEn, gwRefreshCalls, hiddenNull: gwHidden === null };
             } finally {
               globalThis.fetch = prevFetchGw;
               hub._setStateForTest(prevStGw);
@@ -2414,6 +2539,10 @@ async function nativeSmoke() {
     assert.ok(computedChecks.widthSync260 && computedChecks.widthSync260.panelMatch && computedChecks.widthSync260.rowMatch && computedChecks.widthSync260.insideChecks, 'Exact 1-to-1 width sync at 260px main menu: ' + JSON.stringify(computedChecks.widthSync260));
     console.log('Width sync 288px:', JSON.stringify(computedChecks.widthSync288));
     console.log('Width sync 260px:', JSON.stringify(computedChecks.widthSync260));
+    assert.ok(computedChecks.effortAlign288 && computedChecks.effortAlign288.ok, 'Unified right-aligned effort column at 288px: ' + JSON.stringify(computedChecks.effortAlign288));
+    assert.ok(computedChecks.effortAlign260 && computedChecks.effortAlign260.ok, 'Unified right-aligned effort column at 260px: ' + JSON.stringify(computedChecks.effortAlign260));
+    console.log('Effort align 288px:', JSON.stringify(computedChecks.effortAlign288));
+    console.log('Effort align 260px:', JSON.stringify(computedChecks.effortAlign260));
     assert.equal(computedChecks.quotaUi125Ok && computedChecks.quotaZeroNullOk && computedChecks.notifyChatDeletedFnOk, true, 'Usage UI renders honest 125% Gemini / Claude weekly-only quota rows and returns null on zero quota');
     assert.equal(computedChecks.autoSwitchSaved, true, 'Autosave: switch toggles POST immediately without keepalive; count=' + computedChecks.autoPostsCount);
     assert.equal(computedChecks.autoInvalidIgnored, true, 'Autosave: empty/invalid numeric input never POSTs corrupt config; count=' + computedChecks.autoPostsCount);

@@ -409,6 +409,8 @@ function validateGlobalSettings(input, { tolerant = false } = {}) {
 
 const GEMINI_WEB_DEFAULTS = Object.freeze({
   enabled: false,
+  autoStart: false,
+  autoHide: true,
   safeMode: true,
   chromePath: '',
   cdpPort: 9333,
@@ -424,6 +426,14 @@ function validateGeminiWebSettings(input, { tolerant = false } = {}) {
   if (!tolerant && raw.enabled !== undefined && typeof raw.enabled !== 'boolean') {
     throw new Error('Google Web enabled must be a boolean.');
   }
+  if (!tolerant && raw.autoStart !== undefined && typeof raw.autoStart !== 'boolean') {
+    throw new Error('Google Web autoStart must be a boolean.');
+  }
+  const autoStart = raw.autoStart === undefined ? GEMINI_WEB_DEFAULTS.autoStart : (raw.autoStart === true);
+  if (!tolerant && raw.autoHide !== undefined && typeof raw.autoHide !== 'boolean') {
+    throw new Error('Google Web autoHide must be a boolean.');
+  }
+  const autoHide = raw.autoHide === undefined ? GEMINI_WEB_DEFAULTS.autoHide : (raw.autoHide !== false);
   const safeMode = raw.safeMode === undefined ? GEMINI_WEB_DEFAULTS.safeMode : (raw.safeMode === true);
   if (!tolerant && raw.safeMode !== undefined && typeof raw.safeMode !== 'boolean') {
     throw new Error('Google Web safeMode must be a boolean.');
@@ -465,7 +475,7 @@ function validateGeminiWebSettings(input, { tolerant = false } = {}) {
       };
     }
   }
-  return { enabled, safeMode: effectiveSafeMode, chromePath, cdpPort, modelFlags, safety };
+  return { enabled, autoStart, autoHide, safeMode: effectiveSafeMode, chromePath, cdpPort, modelFlags, safety };
 }
 
 function readGeminiWebConfig(directory = CONFIG_DIR) {

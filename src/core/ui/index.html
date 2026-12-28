@@ -51,6 +51,10 @@
             <button id="gweb-browse" type="button" class="align-end" data-i18n="gwebBrowse">Browse…</button>
             <label class="gweb-port-field"><span data-i18n="gwebCdpPort">CDP Port</span><input id="gweb-cdp-port" type="number" min="1024" max="65535" value="9333"></label>
           </div>
+          <div class="gweb-pills gweb-autostart-row" id="gweb-autostart-row">
+            <label class="checkbox"><input id="gweb-auto-start" type="checkbox"><span data-i18n="gwebAutoStart">Auto-start browser with Antigravity</span></label>
+            <label class="checkbox"><input id="gweb-auto-hide" type="checkbox" checked><span data-i18n="gwebAutoHide">Auto-hide browser window</span></label>
+          </div>
           <div id="gweb-detected-list" class="gweb-pills" hidden></div>
           <div id="gweb-browser-warning" class="warning-strip" hidden role="alert"></div>
           <div class="gweb-safety-box" id="gweb-safety-box">

@@ -643,6 +643,8 @@
     gwebScanBrowsers: ['Scan browsers', 'Найти браузеры'],
     gwebBrowse: ['Browse…', 'Обзор…'],
     gwebCdpPort: ['CDP Port', 'CDP-порт'],
+    gwebAutoStart: ['Auto-start browser with Antigravity', 'Автозапуск браузера при старте Antigravity'],
+    gwebAutoHide: ['Auto-hide browser window', 'Автоматически скрывать окно браузера'],
     gwebStatusLabel: ['Status', 'Статус'],
     gwebStatusStopped: ['Stopped', 'Остановлен'],
     gwebStatusHidden: ['Running hidden', 'Работает скрыто'],

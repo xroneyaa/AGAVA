@@ -109,7 +109,19 @@
       });
   }
 
+  function ensureModelMenuStyles() {
+    safeCall(function () {
+      if (typeof document === 'undefined' || !document.head || typeof document.getElementById !== 'function') return;
+      if (document.getElementById('agava-model-menu-styles')) return;
+      var style = document.createElement('style');
+      style.id = 'agava-model-menu-styles';
+      style.textContent = '[data-testid="model-selector-effort-group-row"] > span:first-child > [data-testid="model-selector-effort-group"] + span { order: 99 !important; margin-left: auto !important; padding-left: 6px; flex-shrink: 0; white-space: nowrap; }';
+      document.head.appendChild(style);
+    });
+  }
+
   function ensureStarted() {
+    ensureModelMenuStyles();
     if (started) return;
     started = true;
     safeCall(function () {
@@ -1753,7 +1765,8 @@ function AgavaRoleModelItem(props) {
       lineHeight: '20px',
       fontWeight: 400,
       boxSizing: 'border-box',
-      overflow: 'hidden'
+      overflow: 'hidden',
+      flexShrink: 0
     };
 
     if (hasMultipleEfforts) {
@@ -2168,54 +2181,99 @@ function AgavaRoleModelItem(props) {
       return Math.ceil(h);
     }
     var maxAllowedHeight = Math.max(120, Math.min(440, (typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 900) - 200));
-    var fixedListHeightPx = Math.max(computeRoleListHeightPx(orchLists), computeRoleListHeightPx(execLists));
-    var initialFits = fixedListHeightPx <= maxAllowedHeight;
+    var activeListEstPx = computeRoleListHeightPx(lists);
+    var maxBothListH = Math.min(maxAllowedHeight, Math.max(computeRoleListHeightPx(orchLists), computeRoleListHeightPx(execLists)));
 
     var scrollListRef = typeof ReactLib.useRef === 'function' ? ReactLib.useRef(null) : { current: null };
-    var measuredHeightsRef = typeof ReactLib.useRef === 'function'
+    var fixedTopRef = typeof ReactLib.useRef === 'function' ? ReactLib.useRef(null) : { current: null };
+    var measuredTabHeightsRef = typeof ReactLib.useRef === 'function'
       ? ReactLib.useRef({ sig: '', orchestrator: 0, executor: 0 })
       : { current: { sig: '', orchestrator: 0, executor: 0 } };
+    if (measuredTabHeightsRef.current.sig !== listSig) {
+      measuredTabHeightsRef.current.sig = listSig;
+      measuredTabHeightsRef.current.orchestrator = 0;
+      measuredTabHeightsRef.current.executor = 0;
+    }
+    var cachedTabH = measuredTabHeightsRef.current[role] > 0 ? measuredTabHeightsRef.current[role] : activeListEstPx;
+    var initialFits = cachedTabH <= maxAllowedHeight;
+
+    function computeFixedTop() {
+      if (fixedTopRef.current !== null) return fixedTopRef.current;
+      var computed = null;
+      safeCall(function () {
+        var tr = triggerRef.current;
+        var trRect = (tr && typeof tr.getBoundingClientRect === 'function') ? tr.getBoundingClientRect() : null;
+        var mg = measureMainModelMenuGeometry(tr);
+        var mRect = (mg.found && mg.el && typeof mg.el.getBoundingClientRect === 'function') ? mg.el.getBoundingClientRect() : null;
+        var hasMain = Boolean(mRect && mRect.height > 0);
+        var hasTrig = Boolean(trRect && trRect.height > 0);
+        if (!hasMain && !hasTrig) return;
+        var desiredTop = hasMain ? mRect.top : trRect.top;
+        var worstPanelH = maxBothListH + 156;
+        var vh = (typeof window !== 'undefined' && window.innerHeight) ? window.innerHeight : 900;
+        var maxTop = Math.max(8, vh - 16 - worstPanelH);
+        computed = Math.round(Math.max(8, Math.min(desiredTop, maxTop)));
+        fixedTopRef.current = computed;
+      });
+      return computed;
+    }
+
+    var virtualAnchorRef = typeof ReactLib.useRef === 'function' ? ReactLib.useRef(null) : { current: null };
+    if (!virtualAnchorRef.current) {
+      virtualAnchorRef.current = {
+        getBoundingClientRect: function () {
+          var tr = triggerRef.current;
+          var trRect = (tr && typeof tr.getBoundingClientRect === 'function') ? tr.getBoundingClientRect() : null;
+          var mg = measureMainModelMenuGeometry(tr);
+          var mRect = (mg.found && mg.el && typeof mg.el.getBoundingClientRect === 'function') ? mg.el.getBoundingClientRect() : trRect;
+          var left = trRect ? trRect.left : (mRect ? mRect.left : 0);
+          var right = trRect ? trRect.right : (mRect ? mRect.right : 280);
+          var top = fixedTopRef.current !== null ? fixedTopRef.current : computeFixedTop();
+          if (top === null) top = (mRect && mRect.top) ? mRect.top : 16;
+          return { x: left, y: top, top: top, bottom: top + 28, left: left, right: right, width: Math.max(1, right - left), height: 28 };
+        }
+      };
+    }
+
+    function measureChildrenHeightPx(node) {
+      var total = 0;
+      var visibleCount = 0;
+      var cs = (typeof getComputedStyle === 'function') ? safeCall(function () { return getComputedStyle(node); }, null) : null;
+      var gap = cs ? (parseFloat(cs.rowGap || cs.gap) || 1) : 1;
+      var padTop = cs ? (parseFloat(cs.paddingTop) || 0) : 0;
+      var padBot = cs ? (parseFloat(cs.paddingBottom) || 0) : 0;
+      var kids = node.children || [];
+      for (var i = 0; i < kids.length; i++) {
+        var ch = kids[i];
+        if (!ch) continue;
+        var kcs = (typeof getComputedStyle === 'function') ? safeCall(function () { return getComputedStyle(ch); }, null) : null;
+        if (kcs && kcs.display === 'none') continue;
+        var kr = typeof ch.getBoundingClientRect === 'function' ? ch.getBoundingClientRect() : null;
+        var kh = kr && kr.height > 0 ? kr.height : (ch.offsetHeight || 0);
+        var mt = kcs ? (parseFloat(kcs.marginTop) || 0) : 0;
+        var mb = kcs ? (parseFloat(kcs.marginBottom) || 0) : 0;
+        total += kh + mt + mb;
+        visibleCount += 1;
+      }
+      if (visibleCount > 1) total += (visibleCount - 1) * gap;
+      total += padTop + padBot;
+      return Math.ceil(total);
+    }
 
     function syncRoleListLayout(node) {
       if (!node || !node.isConnected) return;
       safeCall(function () {
-        var mh = measuredHeightsRef.current;
-        if (mh.sig !== listSig) {
-          mh.sig = listSig;
-          mh.orchestrator = 0;
-          mh.executor = 0;
-        }
-        var prevH = node.style.height;
-        var prevMaxH = node.style.maxHeight;
-        var prevOy = node.style.overflowY;
-        node.style.height = 'auto';
-        node.style.maxHeight = 'none';
-        node.style.overflowY = 'visible';
-        var realCur = Math.ceil(Math.max(node.scrollHeight || 0, node.getBoundingClientRect ? node.getBoundingClientRect().height : 0));
-        var sampleRow = node.querySelector && node.querySelector('[data-testid="agava-role-model-item"]');
-        var sampleHead = node.querySelector && node.querySelector('[data-testid^="agava-orch-"][data-testid$="-heading"]');
-        var sampleSep = node.querySelector && node.querySelector('hr, [role="separator"]');
-        var rowH = sampleRow && sampleRow.getBoundingClientRect ? Math.ceil(sampleRow.getBoundingClientRect().height) : 28;
-        var headH = sampleHead && sampleHead.getBoundingClientRect ? Math.ceil(sampleHead.getBoundingClientRect().height) : 20;
-        var sepH = sampleSep && sampleSep.getBoundingClientRect ? Math.ceil(sampleSep.getBoundingClientRect().height) + 6 : 7;
-        node.style.height = prevH;
-        node.style.maxHeight = prevMaxH;
-        node.style.overflowY = prevOy;
-        if (realCur > 0) mh[role] = realCur;
-        var otherEst = computeRoleListHeightPx(otherLists, rowH, headH, sepH);
-        var otherH = mh[otherRole] > 0 ? mh[otherRole] : otherEst;
-        var targetHeight = Math.ceil(Math.max(mh[role] || realCur || 0, otherH));
+        var realCur = measureChildrenHeightPx(node);
         var maxH = Math.max(120, Math.min(440, (typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 900) - 200));
-        if (targetHeight <= maxH) {
-          node.style.height = targetHeight + 'px';
-          node.style.maxHeight = maxH + 'px';
-          node.style.overflowY = 'hidden';
-          node.scrollTop = 0;
-        } else {
-          node.style.height = maxH + 'px';
-          node.style.maxHeight = maxH + 'px';
-          node.style.overflowY = 'auto';
-        }
+        var targetHeight = Math.ceil(realCur > 0 ? realCur : activeListEstPx);
+        measuredTabHeightsRef.current[role] = targetHeight;
+        var desiredH = (targetHeight <= maxH ? targetHeight : maxH) + 'px';
+        var desiredMaxH = maxH + 'px';
+        var desiredOy = targetHeight <= maxH ? 'hidden' : 'auto';
+        if (node.style.height !== desiredH) node.style.height = desiredH;
+        if (node.style.maxHeight !== desiredMaxH) node.style.maxHeight = desiredMaxH;
+        if (node.style.overflowY !== desiredOy) node.style.overflowY = desiredOy;
+        if (desiredOy === 'hidden' && node.scrollTop !== 0) node.scrollTop = 0;
       });
     }
 
@@ -2224,6 +2282,17 @@ function AgavaRoleModelItem(props) {
       layoutHook(function () {
         if (scrollListRef.current) syncRoleListLayout(scrollListRef.current);
       }, [activeTab, listSig]);
+    }
+    if (typeof ReactLib.useEffect === 'function') {
+      ReactLib.useEffect(function () {
+        if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined;
+        var onResize = function () {
+          fixedTopRef.current = null;
+          if (scrollListRef.current) syncRoleListLayout(scrollListRef.current);
+        };
+        window.addEventListener('resize', onResize);
+        return function () { window.removeEventListener('resize', onResize); };
+      }, []);
     }
 
     function makeHeaderButton(tabId, title, subtitle, testId) {
@@ -2336,7 +2405,7 @@ function AgavaRoleModelItem(props) {
       },
       className: 'overflow-x-hidden min-h-0 flex flex-col',
       style: {
-        height: (initialFits ? fixedListHeightPx : maxAllowedHeight) + 'px',
+        height: (initialFits ? cachedTabH : maxAllowedHeight) + 'px',
         minHeight: 0,
         maxHeight: maxAllowedHeight + 'px',
         width: '100%',
@@ -2432,17 +2501,19 @@ function AgavaRoleModelItem(props) {
     var flyoutPanel = ReactLib.createElement(D.RM, {
       ref: function (node) {
         panelRef.current = node;
-        if (node) {
-          var g = measureMainModelMenuGeometry(triggerRef.current || node.parentElement);
-          if (g.found) applyExactPanelGeometry(node, g);
+        if (!node) {
+          fixedTopRef.current = null;
+          return;
         }
+        if (fixedTopRef.current === null) computeFixedTop();
+        var g = measureMainModelMenuGeometry(triggerRef.current || node.parentElement);
+        if (g.found) applyExactPanelGeometry(node, g);
       },
+      anchor: virtualAnchorRef.current,
       side: 'right',
       align: 'start',
-      alignOffset: -4,
       offset: SUBPANEL_RM_OFFSET,
       'data-flyout-side': 'right',
-      sticky: 'always',
       collisionBoundary: 'viewport',
       style: {
         width: panelW + 'px',
@@ -2450,6 +2521,7 @@ function AgavaRoleModelItem(props) {
         maxWidth: 'min(' + panelW + 'px, calc(100vw - 16px))',
         height: 'auto',
         minHeight: 0,
+        bottom: 'auto',
         maxHeight: 'min(640px, var(--available-height, calc(100dvh - 16px)), calc(100dvh - 16px))',
         overflow: 'hidden',
         overflowX: 'hidden',
@@ -3338,7 +3410,7 @@ function AgavaCustomModelMenuItem(props) {
       'data-testid': 'agava-custom-model-select',
       'data-model-label': labelText,
       className: 'min-w-0 overflow-x-clip text-ellipsis whitespace-nowrap text-sm text-left',
-      style: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }
+      style: { flex: '0 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }
     }, labelParts.name);
     var collisionBadge = labelParts.badge
       ? ReactLib.createElement('span', {
@@ -3348,7 +3420,11 @@ function AgavaCustomModelMenuItem(props) {
         }, labelParts.badge)
       : null;
     var effortSpan = currentEffortText
-      ? ReactLib.createElement('span', { className: NATIVE_EFFORT_TEXT, style: { flex: '0 0 auto', flexShrink: 0, whiteSpace: 'nowrap', marginLeft: '6px' } }, currentEffortText)
+      ? ReactLib.createElement('span', {
+          'data-testid': 'agava-custom-effort-label',
+          className: NATIVE_EFFORT_TEXT,
+          style: { flex: '0 0 auto', flexShrink: 0, whiteSpace: 'nowrap', marginLeft: 'auto', paddingLeft: '6px' }
+        }, currentEffortText)
       : null;
 
     var rowNode = null;
@@ -3470,6 +3546,7 @@ function AgavaCustomModelMenuItem(props) {
 
   function AgavaMenuBody(props) {
     ensureStarted();
+    ensureModelMenuStyles();
     var ReactLib = D.I;
     ReactLib.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 

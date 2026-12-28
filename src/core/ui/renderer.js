@@ -2754,6 +2754,10 @@
     const cfg = state.geminiWeb && typeof state.geminiWeb === 'object' ? state.geminiWeb : {};
     const enabledEl = $('#gweb-enabled');
     if (enabledEl) enabledEl.checked = cfg.enabled === true;
+    const autoStartEl = $('#gweb-auto-start');
+    if (autoStartEl) autoStartEl.checked = cfg.autoStart === true;
+    const autoHideEl = $('#gweb-auto-hide');
+    if (autoHideEl) autoHideEl.checked = cfg.autoHide !== false;
     renderGwebSafety(cfg);
     const pathEl = $('#gweb-chrome-path');
     if (pathEl && document.activeElement !== pathEl) pathEl.value = cfg.chromePath || '';
@@ -2813,6 +2817,8 @@
     try {
       const next = {
         enabled: $('#gweb-enabled') ? $('#gweb-enabled').checked : (state.geminiWeb?.enabled === true),
+        autoStart: $('#gweb-auto-start') ? $('#gweb-auto-start').checked : (state.geminiWeb?.autoStart === true),
+        autoHide: $('#gweb-auto-hide') ? $('#gweb-auto-hide').checked : (state.geminiWeb?.autoHide !== false),
         safeMode: state.geminiWeb?.safeMode !== false,
         chromePath: $('#gweb-chrome-path') ? $('#gweb-chrome-path').value.trim() : (state.geminiWeb?.chromePath || ''),
         cdpPort: Number($('#gweb-cdp-port')?.value || state.geminiWeb?.cdpPort || 9333) || 9333,
@@ -3050,6 +3056,8 @@
   }));
 
   if ($('#gweb-enabled')) $('#gweb-enabled').addEventListener('change', ev => void saveGoogleWeb({ enabled: ev.target.checked === true }));
+  if ($('#gweb-auto-start')) $('#gweb-auto-start').addEventListener('change', ev => void saveGoogleWeb({ autoStart: ev.target.checked === true }));
+  if ($('#gweb-auto-hide')) $('#gweb-auto-hide').addEventListener('change', ev => void saveGoogleWeb({ autoHide: ev.target.checked === true }));
   if ($('#gweb-chrome-path')) $('#gweb-chrome-path').addEventListener('change', ev => void saveGoogleWeb({ chromePath: ev.target.value.trim() }));
   if ($('#gweb-cdp-port')) $('#gweb-cdp-port').addEventListener('change', ev => void saveGoogleWeb({ cdpPort: Number(ev.target.value) || 9333 }));
   if ($('#gweb-scan')) $('#gweb-scan').addEventListener('click', () => void action(async () => {
